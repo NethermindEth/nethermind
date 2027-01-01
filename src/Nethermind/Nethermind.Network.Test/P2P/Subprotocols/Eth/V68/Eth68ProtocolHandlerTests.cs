@@ -435,17 +435,49 @@ public class Eth68ProtocolHandlerTests
     }
 
     [Test]
-    public void should_disconnect_if_transactions_broadcast_contains_blob_tx()
+    public void should_disconnect_if_transactions_broadcast_contains_blob_tx([Values(TxType.Blob, TxType.FrameTx)] TxType type)
     {
-        RecreateHandlerWithBlobSupport();
+        V62.Eth62ProtocolHandlerTests.CapturingSerializer<TransactionsMessage> serializer = new(new TransactionsMessageSerializer());
+        _svc = Build.A.SerializationService().WithEth68().With(serializer).TestObject;
+        RecordingBackgroundTaskScheduler scheduler = new() { Defer = true };
+        HandleIncomingStatusMessage();
+        _handler.Dispose();
+        _handler = BuildHandler(new TxPoolConfig { BlobsSupport = BlobsSupportMode.InMemory }, frameTxsEnabled: true, scheduler);
+        _handler.Init();
         Transaction legacyTx = Build.A.Transaction.SignedAndResolved().TestObject;
-        using TransactionsMessage msg = new(new ArrayPoolList<MempoolTransaction>(2) { legacyTx, BuildFullBlobTransaction() });
+        MempoolTransaction blobTx = BuildFullBlobTransaction();
+        if (type == TxType.FrameTx)
+        {
+            blobTx.Type = type;
+            blobTx.Frames = [];
+            blobTx.MaxFee = UInt256.One << 128;
+        }
+        using TransactionsMessage msg = new(new ArrayPoolList<MempoolTransaction>(2) { legacyTx, blobTx });
 
         HandleIncomingStatusMessage();
         HandleZeroMessage(msg, Eth62MessageCode.Transactions);
 
-        _session.Received(1).InitiateDisconnect(DisconnectReason.InvalidTxOrUncle, "blob transaction in a Transactions broadcast");
-        _transactionPool.DidNotReceive().SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(serializer.Decoded.HasDeferredFrameHashes, Is.EqualTo(type == TxType.FrameTx));
+            Assert.That(scheduler.SchedulingAttempts, Is.Zero);
+            Assert.That(serializer.Decoded.Transactions, Is.Empty);
+            _session.Received(1).InitiateDisconnect(DisconnectReason.InvalidTxOrUncle, "blob transaction in a Transactions broadcast");
+            _transactionPool.DidNotReceive().SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
+        }
+    }
+
+    [Test]
+    public Task Cancellation_after_frame_hashing_before_submission([Values] V62.Eth62ProtocolHandlerTests.FrameContinuation continuation)
+    {
+        V62.Eth62ProtocolHandlerTests.FrameHashCancellation scenario = new();
+        _svc = Build.A.SerializationService().WithEth68().With(scenario.Serializer).TestObject;
+        HandleIncomingStatusMessage();
+        _handler.Dispose();
+        _handler = BuildHandler(new TxPoolConfig(), frameTxsEnabled: true, scenario.Scheduler);
+        _handler.Init();
+        HandleIncomingStatusMessage();
+        return scenario.Verify(_session, _transactionPool, message => HandleZeroMessage(message, Eth62MessageCode.Transactions), continuation);
     }
 
     public enum AnnouncedShape { None, Matching, WrongSize, WrongType }
@@ -894,11 +926,12 @@ public class Eth68ProtocolHandlerTests
     [Test]
     public void Frame_tx_delivery_follows_fork_activation([Values] bool frameTxsEnabled, [Values] bool pooled)
     {
-        Transaction ordinary = Build.A.Transaction.SignedAndResolved().TestObject;
+        Transaction ordinary = Build.A.Transaction.WithType(TxType.EIP1559).SignedAndResolved().TestObject;
         Transaction frame = Build.A.Transaction
             .WithType(TxType.FrameTx)
             .WithSenderAddress(TestItem.AddressA)
             .SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        FrameTxHash.SetHashes(frame);
         Transaction[] sent = [frame, ordinary];
         _handler = BuildHandler(new TxPoolConfig { BlobsSupport = BlobsSupportMode.InMemory }, frameTxsEnabled);
         HandleIncomingStatusMessage();
@@ -918,7 +951,8 @@ public class Eth68ProtocolHandlerTests
             HandleZeroMessage(broadcast, Eth62MessageCode.Transactions);
         }
 
-        _transactionPool.Received(frameTxsEnabled ? 1 : 0).SubmitTx(Arg.Is<MempoolTransaction>(static tx => tx.Transaction.Type == TxType.FrameTx), Arg.Any<TxHandlingOptions>());
+        _transactionPool.Received(frameTxsEnabled ? 1 : 0).SubmitTx(Arg.Is<MempoolTransaction>(tx =>
+            tx.Hash == frame.Hash && tx.Transaction.FullHash == frame.FullHash), Arg.Any<TxHandlingOptions>());
         _transactionPool.Received(1).SubmitTx(Arg.Is<MempoolTransaction>(tx => tx.Hash == ordinary.Hash), Arg.Any<TxHandlingOptions>());
         _session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
     }
@@ -937,14 +971,14 @@ public class Eth68ProtocolHandlerTests
         _session.Received(expectedRequests).DeliverMessage(Arg.Any<GetPooledTransactionsMessage>());
     }
 
-    private Eth68ProtocolHandler BuildHandler(ITxPoolConfig txPoolConfig, bool frameTxsEnabled)
+    private Eth68ProtocolHandler BuildHandler(ITxPoolConfig txPoolConfig, bool frameTxsEnabled, IBackgroundTaskScheduler? scheduler = null)
     {
         IReleaseSpec spec = Substitute.For<IReleaseSpec>();
         spec.IsEip8141Enabled.Returns(frameTxsEnabled);
         IChainHeadSpecProvider specProvider = Substitute.For<IChainHeadSpecProvider>();
         specProvider.GetCurrentHeadSpec().Returns(spec);
 
-        return CreateHandler(txPoolConfig, specProvider);
+        return CreateHandler(txPoolConfig, specProvider, scheduler);
     }
 
     // One-transaction requests drain 32 per retry tick; the retry cache drops a hash after 48 local refusals, so the

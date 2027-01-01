@@ -20,7 +20,6 @@ public class ZeroNettyP2PHandler(ISession session, ILogManager logManager) : Sim
     private const int MaxRetainedOutputCapacity = 64 * 1024;
     private NettyBufferPacket? _outputPacket;
     private bool _stopped;
-    private int _privilegedRlpViolations;
     private readonly ISession _session = session ?? throw new ArgumentNullException(nameof(session));
     private readonly ILogger _logger = logManager?.GetClassLogger<ZeroNettyP2PHandler>() ?? throw new ArgumentNullException(nameof(logManager));
     private readonly SnappyOutputWriter _snappyOutputWriter = new();
@@ -197,7 +196,7 @@ public class ZeroNettyP2PHandler(ISession session, ILogManager logManager) : Sim
 
     public override void ExceptionCaught(IChannelHandlerContext context, Exception exception)
     {
-        if (!RlpxErrorHandler.TryHandle(_session, exception, _logger, ref _privilegedRlpViolations))
+        if (!RlpxErrorHandler.TryHandle(_session, exception, _logger))
         {
             base.ExceptionCaught(context, exception);
         }

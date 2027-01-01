@@ -51,7 +51,10 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V65.Messages
         public PooledTransactionsMessage Deserialize(ReadOnlySpan<byte> data)
         {
             RlpReader ctx = new(data);
-            return new(TransactionsMessageSerializer.DeserializeTxs(ref ctx));
+            return new(TransactionsMessageSerializer.DeserializeTxs(ref ctx, out bool hasDeferredFrameHashes))
+            {
+                HasDeferredFrameHashes = hasDeferredFrameHashes
+            };
         }
 
         public int GetLength(PooledTransactionsMessage message) => message.EncodedTransactions is { } encodedTransactions

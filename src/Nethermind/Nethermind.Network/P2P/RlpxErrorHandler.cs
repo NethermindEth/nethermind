@@ -4,7 +4,6 @@
 using System;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
-using System.Threading;
 using DotNetty.Handlers.Timeout;
 using Nethermind.Core.Exceptions;
 using Nethermind.Logging;
@@ -19,6 +18,8 @@ namespace Nethermind.Network.P2P;
 /// </summary>
 internal static class RlpxErrorHandler
 {
+    private static readonly ConditionalWeakTable<ISession, object> PrivilegedRlpViolations = [];
+
     /// <summary>
     /// Logs the error and disconnects the peer, unless the error is internal or the peer is static or trusted.
     /// A static or trusted peer is disconnected on its second malformed message.
@@ -26,11 +27,10 @@ internal static class RlpxErrorHandler
     /// <param name="session">The peer's session.</param>
     /// <param name="exception">The error.</param>
     /// <param name="logger">The transport's logger.</param>
-    /// <param name="privilegedRlpViolations">The connection's count of malformed messages from a static or trusted peer.</param>
     /// <returns>
     /// <see langword="false"/> for a static or trusted peer, which is not disconnected: the transport passes the error on.
     /// </returns>
-    public static bool TryHandle(ISession session, Exception exception, ILogger logger, ref int privilegedRlpViolations)
+    public static bool TryHandle(ISession session, Exception exception, ILogger logger)
     {
         if (exception is SocketException or RlpReaderException or ReadTimeoutException or RlpxReadTimeoutException)
         {
@@ -48,7 +48,7 @@ internal static class RlpxErrorHandler
         }
 
         bool privileged = session.Node?.IsStatic == true || session.Node?.IsTrusted == true;
-        if (exception is RlpReaderException && privileged && Interlocked.Increment(ref privilegedRlpViolations) == 1)
+        if (exception is RlpReaderException && privileged && PrivilegedRlpViolations.TryAdd(session, new object()))
         {
             return true;
         }

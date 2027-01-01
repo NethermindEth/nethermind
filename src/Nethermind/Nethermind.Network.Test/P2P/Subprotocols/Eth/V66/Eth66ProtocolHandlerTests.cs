@@ -51,6 +51,8 @@ using GetBlockBodiesMessage = Nethermind.Network.P2P.Subprotocols.Eth.V62.Messag
 using GetBlockHeadersMessage = Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages.GetBlockHeadersMessage;
 using GetBlockBodiesMessage66 = Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages.GetBlockBodiesMessage;
 using GetBlockHeadersMessage66 = Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages.GetBlockHeadersMessage;
+using Eth62ProtocolHandlerTests = Nethermind.Network.Test.P2P.Subprotocols.Eth.V62.Eth62ProtocolHandlerTests;
+using PooledTransactionsMessage66 = Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages.PooledTransactionsMessage;
 using GetPooledTransactionsMessage66 = Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages.GetPooledTransactionsMessage;
 using GetNodeDataMessage = Nethermind.Network.P2P.Subprotocols.Eth.V63.Messages.GetNodeDataMessage;
 using GetNodeDataMessage66 = Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages.GetNodeDataMessage;
@@ -854,6 +856,61 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
             }
             _transactionPool.DidNotReceive().NotifyUndelivered(first.Hash!.ValueHash256, _handler, Arg.Any<long>());
             _transactionPool.DidNotReceive().NotifyUndelivered(last.Hash!.ValueHash256, _handler, Arg.Any<long>());
+        }
+
+        [Test]
+        public async Task Pooled_frame_response_owns_the_request_until_processed(
+            [Values("match", "mismatch", "cancel", "closing", "reject")] string outcome)
+        {
+            Eth62ProtocolHandlerTests.CapturingSerializer<PooledTransactionsMessage66> serializer =
+                new(new Network.P2P.Subprotocols.Eth.V66.Messages.PooledTransactionsMessageSerializer());
+            _svc = Build.A.SerializationService().WithEth66().With(serializer).TestObject;
+            RecordingBackgroundTaskScheduler scheduler = new() { Defer = true, Reject = outcome == "reject", QueueCapacity = 48 };
+            _handler.Dispose();
+            _handler = CreateHandler(scheduler);
+            _handler.Init();
+            HandleIncomingStatusMessage();
+            Transaction frame = FrameTxTestFrames.FrameTx(FrameTxTestFrames.SelfVerify(), FrameTxTestFrames.Execution());
+            FrameTxHash.SetHashes(frame);
+            Hash256 requested = outcome == "mismatch" ? TestItem.KeccakA : FrameTxHash.GetFullHash(frame);
+            HandleTrackedMessages(requested.ValueHash256);
+            Assert.That(_handler.RequestedPooledTransactionHashes, Is.EqualTo(1));
+            IEnumerable<GetPooledTransactionsMessage66> Requests() => _session.ReceivedCalls()
+                .SelectMany(call => call.GetArguments().OfType<GetPooledTransactionsMessage66>());
+            long requestId = Requests().Single().RequestId;
+            using PooledTransactionsMessage66 response = new(requestId, new(new ArrayPoolList<MempoolTransaction>(1) { frame }));
+
+            HandleZeroMessage(response, Eth66MessageCode.PooledTransactions);
+            IOwnedReadOnlyList<MempoolTransaction> pending = serializer.Decoded.EthMessage.Transactions;
+            HandleZeroMessage(response, Eth66MessageCode.PooledTransactions);
+            if (outcome != "reject")
+            {
+                Eth62ProtocolHandlerTests.AssertPendingFrame(pending);
+                _session.IsClosing.Returns(outcome == "closing");
+                await scheduler.RunNext(new CancellationToken(outcome == "cancel"));
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(scheduler.SchedulingAttempts, Is.EqualTo(1));
+                Assert.That(pending, Is.Empty);
+                if (outcome == "match")
+                    _transactionPool.Received(1).SubmitTx(Arg.Is<MempoolTransaction>(tx =>
+                        tx.Hash == frame.Hash && tx.Transaction.FullHash == frame.FullHash), Arg.Any<TxHandlingOptions>());
+                else
+                    _transactionPool.DidNotReceive().SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
+                if (outcome == "mismatch")
+                {
+                    _session.Received(1).InitiateDisconnect(DisconnectReason.Exception, Arg.Any<string>());
+                    Assert.That(_handler.RequestedPooledTransactionHashes, Is.Zero);
+                }
+                else
+                    _session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
+            }
+
+            _session.IsClosing.Returns(false);
+            _handler.HandleMessage(PooledTransactionRequestMessage.New(TestItem.KeccakB));
+            Assert.That(Requests().Count(), Is.EqualTo(2));
         }
 
         [Test]

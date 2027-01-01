@@ -118,24 +118,13 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V66
                     {
                         if (!Eth66RequestId.TryPeek(message.Content, out long requestId))
                             throw new SubprotocolException($"Could not read request ID from {nameof(PooledTransactionsMessage)}.");
-                        if (Volatile.Read(ref _pooledTransactionRequests)?.TryClaim(requestId, out PooledTransactionRequests.Request? requested) != true)
+                        if (Volatile.Read(ref _pooledTransactionRequests) is not { } requests
+                            || !requests.TryClaim(requestId, out PooledTransactionRequests.Request? requested))
                         {
                             ReportIn($"Uncorrelated {nameof(PooledTransactionsMessage)} response ignored", size);
                             return true;
                         }
-                        using PooledTransactionRequests.Request snapshot = requested!;
-                        if (!TryDeserializeTransactions(message, out PooledTransactionsMessage? pooledTxMsg, static txMessage => txMessage.EthMessage, pooledResponse: true))
-                            return true;
-                        ReportIn(pooledTxMsg, size);
-                        if (!MatchesPooledTransactionRequest(pooledTxMsg.EthMessage.Transactions.AsSpan(), snapshot.Hashes))
-                        {
-                            ReturnUnsubmittedTransactions(pooledTxMsg.EthMessage.Transactions.AsSpan());
-                            pooledTxMsg.Dispose();
-                            IgnorePooledTransactionResponse();
-                            ThrowMismatchedPooledTransactionsResponse(requestId);
-                        }
-                        HandlePooledTransactions(pooledTxMsg.EthMessage, solicited: true, snapshot.Reservation,
-                            snapshot.CreateResponseContext(pooledTxMsg.EthMessage.Transactions.AsSpan()));
+                        HandleClaimedPooledTransactions(message, requested);
                     }
                     else
                     {
@@ -165,6 +154,59 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V66
                     return base.HandleMessageCore(message);
             }
         }
+
+        private protected void HandleClaimedPooledTransactions(ZeroPacket message, PooledTransactionRequests.Request snapshot,
+            DateTimeOffset? receivedAt = null)
+        {
+            bool transferred = false;
+            try
+            {
+                if (!TryDeserializeTransactions(message, out PooledTransactionsMessage? response, static txMessage => txMessage.EthMessage, pooledResponse: true))
+                    return;
+                ReportIn(response, message.Content.Length);
+                if (response.EthMessage.HasDeferredFrameHashes)
+                {
+                    transferred = true;
+                    ScheduleFrameResponse(response, snapshot, receivedAt);
+                    return;
+                }
+
+                PooledTransactionRequests.ResponseContext context;
+                try
+                {
+                    context = PreparePooledResponse(response, snapshot, receivedAt);
+                }
+                catch
+                {
+                    ReturnUnsubmittedTransactions(response.EthMessage.Transactions.AsSpan());
+                    response.Dispose();
+                    IgnorePooledTransactionResponse();
+                    throw;
+                }
+                HandlePooledTransactions(response.EthMessage, solicited: true, snapshot.Reservation, context);
+            }
+            finally
+            {
+                if (!transferred) snapshot.Dispose();
+            }
+        }
+
+        private void ScheduleFrameResponse(PooledTransactionsMessage response, PooledTransactionRequests.Request snapshot,
+            DateTimeOffset? receivedAt) =>
+            ScheduleFrameTransactions(response.EthMessage, pooled: true, snapshot, () => PreparePooledResponse(response, snapshot, receivedAt));
+
+        private PooledTransactionRequests.ResponseContext PreparePooledResponse(PooledTransactionsMessage response,
+            PooledTransactionRequests.Request snapshot, DateTimeOffset? receivedAt)
+        {
+            ReadOnlySpan<MempoolTransaction> transactions = response.EthMessage.Transactions.AsSpan();
+            if (!MatchesPooledTransactionRequest(transactions, snapshot.Hashes))
+                ThrowMismatchedPooledTransactionsResponse(response.RequestId);
+
+            RecordOmittedBodies(snapshot, transactions);
+            return snapshot.CreateResponseContext(transactions, receivedAt);
+        }
+
+        private protected virtual void RecordOmittedBodies(PooledTransactionRequests.Request snapshot, ReadOnlySpan<MempoolTransaction> received) { }
 
         private async Task<BlockHeadersMessage> Handle(GetBlockHeadersMessage getBlockHeaders, CancellationToken cancellationToken)
         {
