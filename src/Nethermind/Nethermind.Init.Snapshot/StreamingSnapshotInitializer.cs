@@ -142,7 +142,7 @@ internal sealed class StreamingSnapshotInitializer(
 
         if (_logger.IsWarn)
             _logger.Warn($"Deleting snapshot file {archivePath:hide}; the streaming download does not use it.");
-        File.Delete(archivePath);
+        SnapshotDownloader.DeleteFile(archivePath, _logger);
     }
 
     private void LogMode(SnapshotRemoteInfo remoteInfo)

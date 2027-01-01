@@ -20,6 +20,10 @@ public readonly record struct KeyAddress(uint Tree, uint Index);
 /// <c>PRF(seed, T) = first n bytes of Keccak-256(seed || T)</c> with a 32-byte seed; the kinds of T used for secrets
 /// and for hashes are disjoint. Both P and the tweak have a length that is a multiple of eight, so that a hash input
 /// fills whole 64-bit lanes of the Keccak state and the vectorised code can write the lanes directly.
+/// A secret value depends on the seed, the kind of scheme (one kind for WOTS and WOTS+) and the address of its key,
+/// not on the parameters of the scheme, on P or on n (a shorter value is the start of the longer one). A seed and an
+/// address therefore belong to one set of parameters and one setting: used with another, they give a key that shares
+/// secret values with the first, and a signature of one key helps to forge one of the other.
 /// </remarks>
 public sealed class PrimitivesContext
 {

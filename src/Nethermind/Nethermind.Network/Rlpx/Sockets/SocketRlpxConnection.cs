@@ -130,7 +130,6 @@ internal sealed class SocketRlpxConnection(
     private int _chunkedPacketTotal;
     private bool _handshakeCompleted;
     private bool _discarding;
-    private int _privilegedRlpViolations;
 
     // Received packets queued and not yet handled, shared with the processing thread
     private long _queuedReceiveBytes;
@@ -986,7 +985,7 @@ internal sealed class SocketRlpxConnection(
         }
     }
 
-    private void HandleError(Exception exception) => RlpxErrorHandler.TryHandle(_session, exception, _logger, ref _privilegedRlpViolations);
+    private void HandleError(Exception exception) => RlpxErrorHandler.TryHandle(_session, exception, _logger);
 
     private PooledPacket TakeSnappyOutput(int length)
     {

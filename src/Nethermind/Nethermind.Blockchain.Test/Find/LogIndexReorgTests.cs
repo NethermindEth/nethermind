@@ -55,7 +55,7 @@ public class LogIndexReorgTests
     [TestCase(10, Finality.None, 10, true, TestName = "Reorg below the revertable depth of the index on a chain without finality")]
     public async Task Indexed_logs_match_a_full_scan_after_a_reorg(int forkPoint, Finality finality, int startHead, bool beyondRevertableDepth)
     {
-        InMemoryReceiptStorage receipts = new();
+        PersistentReceiptStorage receipts = TestPersistentReceiptStorage.Create();
         BlockTree tree = Build.A.BlockTree().OfChainLength(1).TestObject;
 
         List<Block> chainA = Extend(tree, tree.FindBlock(0, BlockTreeLookupOptions.None)!, ChainALength, TestItem.AddressA, 0, receipts);
@@ -122,7 +122,7 @@ public class LogIndexReorgTests
         const int chainLength = 60;
         const int firstFork = 45;
         const int secondFork = 40;
-        InMemoryReceiptStorage receipts = new();
+        PersistentReceiptStorage receipts = TestPersistentReceiptStorage.Create();
         BlockTree tree = Build.A.BlockTree().OfChainLength(1).TestObject;
 
         List<Block> chainA = Extend(tree, tree.FindBlock(0, BlockTreeLookupOptions.None)!, chainLength, TestItem.AddressA, 0, receipts);
@@ -161,7 +161,7 @@ public class LogIndexReorgTests
     [Test]
     public async Task Reorg_of_a_queued_batch_after_a_revert_is_reverted_once_the_batch_is_written()
     {
-        InMemoryReceiptStorage receipts = new();
+        PersistentReceiptStorage receipts = TestPersistentReceiptStorage.Create();
         BlockTree tree = Build.A.BlockTree().OfChainLength(1).TestObject;
 
         List<Block> chainA = Extend(tree, tree.FindBlock(0, BlockTreeLookupOptions.None)!, ChainALength, TestItem.AddressA, 0, receipts);
@@ -229,7 +229,7 @@ public class LogIndexReorgTests
     [Test]
     public async Task Reorg_seen_before_a_restart_is_reverted_after_it()
     {
-        InMemoryReceiptStorage receipts = new();
+        PersistentReceiptStorage receipts = TestPersistentReceiptStorage.Create();
         BlockTree tree = Build.A.BlockTree().OfChainLength(1).TestObject;
 
         List<Block> chainA = Extend(tree, tree.FindBlock(0, BlockTreeLookupOptions.None)!, ChainALength, TestItem.AddressA, 0, receipts);
@@ -270,7 +270,7 @@ public class LogIndexReorgTests
             WaitForIndexToCatchUp(builder, storage);
 
             MoveHead(tree, chainA, receipts);
-            Assert.That(() => stopping, Is.Not.Null.After(CatchUpTimeoutMs, 20));
+            Assert.That(() => stopping is not null, Is.True.After(CatchUpTimeoutMs, 20));
             await stopping!;
         }
         finally
@@ -308,7 +308,7 @@ public class LogIndexReorgTests
         return new(configFactory, dbConfig, cache, new RealFileSystem(), LimboLogs.Instance, dbPath.Path);
     }
 
-    private static void MoveHead(BlockTree tree, IReadOnlyList<Block> chain, InMemoryReceiptStorage receipts)
+    private static void MoveHead(BlockTree tree, IReadOnlyList<Block> chain, PersistentReceiptStorage receipts)
     {
         tree.TryUpdateMainChain(chain[^1].Header, wereProcessed: true, forceUpdateHeadBlock: true, preloadedBlocks: chain.ToArray());
         foreach (Block block in chain)
@@ -321,7 +321,7 @@ public class LogIndexReorgTests
     private static void WaitForIndexToCatchUp(LogIndexBuilder builder, LogIndexStorage storage) =>
         Assert.That(() => storage.MaxBlockNumber >= (int)builder.MaxTargetBlockNumber, Is.True.After(CatchUpTimeoutMs, 20));
 
-    private static void AssertIndexedLogsMatchScan(BlockTree tree, InMemoryReceiptStorage receipts, LogIndexStorage storage)
+    private static void AssertIndexedLogsMatchScan(BlockTree tree, PersistentReceiptStorage receipts, LogIndexStorage storage)
     {
         IReceiptsRecovery recovery = Substitute.For<IReceiptsRecovery>();
         IndexedLogFinder indexed = new(tree, receipts, receipts, LimboLogs.Instance, recovery, MainnetSpecProvider.Instance, storage, NullBlockTimestampMsProvider.Instance);
@@ -343,7 +343,7 @@ public class LogIndexReorgTests
                 Is.EqualTo(scan.FindLogs(filter, from, to).Select(static l => l.BlockNumber).ToArray()), message);
     }
 
-    private static List<Block> Extend(BlockTree tree, Block from, int toNumber, Address emitter, ulong variant, InMemoryReceiptStorage receipts, Hash256? topic = null)
+    private static List<Block> Extend(BlockTree tree, Block from, int toNumber, Address emitter, ulong variant, PersistentReceiptStorage receipts, Hash256? topic = null)
     {
         List<Block> blocks = [];
         Block parent = from;
@@ -357,7 +357,7 @@ public class LogIndexReorgTests
         return blocks;
     }
 
-    private static Block CreateBlock(Block parent, Address emitter, ulong variant, InMemoryReceiptStorage receipts, Hash256 topic)
+    private static Block CreateBlock(Block parent, Address emitter, ulong variant, PersistentReceiptStorage receipts, Hash256 topic)
     {
         Transaction tx = Build.A.Transaction
             .WithValue(1)
@@ -404,7 +404,6 @@ public class LogIndexReorgTests
         public TxReceipt[] Get(Block block, bool recover = true, bool recoverSender = true) => onRead(block);
         public TxReceipt[] Get(Hash256 blockHash, bool recover = true) => inner.Get(blockHash, recover);
         public Hash256? FindBlockHash(Hash256 txHash) => inner.FindBlockHash(txHash);
-        public bool CanGetReceiptsByHash(ulong blockNumber) => inner.CanGetReceiptsByHash(blockNumber);
 
         public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator)
         {

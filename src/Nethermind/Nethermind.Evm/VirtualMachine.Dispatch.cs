@@ -21,9 +21,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
     /// <summary>The dispatch table the running transaction uses, resolved once by <c>PrepareOpcodes</c>.</summary>
     private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] _opcodeHandlers = null!;
-#if !ZK_EVM
-    private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? _chargeCheckedOpcodeHandlers;
-#endif
 
     private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? _filteredOpcodeHandlers;
     private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? _filteredTracedSource;
@@ -62,7 +59,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
     /// <summary>Passes an out-of-gas halt of a <see cref="LoadFixedGas"/> body to the frame's policy.</summary>
     /// <param name="frameGas">The frame's policy.</param>
-    /// <param name="unspentGas">The gas left when the failed charge was attempted; see the overloads below for fused bodies.</param>
+    /// <param name="unspentGas">The gas left when the failed charge was attempted.</param>
     /// <param name="exceptionType">How the body ended; anything but out of gas reports nothing.</param>
     /// <remarks>Only on the exceptional exit; see <see cref="IGasPolicy{TSelf}.OnFixedGasOutOfGas"/>.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -71,29 +68,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         if (exceptionType == EvmExceptionType.OutOfGas)
             TGasPolicy.OnFixedGasOutOfGas(ref frameGas, unspentGas);
     }
-
-    /// <summary>The gas left at the failed charge of a jump that started with <paramref name="gas"/> and may skip its JUMPDEST.</summary>
-    /// <remarks>
-    /// Either the jump's own charge failed, leaving all of <paramref name="gas"/>, or the skipped JUMPDEST's single unit
-    /// did, which only happens with nothing left.
-    /// </remarks>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ulong FusedJumpHaltGas<TCost>(ulong gas) where TCost : struct, GasPolicy.IGasCost =>
-        gas < TCost.GasCost ? gas : 0;
-
-    /// <summary>The gas left at the failed charge of a PUSH2 that started with <paramref name="gas"/> and may fuse a jump.</summary>
-    /// <param name="gas">The carried gas the PUSH2 started with.</param>
-    /// <param name="code">The frame's code.</param>
-    /// <param name="pc">The program counter the body halted with.</param>
-    /// <remarks>
-    /// The push's charge fails with all of <paramref name="gas"/> left. A fused jump's charge fails before the counter
-    /// moves, so it still follows the PUSH2 opcode, with the push paid. A skipped JUMPDEST or CALLDEST fails after the
-    /// counter moved past it, and only with nothing left.
-    /// </remarks>
-    private static ulong FusedPush2HaltGas(ulong gas, ref byte code, nint pc) =>
-        gas < GasPolicy.VeryLowGasCost.GasCost ? gas
-        : Unsafe.Add(ref code, pc - 1) == (byte)Instruction.PUSH2 ? gas - GasPolicy.VeryLowGasCost.GasCost
-        : 0;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]
@@ -141,46 +115,23 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         // outside the compiled fork range run against rules that do not describe it.
         SpecFlags.Validate(spec);
         OnOpcodeTransactionPrepared();
-        bool pureContext = _txExecutionContext.IsPureContext;
         OpcodeTable table = GetOpcodeTable();
-#if !ZK_EVM
-        bool carriesExecutionGas = CarriesExecutionGas<TTracingInst>();
-        if (carriesExecutionGas && pureContext)
-            table = GetChargeCheckedOpcodeTable();
-        OpcodeTable? chargeCheckedTable = !pureContext && carriesExecutionGas ? GetChargeCheckedOpcodeTable() : null;
-#else
-        OpcodeTable? chargeCheckedTable = null;
-#endif
 
         // Instruction-traced tables are left alone: such runs are short, and rebuilding them would cost more
         // than the promoted code they could pick up.
         if (DispatchFlags.ConstTracing && !TTracingInst.IsActive && _tracerFlags.IsTracingActions)
         {
             if (ShouldRefreshActionOpcodes())
-            {
                 table.RefreshActions();
-                if (chargeCheckedTable is not null)
-                    chargeCheckedTable.RefreshActions();
-            }
 
             _opcodeHandlers = table.GetHandlers<ActionTracingFlag, TCancelable>(spec);
-#if !ZK_EVM
-            _chargeCheckedOpcodeHandlers = chargeCheckedTable?.GetHandlers<ActionTracingFlag, TCancelable>(spec);
-#endif
         }
         else
         {
             if (!TTracingInst.IsActive && ShouldRefreshOpcodes())
-            {
                 table.RefreshNonTraced(spec);
-                if (chargeCheckedTable is not null)
-                    chargeCheckedTable.RefreshNonTraced(spec);
-            }
 
             _opcodeHandlers = table.GetHandlers<TTracingInst, TCancelable>(spec);
-#if !ZK_EVM
-            _chargeCheckedOpcodeHandlers = chargeCheckedTable?.GetHandlers<TTracingInst, TCancelable>(spec);
-#endif
         }
         _executionHandlers = table.GetExecutionHandlers(spec);
         PrepareFrameCodeRunner<TTracingInst>(spec);
@@ -191,7 +142,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 PrepareFilteredOpcodes(mask, table.GetHandlers<SilentInstructionFlag, TCancelable>(spec));
         }
 
-        if (pureContext)
+        if (_txExecutionContext.IsPureContext)
             PreparePureOpcodes<TTracingInst, TCancelable>(spec);
     }
 
@@ -295,8 +246,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         ResolvesPrecodeStubs<TTracingInst>() && typeof(TTracingInst) != typeof(ActionTracingFlag);
 
     /// <param name="opcodeHooks">Whether the CALL, creation and SELFDESTRUCT handlers consult the machine's opcode hooks.</param>
-    /// <param name="checksEveryCharge">Whether fixed-gas bodies check each charge for pure-context dispatch or a defensive fallback table.</param>
-    private sealed unsafe partial class OpcodeTable(bool opcodeHooks, bool checksEveryCharge = false)
+    private sealed unsafe partial class OpcodeTable(bool opcodeHooks)
     {
         public OpcodeTable() : this(opcodeHooks: false) { }
 
@@ -332,7 +282,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if (TracksPrecodeStubs<TTracingInst>())
                 EnsureOpcodeStubResolverInitialized();
             delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] handlers =
-                GenerateOpcodeHandlers<TTracingInst, TCancelable>(spec, opcodeHooks, checksEveryCharge);
+                GenerateOpcodeHandlers<TTracingInst, TCancelable>(spec, opcodeHooks);
             ResolveHandlersIfNeeded<TTracingInst, TCancelable>(handlers);
             return handlers;
         }

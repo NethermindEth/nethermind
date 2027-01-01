@@ -30,7 +30,6 @@ using Nethermind.Synchronization.Peers.AllocationStrategies;
 using NSubstitute;
 using NUnit.Framework;
 
-using Nethermind.Blockchain.Receipts;
 using Nethermind.Consensus.Validators;
 using Nethermind.Consensus;
 using Nethermind.Core.Test;
@@ -1756,7 +1755,7 @@ public class SyncPeerPoolTests
     [Test, CancelAfter(30000)]
     public async Task Pruning_during_body_request_cannot_reset_unknown_history_grace([Values] bool pruned, [Values] bool recover, CancellationToken token)
     {
-        IBlockTree source = Build.A.BlockTree().WithTransactions(new InMemoryReceiptStorage()).OfChainLength(4).TestObject;
+        IBlockTree source = Build.A.BlockTree().WithTransactions(TestPersistentReceiptStorage.Create()).OfChainLength(4).TestObject;
         using TestMemDb blocksDb = new();
         using MemDb metadataDb = new();
         IBlockTree target = Build.A.BlockTree().WithBlocksDb(blocksDb).TestObject;

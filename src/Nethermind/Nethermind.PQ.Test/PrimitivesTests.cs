@@ -323,6 +323,64 @@ public class PrimitivesTests
         }
     }
 
+    /// <summary>
+    /// The message digests under eight randomizers against the reference, for messages that end at every place in a
+    /// lane and around the ends of the first and the second block of the hash.
+    /// </summary>
+    [Test]
+    public void EightDigests()
+    {
+        const int randomizerLength = TargetSumParameters.RandomizerLength, blockLength = 136;
+        byte[] randomizers = TestData.Bytes("eight randomizers", 8 * randomizerLength);
+        KeyAddress address = Addresses[1];
+        foreach ((PrimitivesContext context, PrimitivesReference.Setting setting) in Settings)
+        {
+            // The message follows P, the tweak and the randomizer in the first block.
+            int firstBlock = blockLength - context.PublicParameter.Length - 16 - randomizerLength;
+            int[] lengths = [.. Enumerable.Range(0, 10), .. Enumerable.Range(firstBlock - 9, 19), .. Enumerable.Range(firstBlock + blockLength - 9, 19), 1000];
+            foreach (int digestLength in new[] { 1, 32, 33, 80 })
+                foreach (int length in lengths)
+                {
+                    byte[] message = TestData.Bytes("eight digests", length), digests = new byte[8 * digestLength];
+                    byte[] expected = Enumerable.Range(0, 8).SelectMany(k =>
+                        PrimitivesReference.Digest(setting, address.Tree, address.Index, randomizers[(k * randomizerLength)..((k + 1) * randomizerLength)], message, digestLength)).ToArray();
+                    PrimitivesHash.MessageDigestX8(context, address, randomizers, randomizerLength, message, digestLength, digests);
+                    Assert.That(digests, Is.EqualTo(expected), $"P={context.PublicParameter.Length}, {length} bytes, digest of {digestLength} bytes");
+                }
+        }
+    }
+
+    /// <summary>
+    /// Long messages. A target-sum signature for a message so long that eight copies of its hash input do not fit in
+    /// one array: the signer hashes a message under eight randomizers at once. The digest of a message of the largest
+    /// array size, whose hash input is longer than an array.
+    /// </summary>
+    [Test, Explicit("Takes long"), Category("LongRunning")]
+    public void LongMessages()
+    {
+        (PrimitivesContext context, PrimitivesReference.Setting setting) = Settings[0];
+        TargetSumParameters p = new(12, 2, 6);
+        byte[] publicKey = new byte[context.N], signature = new byte[TargetSum.SignatureLength(context, p)];
+        TargetSum.GenerateKey(context, p, Seed, publicKey);
+        int referenceAttempts = 0;
+        PrimitivesReference.OneTime reference = PrimitivesReference.TargetSum(setting, Seed, p.Dimension, p.Base, p.TargetSum, count => referenceAttempts = count);
+        byte[] message = new byte[Array.MaxLength / 8];
+        new Random(1).NextBytes(message);
+        TargetSum.Sign(context, p, Seed, message, signature, out int attempts);
+        byte[] expected = reference.Sign(message, 0, 0);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(signature, Is.EqualTo(expected), "target sum: signature");
+            Assert.That(attempts, Is.EqualTo(referenceAttempts), "target sum: attempts");
+            Assert.That(TargetSum.Verify(context, p, publicKey, message, signature), Is.True, "target sum: verify");
+        }
+
+        byte[] largest = new byte[Array.MaxLength], randomizer = TestData.Bytes("long randomizer", TargetSumParameters.RandomizerLength), digest = new byte[32];
+        new Random(1).NextBytes(largest);
+        PrimitivesHash.MessageDigest(context, Addresses[1], randomizer, largest, digest);
+        Assert.That(digest, Is.EqualTo(PrimitivesReference.Digest(setting, Addresses[1].Tree, Addresses[1].Index, randomizer, largest, digest.Length)), "digest of the largest message");
+    }
+
     private static void CompareForest(bool fors, ForestParameters p, PrimitivesContext context, PrimitivesReference.Setting setting, int messages, bool changes)
     {
         string name = $"{(fors ? "FORS" : "HORS")} a={p.A} k={p.K} n={context.N} P={context.PublicParameter.Length}";
@@ -409,7 +467,7 @@ public class PrimitivesTests
                 }
 
                 // A key restored at index 5 continues with 5, and a parallel build gives the same tree.
-                using MerkleSignatureKey restored = MerkleSignatureKey.Create(context, scheme, height, Seed, tree, nextIndex: 5, maxDegreeOfParallelism: 4);
+                using MerkleSignatureKey restored = MerkleSignatureKey.CreateAtIndex(context, scheme, height, Seed, tree, 5, 4);
                 Assert.That(restored.PublicKey, Is.EqualTo(publicKey), $"{name}: parallel build");
                 byte[] again = new byte[length];
                 restored.Sign(Message(1), again);
@@ -427,10 +485,10 @@ public class PrimitivesTests
         disposed.Dispose();
         Assert.That(() => disposed.Sign(Message(0), new byte[disposed.SignatureLength]), Throws.InstanceOf<ObjectDisposedException>(), "disposed key");
         Assert.That(() => MerkleSignatureKey.Create(PrimitivesContext.Default, OneTimeScheme.ForLamport(), 21, Seed), Throws.InstanceOf<ArgumentOutOfRangeException>());
-        Assert.That(() => MerkleSignatureKey.Create(PrimitivesContext.Default, OneTimeScheme.ForLamport(), 2, Seed, nextIndex: 5), Throws.InstanceOf<ArgumentOutOfRangeException>());
+        Assert.That(() => MerkleSignatureKey.CreateAtIndex(PrimitivesContext.Default, OneTimeScheme.ForLamport(), 2, Seed, 0, 5), Throws.InstanceOf<ArgumentOutOfRangeException>());
 
         // A taller tree with several one-time keys per batch and a partial last batch.
-        using MerkleSignatureKey tall = MerkleSignatureKey.Create(PrimitivesContext.Default, OneTimeScheme.ForWotsPlus(16), 7, Seed, maxDegreeOfParallelism: 3);
+        using MerkleSignatureKey tall = MerkleSignatureKey.CreateAtIndex(PrimitivesContext.Default, OneTimeScheme.ForWotsPlus(16), 7, Seed, 0, 0, 3);
         PrimitivesReference.Merkle tallReference = new(new PrimitivesReference.Setting(new byte[32], 32), PrimitivesReference.Winternitz(new(new byte[32], 32), Seed, 16, true), 7, 0);
         Assert.That(tall.PublicKey, Is.EqualTo(tallReference.PublicKey), "height 7 root");
     }

@@ -329,7 +329,6 @@ public class ReceiptsRegenerationTests
         public Hash256? FindBlockHash(Hash256 txHash) => null;
         public TxReceipt[] Get(Block block, bool recover = true, bool recoverSender = true) => [];
         public TxReceipt[] Get(Hash256 blockHash, bool recover = true) => [];
-        public bool CanGetReceiptsByHash(ulong blockNumber) => true;
         public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator)
         {
             iterator = default;
@@ -496,7 +495,6 @@ public class ReceiptsRegenerationTests
         public Hash256? FindBlockHash(Hash256 txHash) => null;
         public TxReceipt[] Get(Block block, bool recover = true, bool recoverSender = true) => [];
         public TxReceipt[] Get(Hash256 blockHash, bool recover = true) => [];
-        public bool CanGetReceiptsByHash(ulong blockNumber) => true;
         public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator)
         {
             Reads++;

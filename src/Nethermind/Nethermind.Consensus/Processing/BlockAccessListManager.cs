@@ -253,9 +253,10 @@ public partial class BlockAccessListManager(
                 ? _parallelTxProcessorWithWorldStateManager!.Value
                 : _sequentialTxProcessorWithWorldStateManager.Value;
             CheckInitialized();
-            _txProcessorWithWorldStateManager.Setup(block, _blockExecutionContext.Value, _readPlan);
+            BlockExecutionContext context = _blockExecutionContext.Value;
+            _txProcessorWithWorldStateManager.Setup(block, in context, _readPlan);
             _postExecutionReadAllowance = _suggestedChargeableStorageReads > 0ul
-                ? PostExecutionReadAllowance(_blockExecutionContext.Value.Spec)
+                ? PostExecutionReadAllowance(context.Spec)
                 : 0ul;
         }
     }

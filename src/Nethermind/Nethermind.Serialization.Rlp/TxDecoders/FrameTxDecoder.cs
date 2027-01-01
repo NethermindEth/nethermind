@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
@@ -20,6 +21,8 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
 {
     private static readonly RlpLimit FramesCountLimit = RlpLimit.For<Transaction>(Eip8141Constants.MaxFrames, nameof(Transaction.Frames));
 
+    private static readonly RlpLimit UnboundedCountLimit = RlpLimit.ForLocal<Transaction>(int.MaxValue - 3, nameof(Transaction.Frames));
+
     // Decode-side allocation guard only — EIP-7594's per-tx blob limit is far tighter and is
     // enforced by the transaction validator.
     private static readonly RlpLimit BlobVersionedHashesCountLimit = RlpLimit.For<Transaction>(ShardBlobNetworkWrapperRlp.BlobCountLimit, nameof(Transaction.BlobVersionedHashes));
@@ -29,12 +32,12 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
     {
         try
         {
-            // The hash is not that of the encoding (EIP-8141 § Transaction Hash, EIPs#12974), so it is computed here instead.
+            // EIP-8141 derives both hashes from SSZ roots over the decoded fields.
             DecodeTransaction<Payload>(ref transaction, transactionSequence, ref reader, source, rlpBehaviors | RlpBehaviors.ExcludeHashes);
-            if ((rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0) FrameTxHash.SetHashes(transaction!);
+            if ((rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0) FrameTxHash.SetHashes(transaction);
             else
             {
-                transaction!.FrameSigHash = null;
+                transaction.FrameSigHash = null;
                 transaction.FullHash = null;
             }
         }
@@ -56,11 +59,14 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
 
         // EIP8141-DEVIATION: the spec allows chain_id < 2^256; decoded as u64, the codebase-wide ChainId width.
         transaction.ChainId = reader.DecodeULong<TCanonicalChecks>();
-        UInt256[] nonceKeys = FrameTxNonceCalldata.DecodeKeys<TCanonicalChecks>(ref reader);
+        bool skipCountLimits = (rlpBehaviors & RlpBehaviors.SkipFrameCountLimits) != 0;
+        UInt256[] nonceKeys = skipCountLimits
+            ? FrameTxNonceCalldata.DecodeUnboundedKeys<TCanonicalChecks>(ref reader)
+            : FrameTxNonceCalldata.DecodeKeys<TCanonicalChecks>(ref reader);
         transaction.NonceKeys = nonceKeys.Length == 0 ? null : nonceKeys;
         transaction.Nonce = DecodeNonce<TCanonicalChecks>(ref reader);
         transaction.SenderAddress = reader.DecodeAddress();
-        transaction.Frames = DecodeFrames<TCanonicalChecks>(ref reader, source, itemBehaviors);
+        transaction.Frames = DecodeFrames<TCanonicalChecks>(ref reader, source, itemBehaviors, skipCountLimits);
         RlpReader fees = reader.EnterSequence<TCanonicalChecks>(out int feesLength);
         transaction.MaxFee = fees.DecodeUInt256<TCanonicalChecks>();
         if (!fees.HasNext) ThrowShortFeeList();
@@ -68,20 +74,20 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
         transaction.DecodedMaxFeePerGas = FrameTxValidation.ImpliedMaxFeePerGas(transaction.MaxFee, FrameTxValidation.TotalGasLimit(transaction.Frames));
         transaction.MaxFeePerBlobGas = null;
         reader.ExitSequence(in fees, feesLength);
-        transaction.BlobVersionedHashes = DecodeVersionedHashes<TCanonicalChecks>(ref reader, BlobVersionedHashesCountLimit);
+        transaction.BlobVersionedHashes = DecodeVersionedHashes<TCanonicalChecks>(ref reader, skipCountLimits ? UnboundedCountLimit : BlobVersionedHashesCountLimit);
 
         // A frame transaction has no gas_limit field; GasLimit carries the sum of frame gas limits so pre-execution
         // consumers reading it do not see ~0 gas. The processor derives the real tx_gas_limit.
         transaction.GasLimit = FrameTxValidation.TotalGasLimit(transaction.Frames);
 
-        transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(transaction);
+        if (!skipCountLimits) transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(transaction);
     }
 
-    private static TxFrame[] DecodeFrames<TCanonicalChecks>(ref RlpReader reader, Memory<byte> source, RlpBehaviors rlpBehaviors)
+    private static TxFrame[] DecodeFrames<TCanonicalChecks>(ref RlpReader reader, Memory<byte> source, RlpBehaviors rlpBehaviors, bool skipCountLimit)
         where TCanonicalChecks : struct, IFlag
     {
         RlpReader items = reader.EnterSequence<TCanonicalChecks>(out int itemLength);
-        TxFrame[] frames = new TxFrame[items.CountItems<TCanonicalChecks>(FramesCountLimit)];
+        TxFrame[] frames = new TxFrame[items.CountItems<TCanonicalChecks>(skipCountLimit ? UnboundedCountLimit : FramesCountLimit)];
         for (int i = 0; i < frames.Length; i++)
         {
             if (items.IsNextItemEmptyList()) ThrowNullArrayElement(i);
@@ -98,30 +104,31 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
 
     public override void Encode(Transaction transaction, ref RlpWriter writer, RlpBehaviors rlpBehaviors = RlpBehaviors.None,
         bool forSigning = false, bool isEip155Enabled = false, ulong chainId = 0) =>
-        EncodeTransaction(transaction, ref writer, rlpBehaviors, forSigning);
+        EncodeTransaction(transaction, ref writer, rlpBehaviors);
 
     public override int GetLength(Transaction transaction, RlpBehaviors rlpBehaviors, bool forSigning = false, bool isEip155Enabled = false, ulong chainId = 0) =>
-        GetTransactionLength(transaction, rlpBehaviors, forSigning);
+        GetTransactionLength(transaction, rlpBehaviors);
 
-    internal static void EncodeTransaction(Transaction transaction, ref RlpWriter writer, RlpBehaviors rlpBehaviors, bool forSigning)
+    internal static void EncodeTransaction(Transaction transaction, ref RlpWriter writer, RlpBehaviors rlpBehaviors)
     {
-        int payloadContentLength = GetContentLength(transaction, forSigning);
+        int payloadContentLength = GetContentLength(transaction);
         StartTypedTransaction(ref writer, TxType.FrameTx, Rlp.LengthOfSequence(payloadContentLength), rlpBehaviors);
         RlpSequence sequence = writer.StartSequence(payloadContentLength);
-        EncodePayload(transaction, ref writer, elideProofs: forSigning);
+        EncodePayload(transaction, ref writer);
         writer.EndSequence(sequence);
     }
 
-    internal static int GetTransactionLength(Transaction transaction, RlpBehaviors rlpBehaviors, bool forSigning) =>
-        GetTypedTransactionLength(Rlp.LengthOfSequence(GetContentLength(transaction, forSigning)), rlpBehaviors);
+    internal static int GetTransactionLength(Transaction transaction, RlpBehaviors rlpBehaviors) =>
+        GetTypedTransactionLength(Rlp.LengthOfSequence(GetContentLength(transaction)), rlpBehaviors);
 
     /// <summary>Writes the payload fields, without their sequence prefix.</summary>
-    internal static void EncodePayload(Transaction transaction, ref RlpWriter writer, bool elideProofs)
+    internal static void EncodePayload(Transaction transaction, ref RlpWriter writer)
     {
         writer.Encode(transaction.ChainId ?? 0);
         FrameTxNonceCalldata.Encode(transaction, ref writer);
-        writer.Encode(transaction.SenderAddress);
-        TxFrameDecoder.Instance.EncodeArray(ref writer, transaction.Frames, elideProofs);
+        Address sender = transaction.SenderAddress ?? throw new RlpReaderException("A frame transaction requires a sender.");
+        writer.Encode(sender);
+        TxFrameDecoder.Instance.EncodeArray(ref writer, transaction.Frames, sender);
         RlpSequence fees = writer.StartSequence(GetFeesContentLength(transaction));
         writer.Encode(transaction.MaxFee);
         writer.Encode(transaction.GasPrice);
@@ -165,11 +172,11 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
     private static int GetFeesContentLength(Transaction transaction) =>
         Rlp.LengthOf(transaction.MaxFee) + Rlp.LengthOf(transaction.GasPrice);
 
-    internal static int GetContentLength(Transaction transaction, bool forSigning) =>
+    internal static int GetContentLength(Transaction transaction) =>
         Rlp.LengthOf(transaction.ChainId ?? 0)
         + FrameTxNonceCalldata.Length(transaction)
-        + Rlp.LengthOf(transaction.SenderAddress)
-        + TxFrameDecoder.Instance.GetArrayLength(transaction.Frames, elideProof: forSigning)
+        + Rlp.LengthOfAddressRlp
+        + TxFrameDecoder.Instance.GetLength(transaction.Frames)
         + Rlp.LengthOfSequence(GetFeesContentLength(transaction))
         + GetVersionedHashesLength(transaction.BlobVersionedHashes);
 
@@ -243,6 +250,15 @@ public static class FrameTxNonceCalldata
         reader.ExitSequence(in items, itemLength);
 
         return buffer[..count].ToArray();
+    }
+
+    internal static UInt256[] DecodeUnboundedKeys<TCanonicalChecks>(ref RlpReader reader) where TCanonicalChecks : struct, IFlag
+    {
+        RlpReader items = reader.EnterSequence<TCanonicalChecks>(out int itemLength);
+        List<UInt256> keys = [];
+        while (items.HasNext) keys.Add(items.DecodeUInt256<TCanonicalChecks>());
+        reader.ExitSequence(in items, itemLength);
+        return [.. keys];
     }
 
     /// <summary>Length in bytes of what <see cref="Encode"/> writes for <paramref name="transaction"/>.</summary>

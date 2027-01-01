@@ -34,8 +34,26 @@ public static class EraManifestGenerator
         (string[] accumulators, string[] checksums) = await CalculateLines(eraPath, eraFiles, network, cancellation);
 
         fileSystem.Directory.CreateDirectory(outputDirectory);
-        await fileSystem.File.WriteAllLinesAsync(Path.Combine(outputDirectory, EraExporter.AccumulatorFileName), accumulators, cancellation);
-        await fileSystem.File.WriteAllLinesAsync(Path.Combine(outputDirectory, EraExporter.ChecksumsFileName), checksums, cancellation);
+        string accumulatorPath = Path.Combine(outputDirectory, EraExporter.AccumulatorFileName);
+        string checksumPath = Path.Combine(outputDirectory, EraExporter.ChecksumsFileName);
+
+        // Finish both writes before replacing either manifest, so a failed write leaves the existing ones as they were.
+        string suffix = $".{Guid.NewGuid():N}.tmp";
+        string pendingAccumulatorPath = accumulatorPath + suffix;
+        string pendingChecksumPath = checksumPath + suffix;
+        try
+        {
+            await fileSystem.File.WriteAllLinesAsync(pendingAccumulatorPath, accumulators, cancellation);
+            await fileSystem.File.WriteAllLinesAsync(pendingChecksumPath, checksums, cancellation);
+            fileSystem.File.Move(pendingAccumulatorPath, accumulatorPath, overwrite: true);
+            fileSystem.File.Move(pendingChecksumPath, checksumPath, overwrite: true);
+        }
+        catch
+        {
+            fileSystem.File.Delete(pendingAccumulatorPath);
+            fileSystem.File.Delete(pendingChecksumPath);
+            throw;
+        }
     }
 
     /// <summary>

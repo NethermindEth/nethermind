@@ -3,6 +3,7 @@
 
 using System;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Crypto;
@@ -907,14 +908,16 @@ public static partial class EvmInstructions
         byte[]?[]? versionedHashes = vm.TxExecutionContext.BlobVersionedHashes;
 
         // If versioned hashes are available and the index is within range, push the corresponding blob hash.
-        if (versionedHashes is not null && result < versionedHashes.Length)
+        uint index = (uint)result.u0;
+        if (versionedHashes is not null && (result.u1 | result.u2 | result.u3 | (result.u0 >> 32)) == 0
+            && index < (uint)versionedHashes.Length)
         {
-            byte[] versionedHash = versionedHashes[result.u0]
+            byte[] versionedHash = versionedHashes[index]
                 ?? throw new InvalidOperationException("Blob versioned hashes must not contain null elements.");
-            return stack.PushBytes<TTracingInst>(versionedHash);
+            return PushHashAfterPop<TTracingInst>(ref stack, versionedHash);
         }
 
-        return stack.PushZero<TTracingInst, OnFlag>();
+        return stack.PushZero<TTracingInst, OffFlag>();
         // Jump forward to be unpredicted by the branch predictor.
     StackUnderflow:
         return EvmExceptionType.StackUnderflow;
@@ -954,24 +957,41 @@ public static partial class EvmInstructions
         if (DispatchFlags.ConstTracing && vm.TxTracer.IsTracingBlockHash)
         {
             Hash256? blockHash = outOfRange ? null : vm.BlockHashProvider.GetBlockhash(header, a.u0, vm.Spec);
-            EvmExceptionType tracedPush = stack.PushBytes<TTracingInst>(blockHash is not null ? blockHash.Bytes : BytesZero32);
             if (blockHash is not null)
             {
+                EvmExceptionType tracedPush = stack.Push32Bytes<TTracingInst, OffFlag>(in blockHash.ValueHash256);
                 vm.TxTracer.ReportBlockHash(blockHash);
+                return tracedPush;
             }
-
-            return tracedPush;
+        }
+        else if (!outOfRange && vm.BlockHashProvider.TryGetBlockhash(header, a.u0, vm.Spec, out ReadOnlySpan<byte> blockHashBytes))
+        {
+            // Push the bytes the provider already holds rather than materialising a Hash256 for a value the next
+            // instruction discards. EIP-7709 is served by InstructionBlockHashFromState instead.
+            return PushHashAfterPop<TTracingInst>(ref stack, blockHashBytes);
         }
 
-        // Push the bytes the provider already holds rather than materialising a Hash256 for a value the next
-        // instruction discards. EIP-7709 is served by InstructionBlockHashFromState instead.
-        ReadOnlySpan<byte> blockHashBytes = default;
-        bool found = !outOfRange && vm.BlockHashProvider.TryGetBlockhash(header, a.u0, vm.Spec, out blockHashBytes);
-
-        return stack.PushBytes<TTracingInst>(found ? blockHashBytes : BytesZero32);
+        // A missing block hash is traced as a full word, including the leading zeros.
+        return TTracingInst.IsActive
+            ? stack.Push32Bytes<TTracingInst, OffFlag>(ref BytesZero32[0])
+            : stack.PushZero<TTracingInst, OffFlag>();
         // Jump forward to be unpredicted by the branch predictor.
     StackUnderflow:
         return EvmExceptionType.StackUnderflow;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static EvmExceptionType PushHashAfterPop<TTracingInst>(ref EvmStack stack, scoped ReadOnlySpan<byte> hash)
+        where TTracingInst : struct, IFlag
+    {
+        if (hash.Length == EvmStack.WordSize)
+            return stack.Push32Bytes<TTracingInst, OffFlag>(ref MemoryMarshal.GetReference(hash));
+
+        return PushVariableLength(ref stack, hash);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static EvmExceptionType PushVariableLength(ref EvmStack stack, scoped ReadOnlySpan<byte> bytes) =>
+            stack.PushBytes<TTracingInst>(bytes);
     }
 
     /// <summary>

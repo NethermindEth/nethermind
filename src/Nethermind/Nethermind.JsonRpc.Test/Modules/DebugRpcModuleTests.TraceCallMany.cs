@@ -494,6 +494,24 @@ public partial class DebugRpcModuleTests
     }
 
     [Test]
+    public async Task Debug_traceCall_rejects_a_malformed_proof_claim([Values] bool many)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
+        FrameTransactionForRpc call = new() { Frames = [new FrameForRpc { Mode = (byte)FrameMode.Proof }] };
+
+        string response = many
+            ? await RpcTest.TestSerializedRequest(ctx.DebugRpcModule, "debug_traceCallMany", new[] { CreateBundle(call, call) }, "0x0", new { streamMode = true })
+            : await RpcTest.TestSerializedRequest(ctx.DebugRpcModule, "debug_traceCall", call, "0x0");
+
+        JToken json = JToken.Parse(response);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((int?)(many ? json["result"]?[0]?[0]?["errorCode"] : json["error"]?["code"]), Is.EqualTo(ErrorCodes.InvalidInput), response);
+            Assert.That(response, Does.Contain(FrameTxValidation.ProofFrameWithoutClaim));
+        }
+    }
+
+    [Test]
     public async Task Debug_traceCallMany_preserves_the_frame_transaction_nonce()
     {
         using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));

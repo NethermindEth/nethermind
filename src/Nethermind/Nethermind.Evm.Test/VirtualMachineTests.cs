@@ -59,6 +59,7 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         // PUSH2 fuses with the following jump.
         new TestCaseData("61000556005b00", 21012UL, 4).SetName("Push2_Jump_taken"),
         new TestCaseData("60006100005700", 21016UL, 4).SetName("Push2_JumpI_not_taken_to_invalid_destination"),
+        new TestCaseData("608060405234801561000d57005b50", 21039UL, 9).SetName("Nonpayable_guard_falls_through_with_call_value"),
     ];
 
     // Untraced dispatch runs off the end into the zero padding that follows the code.
@@ -92,49 +93,13 @@ public class VirtualMachineTests : VirtualMachineTestsBase
             .SetName("Checked_JUMPI_insufficient_gas_before_stack_check");
     }
 
-    private static IEnumerable<TestCaseData> DeferredOverdrawCases()
+    private static IEnumerable<TestCaseData> InsufficientExecutionGasCases()
     {
-        yield return new TestCaseData(GasCostOf.Transaction + 5, "600160015a").SetName("GAS_after_deferred_overdraw");
-        yield return new TestCaseData(GasCostOf.Transaction + 5, "6001600057").SetName("JUMPI_after_deferred_overdraw");
-        yield return new TestCaseData(GasCostOf.Transaction + 5, "60016001").SetName("Padding_after_deferred_overdraw");
-        yield return new TestCaseData(GasCostOf.Transaction + 2, "600101").SetName("Checked_ADD_after_deferred_overdraw");
+        yield return new TestCaseData(GasCostOf.Transaction + 5, "600160015a").SetName("PUSH1_runs_out_of_gas_before_GAS");
+        yield return new TestCaseData(GasCostOf.Transaction + 5, "6001600057").SetName("PUSH1_runs_out_of_gas_before_JUMPI");
+        yield return new TestCaseData(GasCostOf.Transaction + 5, "60016001").SetName("PUSH1_runs_out_of_gas_before_padding");
+        yield return new TestCaseData(GasCostOf.Transaction + 2, "600101").SetName("PUSH1_runs_out_of_gas_before_ADD");
         yield return new TestCaseData(GasCostOf.Transaction, "01").SetName("Checked_ADD_without_execution_gas");
-    }
-
-    private static readonly TestCaseData[] ChargeCheckedAdmissionCases =
-    [
-        new TestCaseData("600100", GasCostOf.Transaction + GasCostOf.VeryLow - 1, 1)
-            .SetName("At_frame_entry"),
-        new TestCaseData("600160010a600100",
-            GasCostOf.Transaction + 2 * GasCostOf.VeryLow + GasCostOf.Exp + GasCostOf.ExpByteEip160 + GasCostOf.VeryLow - 1, 4)
-            .SetName("After_dynamic_EXP"),
-        new TestCaseData("6001600160016001600101010101",
-            GasCostOf.Transaction + 6 * GasCostOf.VeryLow + GasCostOf.VeryLow - 1, 7)
-            .SetName("Before_later_ADDs"),
-    ];
-
-    private static IEnumerable<TestCaseData> DeferredRunAffordabilityCases()
-    {
-        const nint programCounter = 7;
-        nint[] remainingCodeLengths = [1, 2, 3, 16, 1024, 1_000_000];
-        foreach (nint remainingCodeLength in remainingCodeLengths)
-        {
-            nint codeLength = programCounter + remainingCodeLength;
-            ulong exactGas = checked((ulong)remainingCodeLength * GasCostOf.Mid);
-            yield return new TestCaseData(exactGas - 1, programCounter, codeLength, true)
-                .SetName($"Below_remaining_code_charge_{remainingCodeLength}");
-            yield return new TestCaseData(exactGas, programCounter, codeLength, false)
-                .SetName($"At_remaining_code_charge_{remainingCodeLength}");
-        }
-
-        yield return new TestCaseData(0UL, (nint)0, (nint)0, false)
-            .SetName("Empty_code");
-        yield return new TestCaseData(0UL, (nint)4, (nint)4, false)
-            .SetName("At_end_of_code");
-        yield return new TestCaseData(ulong.MaxValue, (nint)0, nint.MaxValue, IntPtr.Size == sizeof(long))
-            .SetName("Full_width_gas_at_max_native_code_length");
-        yield return new TestCaseData(ulong.MaxValue, (nint)0, (nint)1_000_000, false)
-            .SetName("Full_width_gas");
     }
 
     // Each case runs under both untraced drivers and with/without action tracing, covering both OffFlag and ActionTracingFlag tables.
@@ -164,6 +129,8 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         new TestCaseData("600157", 100000UL, 2, nameof(EvmExceptionType.StackUnderflow)).SetName("JumpI_stack_underflow"),
         new TestCaseData("6001600057", 100000UL, 3, nameof(EvmExceptionType.InvalidJumpDestination)).SetName("JumpI_invalid_destination"),
         new TestCaseData("600161000057", 100000UL, 3, nameof(EvmExceptionType.InvalidJumpDestination)).SetName("Push2_JumpI_taken_to_invalid_destination"),
+        new TestCaseData("6001600057", 21016UL, 3, nameof(EvmExceptionType.InvalidJumpDestination)).SetName("JumpI_invalid_destination_before_marker_charge"),
+        new TestCaseData("600161000057", 21016UL, 3, nameof(EvmExceptionType.InvalidJumpDestination)).SetName("Push2_JumpI_invalid_destination_before_marker_charge"),
         new TestCaseData("61000556605b00", 100000UL, 2, nameof(EvmExceptionType.InvalidJumpDestination)).SetName("Push2_Jump_into_push_data"),
         // The low byte is a real JUMPDEST, but the nonzero high byte must still invalidate the destination.
         new TestCaseData("7f01" + new string('0', 60) + "22565b", 100000UL, 2, nameof(EvmExceptionType.InvalidJumpDestination)).SetName("Push32_high_byte_jump_destination"),
@@ -202,26 +169,15 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         Assert.That(receipt.GasSpent, Is.EqualTo(GasCostOf.Transaction));
     }
 
-    [TestCaseSource(nameof(ChargeCheckedAdmissionCases))]
-    public void Stock_dispatch_stops_at_the_first_unaffordable_fixed_charge(string bytecode, ulong gasLimit, int expectedOpCodeCount)
+    [Test]
+    public void Missing_blockhash_pushes_a_full_zero_word_to_the_tracer()
     {
-        TestAllTracerWithOutput receipt = ExecuteUntraced(gasLimit, Bytes.FromHexString(bytecode), blockGasLimit: gasLimit);
+        byte[] code = Prepare.EvmCode.PushData(UInt256.MaxValue).Op(Instruction.BLOCKHASH).Done;
+        StackPushTracer tracer = Execute(new StackPushTracer(), code);
 
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(receipt.StatusCode, Is.EqualTo(StatusCode.Failure), "status");
-            Assert.That(receipt.Error, Is.EqualTo(nameof(EvmExceptionType.OutOfGas)), "error");
-            Assert.That(receipt.GasSpent, Is.EqualTo(gasLimit), "exceptional halt consumes all gas");
-            Assert.That(Machine.OpCodeCount, Is.EqualTo(expectedOpCodeCount), "opcode count");
-        }
+        Assert.That(tracer.Pushes, Has.Count.EqualTo(2));
+        Assert.That(tracer.Pushes[1], Is.EqualTo(new byte[32]));
     }
-
-    [TestCaseSource(nameof(DeferredRunAffordabilityCases))]
-    public void Deferred_run_affordability_uses_remaining_code_length_and_checked_boundary(
-        ulong gas, nint programCounter, nint codeLength, bool expected) =>
-        Assert.That(
-            VirtualMachine<EthereumGasPolicy>.DeferredRunIsUnaffordable(gas, programCounter, codeLength),
-            Is.EqualTo(expected));
 
     [Test]
     public void Explicit_fork_activation_does_not_leak_into_later_PrepareTx_calls()
@@ -302,43 +258,6 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         }
     }
 
-    /// <summary>
-    /// The tables of a machine that observes halt gas check every fixed-gas charge, so they need handlers of their own
-    /// for the fixed-gas bodies only; every other entry is the handler the ordinary table has, and a traced table, which
-    /// checks every charge anyway, is the same either way.
-    /// </summary>
-    [Test]
-    public unsafe void Charge_checked_tables_differ_only_in_fixed_gas_handlers([Values] bool traced)
-    {
-        IReleaseSpec spec = Osaka.Instance;
-        delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] ordinary = traced
-            ? VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OnFlag, OffFlag>(spec)
-            : VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OffFlag, OffFlag>(spec);
-        delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] chargeChecked = traced
-            ? VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OnFlag, OffFlag>(spec, checksEveryCharge: true)
-            : VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OffFlag, OffFlag>(spec, checksEveryCharge: true);
-
-        Instruction[] fixedGas =
-        [
-            Instruction.ADD, Instruction.LT, Instruction.ISZERO, Instruction.AND, Instruction.SHR, Instruction.CALLER,
-            Instruction.CALLDATALOAD, Instruction.POP, Instruction.JUMPDEST, Instruction.PUSH0, Instruction.PUSH1,
-            Instruction.PUSH32, Instruction.DUP1, Instruction.SWAP1,
-        ];
-        Instruction[] otherwise =
-        [
-            Instruction.STOP, Instruction.EXP, Instruction.KECCAK256, Instruction.GAS, Instruction.MLOAD, Instruction.MSTORE,
-            Instruction.SSTORE, Instruction.JUMP, Instruction.JUMPI, Instruction.PUSH2, Instruction.CALL, Instruction.RETURN,
-            Instruction.INVALID,
-        ];
-        using (Assert.EnterMultipleScope())
-        {
-            foreach (Instruction instruction in fixedGas)
-                Assert.That((nint)chargeChecked[(int)instruction], traced ? Is.EqualTo((nint)ordinary[(int)instruction]) : Is.Not.EqualTo((nint)ordinary[(int)instruction]), $"{instruction}");
-            foreach (Instruction instruction in otherwise)
-                Assert.That((nint)chargeChecked[(int)instruction], Is.EqualTo((nint)ordinary[(int)instruction]), $"{instruction}");
-        }
-    }
-
     [Test]
     public unsafe void Opcode_handlers_are_shared_across_cancelable_and_action_tables([Values] bool traced, [Values] bool eip7979)
     {
@@ -366,10 +285,10 @@ public class VirtualMachineTests : VirtualMachineTestsBase
                 ?? throw new AssertionException("VirtualMachine.GenerateOpcodeHandlers was renamed or removed.");
             delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] actions =
                 (delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[])
-                generate.MakeGenericMethod(actionFlag, typeof(OffFlag)).Invoke(null, [spec, false, false])!;
+                generate.MakeGenericMethod(actionFlag, typeof(OffFlag)).Invoke(null, [spec, false])!;
             delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] actionsCancelable =
                 (delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[])
-                generate.MakeGenericMethod(actionFlag, typeof(OnFlag)).Invoke(null, [spec, false, false])!;
+                generate.MakeGenericMethod(actionFlag, typeof(OnFlag)).Invoke(null, [spec, false])!;
 
             AssertNonJumpHandlersShared(actions, actionsCancelable, traced: false, eip7979);
             using (Assert.EnterMultipleScope())
@@ -959,8 +878,8 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         }
     }
 
-    [TestCaseSource(nameof(DeferredOverdrawCases))]
-    public void Untraced_deferred_overdraw_keeps_checked_failure_ordering(ulong gasLimit, string bytecode)
+    [TestCaseSource(nameof(InsufficientExecutionGasCases))]
+    public void Untraced_dispatch_reports_out_of_gas_and_spends_the_full_limit(ulong gasLimit, string bytecode)
     {
         TestAllTracerWithOutput receipt = ExecuteUntraced(
             gasLimit, Bytes.FromHexString(bytecode), blockGasLimit: DefaultBlockGasLimit);
@@ -1045,16 +964,17 @@ public class VirtualMachineTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Cancellation_FusedJumpReachesInterval_PollsBeforeSuccessor([Values(2, 3)] int pushSize)
+    public void Cancellation_FusedJumpReachesInterval_PollsBeforeSuccessor([Values(2, 3)] int pushSize, [Values] bool conditional, [Values] bool appendStop)
     {
         const int prefixLength = 1021;
         int destination = prefixLength + pushSize + 2;
-        byte[] code = new byte[destination + 2];
+        byte[] code = new byte[destination + (appendStop ? 2 : 1)];
         code.AsSpan(0, prefixLength).Fill((byte)Instruction.JUMPDEST);
+        if (conditional) code[prefixLength - 1] = (byte)Instruction.PC;
         code[prefixLength] = (byte)((int)Instruction.PUSH1 + pushSize - 1);
         code[destination - 3] = (byte)(destination >> 8);
         code[destination - 2] = (byte)destination;
-        code[destination - 1] = (byte)Instruction.JUMP;
+        code[destination - 1] = (byte)(conditional ? Instruction.JUMPI : Instruction.JUMP);
         code[destination] = (byte)Instruction.JUMPDEST;
         CountingCancellationTracer tracer = new();
 
@@ -1063,8 +983,8 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(tracer.Error, Is.Null, "the jump lands on a valid destination");
-            Assert.That(tracer.PollCount, Is.EqualTo(2), "the fused destination completes the 1024-opcode interval");
-            Assert.That(Machine.OpCodeCount, Is.EqualTo(1025), "the counter includes the jump, its destination and STOP");
+            Assert.That(tracer.PollCount, Is.EqualTo(appendStop ? 2 : 1), "poll only if an opcode follows the 1024th instruction");
+            Assert.That(Machine.OpCodeCount, Is.EqualTo(appendStop ? 1025 : 1024), "count the landed marker and any explicit STOP");
         }
     }
 
@@ -1442,6 +1362,75 @@ public class VirtualMachineTests : VirtualMachineTestsBase
             -3 => a,
             _ => modulusValue
         };
+        AssertModularArithmetic(opcode, a, b, modulus, traced);
+    }
+
+    [Test]
+    public void Addmod_reduces_full_width_sum_at_boundaries(
+        [Range(1, 3)] int multiple, [Range(-1, 1)] int delta, [Values] bool traced)
+    {
+        BigInteger modulus = (BigInteger.One << 254) + 7;
+        // 23 exceeds the low part of even 3m + 1, forcing a carry into the high limb.
+        BigInteger a = (BigInteger.One << 253) + 23;
+        BigInteger b = multiple * modulus + delta - a;
+        AssertModularArithmetic(Instruction.ADDMOD, a, b, modulus, traced);
+    }
+
+    [Test]
+    public void Addmod_reduces_a_sum_below_twice_the_modulus([Values] bool reduced, [Values] bool traced)
+    {
+        BigInteger modulus = (BigInteger.One << 254) + 7;
+        BigInteger a = (BigInteger.One << 252) + (reduced ? BigInteger.Zero : modulus);
+        BigInteger b = (BigInteger.One << 251) - 3;
+        AssertModularArithmetic(Instruction.ADDMOD, a, b, modulus, traced);
+    }
+
+    [Test]
+    public void Addmod_preserves_carry_into_bit_256([Range(-1, 1)] int delta, [Values] bool traced)
+    {
+        BigInteger half = BigInteger.One << 255;
+        BigInteger modulus = half + (BigInteger.One << 192);
+        AssertModularArithmetic(Instruction.ADDMOD, half, half + delta, modulus, traced);
+    }
+
+    private static IEnumerable<(BigInteger A, BigInteger B, BigInteger Modulus)> WideAddmodCases()
+    {
+        BigInteger limit = BigInteger.One << 256;
+        BigInteger word = BigInteger.One << 192;
+        BigInteger alternating = (word - 1) / ulong.MaxValue * 0xAAAA_AAAA_5555_5555UL;
+
+        // With tied high limbs the sum can be below m, or it can wrap below m.
+        yield return (word, 1, word + (BigInteger.One << 128));
+        BigInteger high = limit - (word >> 1);
+        yield return (high, high, high + (BigInteger.One << 128));
+
+        // A positive remainder can have bit 255 set.
+        BigInteger unit = BigInteger.One << 253;
+        yield return (7 * unit, 7 * unit, 5 * unit);
+
+        BigInteger threshold = BigInteger.One << 226;
+        yield return (limit - 1, limit - 1, threshold - 1);
+        yield return (limit - 1, limit - 1, threshold);
+
+        // The largest quotient estimate with all discarded modulus bits set needs a correction.
+        BigInteger quotient = int.MaxValue;
+        BigInteger half = quotient * (threshold >> 1);
+        yield return (half, half - 1, threshold + (BigInteger.One << 193) - 1);
+
+        BigInteger modulus = threshold + alternating;
+        BigInteger total = quotient * modulus;
+        for (int delta = -1; delta <= 1; delta++)
+            yield return (total >> 1, total - (total >> 1) + delta, modulus);
+    }
+
+    [Test]
+    public void Addmod_handles_wide_quotient_boundaries(
+        [ValueSource(nameof(WideAddmodCases))] (BigInteger A, BigInteger B, BigInteger Modulus) input,
+        [Values] bool traced)
+        => AssertModularArithmetic(Instruction.ADDMOD, input.A, input.B, input.Modulus, traced);
+
+    private void AssertModularArithmetic(Instruction opcode, BigInteger a, BigInteger b, BigInteger modulus, bool traced)
+    {
         BigInteger expected = modulus.IsZero ? BigInteger.Zero
             : (opcode == Instruction.ADDMOD ? a + b : a * b) % modulus;
         byte[] code = [(byte)Instruction.PUSH32, .. ((UInt256)modulus).ToBigEndian(),
@@ -2620,7 +2609,9 @@ public class VirtualMachineTests : VirtualMachineTestsBase
             for (int i = 0; i < exponents.Count; i++)
             {
                 UInt256 expected = ExpReference(baseValue, exponents[i]);
-                Assert.That(new UInt256(tracer.Pushes[i * 3 + 2], isBigEndian: true), Is.EqualTo(expected), $"exponent {exponents[i]}");
+                bool shortPush = exponents[i].IsZero || baseValue.IsZero || baseValue.IsOne;
+                byte[] expectedPush = shortPush ? [(byte)expected.u0] : expected.ToBigEndian();
+                Assert.That(tracer.Pushes[i * 3 + 2], Is.EqualTo(expectedPush), $"exponent {exponents[i]}");
             }
         }
     }

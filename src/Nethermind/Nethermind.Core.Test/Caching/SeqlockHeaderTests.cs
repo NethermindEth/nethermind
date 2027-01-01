@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Numerics;
+using System.Runtime.InteropServices;
 using Nethermind.Core.Caching;
 using NUnit.Framework;
 
@@ -76,5 +77,36 @@ public class SeqlockHeaderTests
             // Each way is in about 12 of 32 samples of 3 distinct ways from 8.
             Assert.That(sampled, Is.All.InRange(2, 24), $"32 evictions seeded from {start}");
         }
+    }
+
+    [Test]
+    public void IsNewestInSet_handles_every_way_ties_and_signed_extremes([Range(0, 7)] int way)
+    {
+        long[] tickers = [10, 20, 30, 40, 50, 60, 70, 80];
+        tickers[way] = 100;
+        ref long first = ref MemoryMarshal.GetArrayDataReference(tickers);
+
+        Assert.That(SeqlockHeader.IsNewestInSet(ref first, way, 100), Is.True);
+
+        int other = (way + 1) & 7;
+        tickers[other] = 100;
+        Assert.That(SeqlockHeader.IsNewestInSet(ref first, way, 100), Is.False, "a tie is not newest");
+
+        tickers[other] = 101;
+        Assert.That(SeqlockHeader.IsNewestInSet(ref first, way, 100), Is.False, "a strictly newer way rejects newest");
+
+        for (int i = 0; i < 8; i++) tickers[i] = long.MinValue;
+        tickers[way] = long.MinValue + 1;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(SeqlockHeader.IsNewestInSet(ref first, way, long.MinValue + 1), Is.True);
+            Assert.That(SeqlockHeader.IsNewestInSet(ref first, way, long.MinValue), Is.False);
+        }
+
+        for (int i = 0; i < 8; i++) tickers[i] = long.MaxValue - 1;
+        tickers[way] = long.MaxValue;
+        Assert.That(SeqlockHeader.IsNewestInSet(ref first, way, long.MaxValue), Is.True);
+        tickers[other] = long.MaxValue;
+        Assert.That(SeqlockHeader.IsNewestInSet(ref first, way, long.MaxValue), Is.False);
     }
 }

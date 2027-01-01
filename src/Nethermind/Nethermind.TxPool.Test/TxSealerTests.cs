@@ -32,6 +32,25 @@ public class TxSealerTests
     }
 
     [Test]
+    public void TrySeal_rejects_a_malformed_proof_claim()
+    {
+        TxSealer sealer = new(Substitute.For<ITxSigner>());
+        Transaction tx = FrameTxTestFrames.FrameTx(FrameTxTestFrames.Secp256k1Proof(Address.Zero));
+
+        Assert.That(sealer.TrySeal(tx, TxHandlingOptions.None), Is.False);
+    }
+
+    [Test]
+    public void TrySeal_rejects_fees_of_2_to_the_128()
+    {
+        TxSealer sealer = new(Substitute.For<ITxSigner>());
+        Transaction tx = FrameTxTestFrames.FrameTx(new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 100_000, UInt256.Zero, Array.Empty<byte>()));
+        tx.MaxFee = UInt256.One << 128;
+
+        Assert.That(sealer.TrySeal(tx, TxHandlingOptions.None), Is.False);
+    }
+
+    [Test]
     public void TrySeal_FrameTransaction_KeepsSignatureHash()
     {
         TxSealer sealer = new(Substitute.For<ITxSigner>());

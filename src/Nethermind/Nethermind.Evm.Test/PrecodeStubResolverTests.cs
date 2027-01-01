@@ -401,11 +401,17 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
         }
 
         PrecodeStubResolver.ResolveIfNeeded(ref slot, handlers, 1, ScanTable);
+        Assert.That(PrecodeStubResolver.ResolvedSlot.IsCurrent(slot, 1), Is.False);
         // A promotion in another table advances the version without changing these entries.
         for (int i = 0; i < 10; i++)
             PrecodeStubResolver.ResolveIfNeeded(ref slot, handlers, 2, ScanTable);
 
-        Assert.That(scans, Is.EqualTo(2 + PrecodeStubResolver.BackpatchRetryBudget), "the scan at the newer version must be recorded, or every later lookup rescans");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(scans, Is.EqualTo(2 + PrecodeStubResolver.BackpatchRetryBudget), "the scan at the newer version must be recorded, or every later lookup rescans");
+            Assert.That(PrecodeStubResolver.ResolvedSlot.IsCurrent(slot, 2), Is.True);
+            Assert.That(PrecodeStubResolver.ResolvedSlot.IsCurrent(slot, 3), Is.False);
+        }
     }
 
     [Test]
@@ -1446,8 +1452,8 @@ public class PrecodeStubResolverIsolationTests : VirtualMachineTestsBase
         Type vmType = typeof(VirtualMachine<EthereumGasPolicy>);
         Type silentFlag = vmType.GetNestedType("SilentInstructionFlag", BindingFlags.NonPublic)!.MakeGenericType(typeof(EthereumGasPolicy));
         MethodInfo generate = vmType.GetMethods(BindingFlags.NonPublic | BindingFlags.Static)
-            .Single(static m => m.Name == "GenerateOpcodeHandlers");
-        nint rawSilentPush1 = Unsafe.As<nint[]>(generate.MakeGenericMethod(silentFlag, typeof(OffFlag)).Invoke(null, [spec, false, false])!)[(int)Instruction.PUSH1];
+            .Single(static m => m.Name == "GenerateOpcodeHandlers" && m.GetParameters().Length == 2);
+        nint rawSilentPush1 = Unsafe.As<nint[]>(generate.MakeGenericMethod(silentFlag, typeof(OffFlag)).Invoke(null, [spec, false])!)[(int)Instruction.PUSH1];
         delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] rawTraced = VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OnFlag, OffFlag>(spec);
         nint rawAddMod = (nint)rawTraced[(int)Instruction.ADDMOD];
 

@@ -53,7 +53,10 @@ public class FrameTxSignatureTransactionTestTests : TransactionTestBase
 
     private static IEnumerable<TestCaseData> MalformedProofFrameCases()
     {
-        yield return new TestCaseData(SignedFrameTx(signer: Address.Zero)).SetName("A zero key");
+        Nethermind.Core.Transaction zeroKey = SignedFrameTx();
+        TxFrame[] frames = zeroKey.Frames ?? throw new AssertionException("Missing proof frame");
+        frames[0] = FrameTxTestFrames.Secp256k1Proof(Address.Zero);
+        yield return new TestCaseData(zeroKey).SetName("A zero key");
 
         Nethermind.Core.Transaction truncated = SignedFrameTx();
         TxFrame proof = truncated.Frames![0];

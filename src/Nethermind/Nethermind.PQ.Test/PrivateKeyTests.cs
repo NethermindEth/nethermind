@@ -54,7 +54,7 @@ public class PrivateKeyTests
             case "Merkle":
                 OneTimeScheme oneTime = OneTimeScheme.ForWotsPlus(16);
                 // Index 1, so that the first bytes of the signature are not all zero.
-                MerkleSignatureKey merkle = MerkleSignatureKey.Create(PrimitivesContext.Default, oneTime, 3, seed.AsSpan(0, 32), nextIndex: 1);
+                MerkleSignatureKey merkle = MerkleSignatureKey.CreateAtIndex(PrimitivesContext.Default, oneTime, 3, seed.AsSpan(0, 32), 0, 1);
                 return new Signer(merkle, merkle.SignatureLength, (m, s) => merkle.Sign(m, s),
                     (m, s) => MerkleSignature.Verify(PrimitivesContext.Default, oneTime, 3, merkle.PublicKey, m, s), () => (ulong)merkle.NextIndex);
             default:

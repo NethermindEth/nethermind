@@ -100,96 +100,6 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool flatFil
     }
 
     [Test]
-    public void InMemoryReceiptStorage_RemoveReceiptsByHash_TakesOnlyThatBlock()
-    {
-        InMemoryReceiptStorage storage = new();
-        Dictionary<ulong, Block> blocks = [];
-
-        for (ulong number = 1; number <= 3; number++)
-        {
-            Block block = Build.A.Block.WithNumber(number).WithTransactions(Build.A.Transaction.TestObject).TestObject;
-            storage.Insert(block, [Build.A.Receipt.WithBlockHash(block.Hash).TestObject]);
-            blocks[number] = block;
-        }
-
-        storage.RemoveReceipts(2, blocks[2].Hash!);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(storage.HasBlock(1, blocks[1].Hash!), Is.True);
-            Assert.That(storage.HasBlock(2, blocks[2].Hash!), Is.False);
-            Assert.That(storage.HasBlock(3, blocks[3].Hash!), Is.True);
-        }
-    }
-
-    [Test]
-    public void InMemoryReceiptStorage_RemoveReceiptsRange_HoldsTheBounds()
-    {
-        InMemoryReceiptStorage storage = new();
-        Dictionary<ulong, Block> blocks = [];
-
-        for (ulong number = 1; number <= 5; number++)
-        {
-            Block block = Build.A.Block.WithNumber(number).WithTransactions(Build.A.Transaction.TestObject).TestObject;
-            storage.Insert(block, [Build.A.Receipt.WithBlockHash(block.Hash).TestObject]);
-            blocks[number] = block;
-        }
-
-        storage.RemoveReceiptsRange(2, 4);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(storage.HasBlock(1, blocks[1].Hash!), Is.True);
-            Assert.That(storage.HasBlock(2, blocks[2].Hash!), Is.False);
-            Assert.That(storage.HasBlock(3, blocks[3].Hash!), Is.False);
-            Assert.That(storage.HasBlock(4, blocks[4].Hash!), Is.True, "the upper bound is exclusive");
-            Assert.That(storage.HasBlock(5, blocks[5].Hash!), Is.True);
-        }
-    }
-
-    public enum InMemoryReceiptRemoval { ByBlock, ByHash, ByRange }
-
-    [Test]
-    public void InMemoryReceiptStorage_RemovingReceipts_DropsOnlyTransactionIndexEntriesOfThatBlock([Values] InMemoryReceiptRemoval removal)
-    {
-        InMemoryReceiptStorage storage = new();
-        Transaction transaction = Build.A.Transaction.SignedAndResolved().TestObject;
-        Block orphan = InsertBlockWithTransaction(1);
-        Block canonical = InsertBlockWithTransaction(2);
-
-        Remove(orphan);
-        Assert.That(storage.FindBlockHash(transaction.Hash!), Is.EqualTo(canonical.Hash), "the canonical block owns the entry");
-
-        // Replaces the receipt objects without indexing them.
-        storage.Insert(canonical, [Build.A.Receipt.WithTransactionHash(transaction.Hash).TestObject], ensureCanonical: false);
-        Remove(canonical);
-        Assert.That(storage.FindBlockHash(transaction.Hash!), Is.Null);
-
-        Block InsertBlockWithTransaction(ulong number)
-        {
-            Block block = Build.A.Block.WithNumber(number).WithTransactions(transaction).TestObject;
-            storage.Insert(block, [Build.A.Receipt.WithTransactionHash(transaction.Hash).TestObject]);
-            return block;
-        }
-
-        void Remove(Block block)
-        {
-            switch (removal)
-            {
-                case InMemoryReceiptRemoval.ByBlock:
-                    storage.RemoveReceipts(block);
-                    break;
-                case InMemoryReceiptRemoval.ByHash:
-                    storage.RemoveReceipts(block.Number, block.Hash!);
-                    break;
-                case InMemoryReceiptRemoval.ByRange:
-                    storage.RemoveReceiptsRange(block.Number, block.Number + 1);
-                    break;
-            }
-        }
-    }
-
-    [Test]
     public void RemoveReceiptsRanges_TakesEveryRangeAndKeepsTheHeightsBetween()
     {
         Dictionary<ulong, Block> blocks = [];
@@ -487,7 +397,6 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool flatFil
         public Hash256? FindBlockHash(Hash256 txHash) => null;
         public TxReceipt[] Get(Block block, bool recover = true, bool recoverSender = true) => [];
         public TxReceipt[] Get(Hash256 blockHash, bool recover = true) => [];
-        public bool CanGetReceiptsByHash(ulong blockNumber) => true;
         public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator)
         {
             iterator = default;
@@ -928,12 +837,11 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts, bool flatFil
         Hash256 transactionHash = receipts[0].TxHash!;
 
         Hash256? warmedBlockHash = _storage.FindBlockHash(transactionHash);
-        bool indexDeleted = ((IReceiptMigrationStore)_storage).TryDeleteTransactionIndexForMigration([transactionHash]);
+        ((IReceiptMigrationStore)_storage).DeleteTransactionIndexForMigration([transactionHash]);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(warmedBlockHash, Is.EqualTo(block.Hash));
-            Assert.That(indexDeleted, Is.True);
             Assert.That(_storage.FindBlockHash(transactionHash), Is.Null);
             Assert.That(_storage.HasBlock(block.Number, block.Hash!), Is.True);
             Assert.That(_storage.Get(block), Is.Not.Empty);

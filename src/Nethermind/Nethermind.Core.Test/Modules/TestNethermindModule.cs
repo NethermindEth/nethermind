@@ -19,7 +19,7 @@ namespace Nethermind.Core.Test.Modules;
 /// component later anyway.
 /// </summary>
 /// <param name="configProvider"></param>
-public class TestNethermindModule(IConfigProvider configProvider, ChainSpec chainSpec, bool useTestSpecProvider = true) : Module
+public partial class TestNethermindModule(IConfigProvider configProvider, ChainSpec chainSpec, bool useTestSpecProvider = true) : Module
 {
     private readonly IReleaseSpec? _releaseSpec;
 
@@ -64,7 +64,11 @@ public class TestNethermindModule(IConfigProvider configProvider, ChainSpec chai
             .AddModule(new PseudoNethermindModule(chainSpec, configProvider, LimboLogs.Instance))
             .AddModule(new TestEnvironmentModule(TestItem.PrivateKeyA, Random.Shared.Next().ToString()));
 
+        RegisterTestRunner(builder);
+
         if (useTestSpecProvider)
             builder.AddSingleton<ISpecProvider>(_ => new TestSpecProvider(_releaseSpec ?? Osaka.Instance));
     }
+
+    static partial void RegisterTestRunner(ContainerBuilder builder);
 }

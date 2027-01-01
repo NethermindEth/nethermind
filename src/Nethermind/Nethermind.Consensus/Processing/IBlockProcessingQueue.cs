@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
 using Nethermind.Core;
@@ -28,6 +29,14 @@ namespace Nethermind.Consensus.Processing
         bool IsProcessingBlocks(ulong? maxProcessingInterval);
 
         /// <summary>
+        /// When the first block failed - turned out invalid, ran out of time or threw - with none processed since, in
+        /// UTC; null while none has. Later failures do not move it, and a skipped block, such as one that is not
+        /// better than the head, changes nothing.
+        /// </summary>
+        /// <remarks>Defaulted to "none" so an implementation outside this repository keeps compiling.</remarks>
+        DateTime? FirstFailureSinceLastProcessedBlock => null;
+
+        /// <summary>
         /// Puts the block directly in the processing queue
         /// (external plugins should rather use <see cref="BlockTree.SuggestBlock"/>)
         /// </summary>
@@ -44,10 +53,17 @@ namespace Nethermind.Consensus.Processing
         /// <remarks>
         /// A copy that is executed and validated is answered at once, before its commit; <see cref="BlockVerdict.Removed"/>
         /// then tells whether the commit followed. Every other outcome is the copy's removal. Another copy of the same
-        /// block, queued by sync or by an earlier call, never answers this one. The block is not processed inline on the
-        /// caller's thread.
+        /// block, queued by sync or by an earlier call, never answers this one. The block is neither processed nor read
+        /// back from storage on the caller's thread. Once the call returns, <see cref="TryGetPendingVerdict"/> and
+        /// <see cref="WaitUntilRemovedAsync"/> see the copy.
         /// </remarks>
         Task<BlockVerdict> EnqueueAndWaitForVerdictAsync(Block block, ProcessingOptions processingOptions);
+
+        /// <summary>
+        /// Finds the verdict of a copy of the block that <see cref="EnqueueAndWaitForVerdictAsync"/> queued with the same
+        /// inclusion list and that has not had its verdict yet.
+        /// </summary>
+        bool TryGetPendingVerdict(Block block, [NotNullWhen(true)] out Task<BlockVerdict>? verdict);
 
         /// <summary>
         /// Fired when all blocks from the processing queue has been taken.

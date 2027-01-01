@@ -4,15 +4,18 @@
 using System;
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using Microsoft.Extensions.ObjectPool;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Encoding;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Serialization.Rlp.TxDecoders;
@@ -255,6 +258,185 @@ public class TxTrieTests(bool useEip2718)
     }
 
     [Test]
+    public void Frame_transaction_leaf_is_the_typed_ssz_root([Values(2, 128)] int count, [Values] bool encodedOnly)
+    {
+        Transaction regular = Build.A.Transaction.WithType(useEip2718 ? TxType.EIP1559 : TxType.Legacy).Signed().TestObject;
+        byte[] regularRlp = Rlp.Encode(regular, RlpBehaviors.SkipTypedWrapping);
+        byte[] frameRlp = Bytes.FromHexString(FrameTxSszTests.NoProofsTransaction);
+        Transaction frame = encodedOnly
+            ? new Transaction { Type = TxType.FrameTx }
+            : TxDecoder.Instance.DecodeCompleteNotNull(frameRlp, RlpBehaviors.SkipTypedWrapping);
+        if (encodedOnly) frame.SetPreHashMemoryNoLock(frameRlp);
+
+        Transaction[] transactions = Enumerable.Repeat(regular, count).ToArray();
+        byte[][] encoded = Enumerable.Repeat(regularRlp, count).ToArray();
+        transactions[1] = frame;
+        encoded[1] = frameRlp;
+
+        byte[] frameLeaf = [0x06, .. Bytes.FromHexString(FrameTxSszTests.NoProofsRoot)];
+        PatriciaTree expected = new();
+        for (int i = 0; i < count; i++) expected.Set(Rlp.Encode(i), i == 1 ? frameLeaf : regularRlp);
+        expected.UpdateRootHash();
+
+        using TrackingCappedArrayPool pool = new();
+        TxTrie trie = new(transactions, canBuildProof: true, bufferPool: pool);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(trie.RootHash, Is.EqualTo(expected.RootHash));
+            Assert.That(TxTrie.CalculateRoot(transactions), Is.EqualTo(expected.RootHash));
+            Assert.That(TxTrie.CalculateRoot(encoded), Is.EqualTo(expected.RootHash));
+            Assert.That(TxTrie.CalculateProof(transactions, 1), Is.EqualTo(trie.BuildProof(1)));
+        }
+
+        encoded[0] = [];
+        expected.Set(Rlp.Encode(0), encoded[0]);
+        expected.UpdateRootHash();
+        Assert.That(TxTrie.CalculateRoot(encoded), Is.EqualTo(expected.RootHash));
+    }
+
+    private static byte[] EncodeFrame(Transaction tx) => TxDecoder.Instance.Encode(tx, RlpBehaviors.SkipTypedWrapping);
+
+    private static byte[] FrameWithProof()
+    {
+        Transaction tx = FrameTxTestFrames.FrameTx(FrameTxTestFrames.Secp256k1Proof(TestItem.AddressA));
+        tx.NonceKeys = [1];
+        tx.BlobVersionedHashes = [new byte[Hash256.Size]];
+        return EncodeFrame(tx);
+    }
+
+    [Test]
+    public void Warm_frame_root_matches_fresh_decode_and_encoding([Values] bool proof)
+    {
+        byte[] encoded = proof ? FrameWithProof() : Bytes.FromHexString(FrameTxSszTests.NoProofsTransaction);
+        Transaction warm = TxDecoder.Instance.DecodeCompleteNotNull(encoded, RlpBehaviors.SkipTypedWrapping);
+        Transaction fresh = TxDecoder.Instance.DecodeCompleteNotNull(encoded, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.ExcludeHashes);
+        if (!proof)
+        {
+            warm.NonceKeys = [];
+            warm.BlobVersionedHashes = null;
+        }
+        Hash256 root = TxTrie.CalculateRoot([warm]);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(warm.TryGetFrameRoot(stackalloc byte[FrameTxSsz.RootLength]), Is.True);
+            Assert.That(warm.TryGetFrameRoot(stackalloc byte[FrameTxSsz.RootLength - 1]), Is.False);
+            Assert.That(fresh.TryGetFrameRoot(stackalloc byte[FrameTxSsz.RootLength]), Is.False);
+            Assert.That(root, Is.EqualTo(TxTrie.CalculateRoot([fresh])));
+            Assert.That(root, Is.EqualTo(TxTrie.CalculateRoot([encoded])));
+        }
+    }
+
+    [Test]
+    public void Encoded_root_reuses_warm_frame_root_and_keeps_other_encodings([Values] bool warm)
+    {
+        byte[] encoded = FrameWithProof();
+        byte[] other = Bytes.FromHexString(FrameTxSszTests.NoProofsTransaction);
+        Transaction frame = TxDecoder.Instance.DecodeCompleteNotNull(encoded, RlpBehaviors.SkipTypedWrapping | (warm ? RlpBehaviors.None : RlpBehaviors.ExcludeHashes));
+        Transaction ordinary = Build.A.Transaction.WithNonce(1).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        byte[] ordinaryEncoded = EncodeFrame(ordinary);
+        Hash256 expected = TxTrie.CalculateRoot([ordinary, frame]);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(TxTrie.CalculateRoot([ordinaryEncoded, encoded], [ordinary, frame]), Is.EqualTo(expected));
+            Assert.That(TxTrie.CalculateRoot([ordinaryEncoded, other], [ordinary, frame]),
+                warm ? Is.EqualTo(expected) : Is.Not.EqualTo(expected));
+            Assert.That(TxTrie.CalculateRoot([other, ordinaryEncoded], [frame, ordinary]),
+                warm ? Is.EqualTo(TxTrie.CalculateRoot([frame, ordinary])) : Is.Not.EqualTo(TxTrie.CalculateRoot([frame, ordinary])));
+            Assert.That(TxTrie.CalculateRoot([ordinaryEncoded, []], [ordinary, frame]), Is.EqualTo(TxTrie.CalculateRoot([ordinaryEncoded, []])));
+        }
+    }
+
+    [Test]
+    public void Encoded_root_with_a_frame_does_not_allocate_a_pair_per_transaction()
+    {
+        const int count = 1024;
+        byte[] encodedFrame = FrameWithProof();
+        Transaction frame = TxDecoder.Instance.DecodeCompleteNotNull(encodedFrame, RlpBehaviors.SkipTypedWrapping);
+        Transaction ordinary = Build.A.Transaction.WithNonce(1).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        byte[] ordinaryEncoded = EncodeFrame(ordinary);
+        byte[][] plain = new byte[count][];
+        byte[][] mixed = new byte[count][];
+        Transaction[] transactions = new Transaction[count];
+        Array.Fill(plain, ordinaryEncoded);
+        Array.Fill(mixed, ordinaryEncoded);
+        Array.Fill(transactions, ordinary);
+        mixed[0] = encodedFrame;
+        transactions[0] = frame;
+        TxTrie.CalculateRoot(plain, transactions);
+        TxTrie.CalculateRoot(mixed, transactions);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        TxTrie.CalculateRoot(plain, transactions);
+        long plainBytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        before = GC.GetAllocatedBytesForCurrentThread();
+        TxTrie.CalculateRoot(mixed, transactions);
+        long mixedBytes = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.That(mixedBytes - plainBytes, Is.LessThan(count * 8));
+    }
+
+    private static IEnumerable<TestCaseData> FrameRootChanges()
+    {
+        foreach (string source in new[] { "decoded", "copy", "copyHash", "shallow", "pooled" })
+        {
+            TestCaseData Change(string name, Action<Transaction> change) => new TestCaseData(source, change).SetArgDisplayNames(source, name);
+
+            yield return Change("chainId", tx => tx.ChainId++);
+            yield return Change("nonce", tx => tx.Nonce++);
+            yield return Change("sender", tx => tx.SenderAddress = TestItem.AddressB);
+            yield return Change("gasPrice", tx => tx.GasPrice++);
+            yield return Change("maxFee", tx => tx.MaxFee++);
+            yield return Change("frames", tx => tx.Frames = [FrameTxTestFrames.SelfVerify()]);
+            yield return Change("proof", tx => FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA));
+            yield return Change("keys", tx => tx.NonceKeys = [2]);
+            yield return Change("key", tx => tx.NonceKeys.AsSpan()[0]++);
+            yield return Change("blobs", tx => tx.BlobVersionedHashes = [TestItem.KeccakA.Bytes.ToArray()]);
+            yield return Change("blobByte", tx => tx.BlobVersionedHashes.AsSpan()[0].AsSpan()[1]++);
+        }
+    }
+
+    [TestCaseSource(nameof(FrameRootChanges))]
+    public void Frame_root_tracks_changes(string source, Action<Transaction> change)
+    {
+        byte[] encoded = FrameWithProof();
+        Transaction decoded = TxDecoder.Instance.DecodeCompleteNotNull(encoded, RlpBehaviors.SkipTypedWrapping);
+        Transaction tx = decoded;
+        if (source == "shallow") tx = decoded.ShallowCopy();
+        else if (source is "copy" or "copyHash")
+        {
+            tx = new Transaction();
+            decoded.CopyTo(tx, copyHash: source == "copyHash");
+        }
+        else if (source == "pooled")
+        {
+            DefaultObjectPool<Transaction> pool = new(new Transaction.PoolPolicy());
+            pool.Return(decoded);
+            Transaction? reused = pool.Get();
+            Assert.That(reused.TryGetFrameRoot(stackalloc byte[FrameTxSsz.RootLength]), Is.False);
+            RlpReader reader = new(encoded);
+            TxDecoder.Instance.Decode(ref reader, ref reused, RlpBehaviors.SkipTypedWrapping);
+            Assert.That(reused, Is.SameAs(decoded));
+        }
+
+        Assert.That(tx.TryGetFrameRoot(stackalloc byte[FrameTxSsz.RootLength]), Is.True);
+        change(tx);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tx.TryGetFrameRoot(stackalloc byte[FrameTxSsz.RootLength]), Is.False);
+            Assert.That(TxTrie.CalculateRoot([tx]), Is.EqualTo(TxTrie.CalculateRoot([EncodeFrame(tx)])));
+        }
+    }
+
+    [Test]
+    public void Malformed_frame_payload_cannot_be_used_as_a_trie_leaf([Values(1, 65)] int count)
+    {
+        byte[][] encoded = Enumerable.Repeat(new byte[] { 1 }, count).ToArray();
+        encoded[^1] = [(byte)TxType.FrameTx, Rlp.EmptyListByte];
+        Assert.Throws<RlpReaderException>(() => TxTrie.CalculateRoot(encoded));
+    }
+
+    [Test]
     public void Encoded_root_matches_mutable_trie([ValueSource(nameof(RootCounts))] int count, [Values] bool sparse,
         [Values(-1, 0, 124, 125, 136, 300, 2164, 2165, 8192)] int valueLength)
     {
@@ -268,6 +450,8 @@ public class TxTrieTests(bool useEip2718)
             int length = valueLength == -1 ? MultiBlockLengths[i % MultiBlockLengths.Length] : valueLength == 0 ? i % 65 + 1 : valueLength;
             byte[] value = new byte[sparse && i % 3 == 0 ? 0 : length];
             random.NextBytes(value);
+            // A 0x06 envelope must contain a decodable frame transaction.
+            if (value is [(byte)TxType.FrameTx, ..]) value[0] = (byte)TxType.EIP1559;
             encoded[i] = sparse && i % 6 == 0 ? null! : value;
             trie.Set(Rlp.Encode(i), value);
         }

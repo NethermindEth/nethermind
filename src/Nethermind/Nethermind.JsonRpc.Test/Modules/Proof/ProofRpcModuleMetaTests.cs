@@ -62,7 +62,7 @@ public class ProofRpcModuleMetaTests
             stateRoot = worldState.StateRoot;
         }
 
-        InMemoryReceiptStorage receiptStorage = new();
+        PersistentReceiptStorage receiptStorage = TestPersistentReceiptStorage.Create();
         _specProvider = new TestSpecProvider(London.Instance);
         BlockTreeBuilder blockTreeBuilder = Build.A.BlockTree(new Block(Build.A.BlockHeader.WithStateRoot(stateRoot).TestObject, new BlockBody()), _specProvider)
             .WithTransactions(receiptStorage)

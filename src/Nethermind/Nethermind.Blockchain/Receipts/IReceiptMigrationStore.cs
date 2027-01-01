@@ -14,9 +14,8 @@ namespace Nethermind.Blockchain.Receipts
         ulong MigratedBlockNumber { get; set; }
         void EnsureCanonical(Block block);
 
-        /// <summary>Attempts to delete migrated transaction-index entries while keeping implementation-specific caches coherent.</summary>
+        /// <summary>Deletes migrated transaction-index entries while keeping implementation-specific caches coherent.</summary>
         /// <param name="transactionHashes">The transaction hashes whose index entries should be deleted.</param>
-        /// <returns><see langword="true"/> when the store performed the deletion; otherwise, the migration uses its legacy database path.</returns>
-        bool TryDeleteTransactionIndexForMigration(ReadOnlySpan<Hash256> transactionHashes) => false;
+        void DeleteTransactionIndexForMigration(ReadOnlySpan<Hash256> transactionHashes);
     }
 }

@@ -96,9 +96,28 @@ public class BadBlockStore(
         }
     }
 
-    public IEnumerable<Block> GetAll() => blockDb.GetAllValues(true).Select(bytes =>
+    public IEnumerable<Block> GetAll()
     {
-        RlpReader ctx = new(((byte[]?)bytes ?? []));
+        foreach (byte[] bytes in blockDb.GetAllValues(true))
+        {
+            Block block;
+            try
+            {
+                block = Decode(bytes);
+            }
+            catch (RlpReaderException e)
+            {
+                if (_logger.IsDebug) _logger.Debug($"Skipping unreadable stored bad block: {e.Message}");
+                continue;
+            }
+
+            yield return block;
+        }
+    }
+
+    private Block Decode(ReadOnlySpan<byte> bytes)
+    {
+        RlpReader ctx = new(bytes);
         Block block = _blockDecoder.Decode(ref ctx) ?? throw new InvalidDataException("A stored bad block could not be decoded.");
         if (ctx.HasNext)
         {
@@ -118,7 +137,7 @@ public class BadBlockStore(
         }
 
         return block;
-    });
+    }
 
     private byte[]? WithinLimit(Block block, string kind, byte[]? bal)
     {

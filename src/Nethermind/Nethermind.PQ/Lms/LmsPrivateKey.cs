@@ -14,11 +14,12 @@ namespace Nethermind.PQ.Lms;
 /// <remarks>
 /// <see cref="Sign"/> takes the index before it computes the signature, so a failure never leads to a second use of an
 /// index. Persist <see cref="ExportState"/> after every signature and before the signature is released. The object is
-/// safe to share between threads: signing is serialised by a lock.
+/// safe to share between threads: signing is serialised by a lock. That lock does not cover the caller's storage:
+/// threads that share the key have to sign, export and store as one step, or one of them can replace a newer stored
+/// state with an older one.
 /// </remarks>
 public sealed class LmsPrivateKey : IDisposable
 {
-    private const byte StateVersion = 1;
     private readonly object _sync = new();
     private readonly byte[] _seed;
     private readonly byte[] _identifier;
@@ -78,15 +79,28 @@ public sealed class LmsPrivateKey : IDisposable
         Check(lms, ots);
         byte[] seed = RandomNumberGenerator.GetBytes(ots.N);
         byte[] identifier = RandomNumberGenerator.GetBytes(LmsLayout.IdentifierLength);
-        try { return FromSeed(lms, ots, seed, identifier, maxDegreeOfParallelism); }
+        try { return FromSeedAndIndex(lms, ots, seed, identifier, 0, maxDegreeOfParallelism); }
         finally { CryptographicOperations.ZeroMemory(seed); }
     }
 
+    /// <summary>Builds the key of the given seed (n bytes) and identifier (16 bytes), before its first signature.</summary>
+    /// <remarks>
+    /// The secret values of the one-time keys depend on the seed and the identifier, not on the parameter sets. A seed
+    /// and identifier that already made a key must not be used with other parameters: the two keys would sign with the
+    /// same secret values.
+    /// The method takes no number, so that an index passed to it does not compile; <see cref="FromSeedAndIndex"/>
+    /// with index 0 builds the tree on several threads.
+    /// </remarks>
+    public static LmsPrivateKey FromSeed(LmsParameters lms, LmotsParameters ots, ReadOnlySpan<byte> seed, ReadOnlySpan<byte> identifier) =>
+        FromSeedAndIndex(lms, ots, seed, identifier, 0);
+
     /// <summary>
-    /// Builds the key of the given seed (n bytes) and identifier (16 bytes), at index <paramref name="nextIndex"/>.
+    /// Builds the key of the given seed and identifier whose next signature uses index <paramref name="nextIndex"/>,
+    /// for a caller that stores the seed and the index rather than <see cref="ExportState(Span{byte}, bool)"/> output.
     /// </summary>
+    /// <param name="nextIndex">The first index that no released signature has used.</param>
     /// <param name="maxDegreeOfParallelism">The number of threads to use; zero or less means all processors.</param>
-    public static LmsPrivateKey FromSeed(LmsParameters lms, LmotsParameters ots, ReadOnlySpan<byte> seed, ReadOnlySpan<byte> identifier, int maxDegreeOfParallelism = 1, uint nextIndex = 0)
+    public static LmsPrivateKey FromSeedAndIndex(LmsParameters lms, LmotsParameters ots, ReadOnlySpan<byte> seed, ReadOnlySpan<byte> identifier, uint nextIndex, int maxDegreeOfParallelism = 1)
     {
         Check(lms, ots);
         if (seed.Length != ots.N) throw new ArgumentException($"The seed must have {ots.N} bytes.", nameof(seed));
@@ -149,28 +163,41 @@ public sealed class LmsPrivateKey : IDisposable
     /// <summary>The length of <see cref="ExportState"/> output.</summary>
     /// <param name="includeTree">Whether the output carries the stored part of the Merkle tree.</param>
     public int StateLength(bool includeTree = false) =>
-        2 + 12 + LmsLayout.IdentifierLength + Parameters.M + (includeTree ? LmsTree.ExportedBytes(Parameters.M, Parameters.Height) : 0);
+        FieldsLength(Parameters.M) + (includeTree ? LmsState.DigestLength + LmsTree.ExportedBytes(Parameters.M, Parameters.Height) : 0) + LmsState.DigestLength;
+
+    /// <summary>The length of the state before a tree: version, tree flag, the two parameter sets, the next index, the identifier and the seed.</summary>
+    private static int FieldsLength(int seedLength) => 2 + 12 + LmsLayout.IdentifierLength + seedLength;
 
     /// <summary>
-    /// Writes the state of the key: the parameters, the identifier, the seed (secret!), the next index and optionally
-    /// the tree, which makes <see cref="ImportState"/> fast. Returns the number of bytes written.
+    /// Writes the state of the key: the parameters, the identifier, the seed (secret!), the next index, optionally
+    /// the tree, which makes <see cref="ImportState"/> fast, and a checksum. Returns the number of bytes written.
     /// </summary>
+    /// <remarks>
+    /// With the tree, its SHA-256 stands before it and the checksum covers that digest, not the tree. The key keeps the
+    /// digest, so an export copies the tree and does not hash it.
+    /// </remarks>
     public int ExportState(Span<byte> state, bool includeTree = false)
     {
-        int length = StateLength(includeTree);
+        int length = StateLength(includeTree), covered = FieldsLength(_seed.Length);
         if (state.Length < length) throw new ArgumentException($"The state buffer needs {length} bytes.", nameof(state));
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            state[0] = StateVersion;
+            state[0] = LmsState.Version;
             state[1] = includeTree ? (byte)1 : (byte)0;
             BinaryPrimitives.WriteUInt32BigEndian(state[2..], Parameters.TypeCode);
             BinaryPrimitives.WriteUInt32BigEndian(state[6..], OtsParameters.TypeCode);
             BinaryPrimitives.WriteUInt32BigEndian(state[10..], _next);
             _identifier.CopyTo(state[14..]);
             _seed.CopyTo(state[(14 + LmsLayout.IdentifierLength)..]);
-            if (includeTree) _tree.Export(state[(14 + LmsLayout.IdentifierLength + _seed.Length)..]);
+            if (includeTree)
+            {
+                _tree.Digest.CopyTo(state[covered..]);
+                covered += LmsState.DigestLength;
+                _tree.Export(state[covered..]);
+            }
         }
+        LmsState.Seal(state[..length], covered);
         return length;
     }
 
@@ -184,23 +211,30 @@ public sealed class LmsPrivateKey : IDisposable
 
     /// <summary>
     /// Restores a key from <see cref="ExportState(Span{byte}, bool)"/> output. Without the tree the tree is computed again
-    /// (the cost of key generation). A tree in the state is trusted, not checked.
+    /// (the cost of key generation). A tree in the state is not computed again.
     /// </summary>
+    /// <remarks>The checksum and, for a state with a tree, the digest of the tree are checked before the state is used.</remarks>
     /// <param name="maxDegreeOfParallelism">The number of threads to use; zero or less means all processors.</param>
+    /// <exception cref="ArgumentException">The format or a parameter set is unknown, or the state is damaged.</exception>
     public static LmsPrivateKey ImportState(ReadOnlySpan<byte> state, int maxDegreeOfParallelism = 1)
     {
-        if (state.Length < 14 || state[0] != StateVersion || state[1] > 1) throw new ArgumentException("Unknown state format.", nameof(state));
+        if (state.Length < 14 || state[0] != LmsState.Version || state[1] > 1) throw new ArgumentException("Unknown state format.", nameof(state));
         if (!LmsParameters.TryGet(BinaryPrimitives.ReadUInt32BigEndian(state[2..]), out LmsParameters? lms) ||
             !LmotsParameters.TryGet(BinaryPrimitives.ReadUInt32BigEndian(state[6..]), out LmotsParameters? ots) || lms.M != ots.N)
             throw new ArgumentException("Unknown parameter set in the state.", nameof(state));
         bool hasTree = state[1] == 1;
         uint next = BinaryPrimitives.ReadUInt32BigEndian(state[10..]);
-        int length = 14 + LmsLayout.IdentifierLength + ots.N + (hasTree ? LmsTree.ExportedBytes(lms.M, lms.Height) : 0);
-        if (state.Length != length || next > 1u << lms.Height) throw new ArgumentException("The state is damaged.", nameof(state));
+        int fields = FieldsLength(ots.N), covered = fields + (hasTree ? LmsState.DigestLength : 0);
+        int treeLength = hasTree ? LmsTree.ExportedBytes(lms.M, lms.Height) : 0;
+        if (state.Length != covered + treeLength + LmsState.DigestLength || !LmsState.IsSealed(state, covered) || next > 1u << lms.Height)
+            throw new ArgumentException("The state is damaged.", nameof(state));
+        ReadOnlySpan<byte> treeNodes = state.Slice(covered, treeLength);
+        byte[] treeDigest = hasTree ? SHA256.HashData(treeNodes) : [];
+        if (!state[fields..covered].SequenceEqual(treeDigest)) throw new ArgumentException("The state is damaged.", nameof(state));
         byte[] identifier = state.Slice(14, LmsLayout.IdentifierLength).ToArray();
         byte[] seed = state.Slice(14 + LmsLayout.IdentifierLength, ots.N).ToArray();
         LmsTree tree = hasTree
-            ? LmsTree.Import(lms.M, lms.Height, state[(14 + LmsLayout.IdentifierLength + ots.N)..])
+            ? LmsTree.Import(lms.M, lms.Height, treeNodes, treeDigest)
             : LmsTree.Build(new LmsKeyMaterial(lms, ots, identifier, seed), maxDegreeOfParallelism);
         return new LmsPrivateKey(lms, ots, seed, identifier, next, tree, maxDegreeOfParallelism);
     }
@@ -213,5 +247,25 @@ public sealed class LmsPrivateKey : IDisposable
             _disposed = true;
             CryptographicOperations.ZeroMemory(_seed);
         }
+    }
+}
+
+/// <summary>The frame of an exported LMS or HSS state: a version byte in front and a checksum at the end.</summary>
+internal static class LmsState
+{
+    internal const byte Version = 2;
+
+    /// <summary>The length of the checksum and of the digest of a tree: both are SHA-256.</summary>
+    internal const int DigestLength = 32;
+
+    /// <summary>Writes the checksum, the SHA-256 of the first <paramref name="covered"/> bytes, into the last bytes of a state.</summary>
+    internal static void Seal(Span<byte> state, int covered) => SHA256.HashData(state[..covered], state[^DigestLength..]);
+
+    /// <summary>Whether the last bytes of a state are the checksum that <see cref="Seal"/> writes.</summary>
+    internal static bool IsSealed(ReadOnlySpan<byte> state, int covered)
+    {
+        Span<byte> checksum = stackalloc byte[DigestLength];
+        SHA256.HashData(state[..covered], checksum);
+        return checksum.SequenceEqual(state[^DigestLength..]);
     }
 }

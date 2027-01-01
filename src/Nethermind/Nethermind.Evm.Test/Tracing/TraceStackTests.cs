@@ -55,6 +55,21 @@ public class TraceStackTests
         Assert.That(buffer.AsSpan(0, stack.RawByteLength).ToArray(), Is.EqualTo(stack.ToRawBytes()));
     }
 
+    [TestCase(1, 2, new byte[] { 2, 3 })]
+    [TestCase(2, 3, new byte[] { 3, 0, 0 })]
+    [TestCase(4, 2, new byte[] { 0, 0 })]
+    [TestCase(4, 0, new byte[0])]
+    public void TraceMemory_CopyPaddedSlice_owns_the_copy_and_zero_pads(int start, int length, byte[] expected)
+    {
+        byte[] memory = [1, 2, 3];
+        TraceMemory trace = new((ulong)memory.Length, memory);
+
+        byte[] snapshot = trace.CopyPaddedSlice(start, length);
+        memory.AsSpan().Fill(0xff);
+
+        Assert.That(snapshot, Is.EqualTo(expected));
+    }
+
     [TestCase(0, 0)]
     [TestCase(32, 32)]
     [TestCase(64, 40)]

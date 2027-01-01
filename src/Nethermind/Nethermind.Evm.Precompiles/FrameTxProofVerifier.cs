@@ -74,7 +74,7 @@ public static class FrameTxProofVerifier
                 }
                 else
                 {
-                    FrameTxSigHash.Compute(tx, sigHash);
+                    FrameTxSigHash.Get(tx, sigHash);
                 }
 
                 sigHashLength = claim[1];
