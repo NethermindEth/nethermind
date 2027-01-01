@@ -10,6 +10,7 @@ using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.GasPolicy;
+using Nethermind.Int256;
 using Operation = Nethermind.Evm.CodeAnalysis.BasicBlockProgram.Operation;
 
 namespace Nethermind.Evm;
@@ -57,6 +58,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             EnsureOpcodeStubResolverInitialized();
             delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] handlers =
                 cancelable ? GenerateOpcodeHandlers<OffFlag, OnFlag>(spec) : GenerateOpcodeHandlers<OffFlag, OffFlag>(spec);
+            // EIP-8038 retains the same warm and cold SLOAD prices.
+            if (SpecFlags.Eip2929(spec) && !SpecFlags.Eip8279(spec) && !SpecFlags.Eip8360(spec)
+                && (!SpecFlags.Eip8038(spec) || Eip8038Constants.ColdStorageAccess == GasCostOf.ColdSLoad))
+                BindSlot((byte)Instruction.SLOAD, &RawCalliHelper.LoadStorage);
+
             Bind(Operation.Decode, &RawCalliHelper.DecodeBlock);
             Bind(Operation.Selector, &RawCalliHelper.DirectSelect<EvmInstructions.Op1>);
             Bind(Operation.ThreeSelectors, &RawCalliHelper.DirectSelect<EvmInstructions.Op3>);
@@ -150,10 +156,13 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             Bind(Operation.DupLoad, &RawCalliHelper.DupLoad);
             return handlers;
 
-            void Bind(Operation operation, delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType> handler)
+            void Bind(Operation operation, delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType> handler) =>
+                BindSlot(BasicBlockProgram.Slot(operation), handler);
+
+            void BindSlot(byte slot, delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType> handler)
             {
                 if (!RuntimeFeature.IsDynamicCodeSupported) EnsureThinHandler((nint)handler);
-                handlers[BasicBlockProgram.Slot(operation)] = AsTableEntry(handler);
+                handlers[slot] = AsTableEntry(handler);
             }
         }
     }
@@ -192,6 +201,24 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static bool FitsStack(nint head, int inputs, int peak) =>
             (nuint)(head - inputs) < (uint)(EvmStack.MaxStackSize - inputs - peak);
+
+        // On EIP-2929 the cold price bounds both paths. Retry before warming the slot on a failed guard.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType LoadStorage(ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
+        {
+            VirtualMachine<TGasPolicy> vm = state.Vm;
+            if ((gas < GasCostOf.ColdSLoad) | (stack.Head == 0) | vm.IsTracingOpLevelStorage)
+                return TailDispatch(ref stack, gas, ref state, pc, count, (nint)vm._opcodeHandlers[(byte)Instruction.SLOAD]);
+
+            ref UInt256 word = ref Unsafe.As<byte, UInt256>(ref stack.PeekBytesByRefUnchecked());
+            VmState<TGasPolicy> frame = vm.VmState;
+            StorageCell cell = new(frame.Env.ExecutingAccount, in word);
+            vm.MetricsCounters.IncrementSLoad();
+            gas -= frame.AccessTracker.WarmUp(in cell) ? GasCostOf.ColdSLoad : GasCostOf.WarmStateRead;
+            vm.WorldState.Get(in cell, out word);
+            pc++;
+            return TailDispatch(ref stack, gas, ref state, pc, count + 1, NextHandler(ref stack, ref state, pc));
+        }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static EvmExceptionType DecodeBlock(ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)

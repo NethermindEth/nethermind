@@ -55,7 +55,8 @@ public partial class FrameCodeRunnerTests : VirtualMachineTestsBase
     }
 
     /// <summary>Results and receipts without instruction tracing; optionally cancelable, counting the machine's polls.</summary>
-    private sealed class UntracedTracer(bool cancelable = false, int cancelAtPoll = int.MaxValue, bool traceActions = false) : TestAllTracerWithOutput, ITxTracer
+    private sealed class UntracedTracer(bool cancelable = false, int cancelAtPoll = int.MaxValue,
+        bool traceActions = false, bool traceStorage = false) : TestAllTracerWithOutput, ITxTracer
     {
         public int PollCount { get; private set; }
 
@@ -63,7 +64,9 @@ public partial class FrameCodeRunnerTests : VirtualMachineTestsBase
         public override bool IsTracingInstructions => false;
         public override bool IsTracingStack => false;
         public override bool IsTracingMemory => false;
-        public override bool IsTracingOpLevelStorage => false;
+        public override bool IsTracingOpLevelStorage => traceStorage;
+        public int StorageLoads { get; private set; }
+        public override void LoadOperationStorage(Address address, UInt256 storageIndex, ReadOnlySpan<byte> value) => StorageLoads++;
 
         bool ITxTracer.IsCancelable => cancelable;
         bool ITxTracer.IsCancelled => ++PollCount >= cancelAtPoll;

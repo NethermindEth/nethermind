@@ -295,6 +295,43 @@ public partial class FrameCodeRunnerTests
         Assert.That(AssertSameFrame(code, Spec, 205).Exception, Is.EqualTo(expected));
     }
 
+    [TestCase("60015400", 2103UL)] // Cold access exactly at the fast guard.
+    [TestCase("6001545060015400", 2208UL)] // The second access is warm but below the guard.
+    [TestCase("60015460015500", 4407UL)] // EIP-2200 requires 2,301 gas on entry to SSTORE.
+    public void Basic_blocks_preserve_storage_gas_boundaries(string program, ulong gas)
+    {
+        CodeInfo code = new(Bytes.FromHexString(program));
+        _runner.Inner = new BasicBlockRunner(0);
+        foreach (IReleaseSpec spec in new[] { Spec, Amsterdam.Instance })
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(AssertSameFrame(code, spec, gas - 1).Exception, Is.EqualTo(EvmExceptionType.OutOfGas));
+                Assert.That(AssertSameFrame(code, spec, gas).Exception, Is.EqualTo(EvmExceptionType.None));
+            }
+        }
+    }
+
+    [Test]
+    public void Basic_blocks_report_cold_and_warm_storage_reads_to_the_tracer()
+    {
+        CodeInfo code = new(Bytes.FromHexString("60015460015400"));
+        _runner.Inner = new BasicBlockRunner(0);
+        UntracedTracer tracer = new(traceStorage: true);
+        Run(code, Spec, tracer);
+        Assert.That(tracer.StorageLoads, Is.EqualTo(2));
+    }
+
+    [TestCase("5b5400")] // Underflow with enough gas for a cold access.
+    [TestCase("602a60015560015460005260206000f3")] // A warm read must return the newly stored word.
+    public void Basic_blocks_use_the_active_forks_storage_rules(string program)
+    {
+        CodeInfo code = new(Bytes.FromHexString(program));
+        _runner.Inner = new BasicBlockRunner(0);
+        foreach (IReleaseSpec spec in new IReleaseSpec[] { Spec, Byzantium.Instance, Amsterdam.Instance, Spec })
+            AssertSameFrame(code, spec);
+    }
+
     [Test]
     public void Basic_blocks_store_the_top_word_at_a_duplicated_offset(
         [Values(1, 2, 16)] int depth, [Values] bool active)
