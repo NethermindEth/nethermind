@@ -24,6 +24,7 @@ internal static class RlpxErrorHandler
     /// Logs the error and disconnects the peer, unless the error is internal or the peer is static or trusted.
     /// A static or trusted peer is disconnected on its second malformed message.
     /// </summary>
+    /// <remarks>Malformed messages from a static or trusted peer are counted per session because both the transport and the background transaction task report them here.</remarks>
     /// <param name="session">The peer's session.</param>
     /// <param name="exception">The error.</param>
     /// <param name="logger">The transport's logger.</param>

@@ -31,6 +31,7 @@ using Nethermind.Network.P2P.Subprotocols.Eth.V65;
 using Nethermind.Network.P2P.Subprotocols.Eth.V65.Messages;
 using Nethermind.Network.Rlpx;
 using Nethermind.Network.Test.Builders;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
 using Nethermind.Synchronization;
@@ -38,6 +39,7 @@ using Nethermind.TxPool;
 using NSubstitute;
 using NUnit.Framework;
 using static Nethermind.Network.Test.P2P.Subprotocols.Eth.PooledTransactionRetryCache;
+using Eth62ProtocolHandlerTests = Nethermind.Network.Test.P2P.Subprotocols.Eth.V62.Eth62ProtocolHandlerTests;
 using RecordingBackgroundTaskScheduler = Nethermind.Network.Test.P2P.Subprotocols.Eth.V66.Eth66ProtocolHandlerTests.RecordingBackgroundTaskScheduler;
 
 namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V65
@@ -243,6 +245,37 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V65
             _session?.Dispose();
             _syncManager?.Dispose();
             _disposables.Dispose();
+        }
+
+        [Test]
+        public async Task Pooled_frame_response_defers_hashing_and_leaves_the_reply_slot_reserved_until_expiry()
+        {
+            Eth62ProtocolHandlerTests.CapturingSerializer<PooledTransactionsMessage> serializer = new(new PooledTransactionsMessageSerializer());
+            _svc = Build.A.SerializationService().WithEth65().With(serializer).TestObject;
+            ManualTimeProvider clock = new();
+            RecordingBackgroundTaskScheduler scheduler = new() { Defer = true, QueueCapacity = 48 };
+            RecreateHandler(scheduler, clock);
+            HandleIncomingStatusMessage();
+            Transaction frame = FrameTxTestFrames.FrameTx(FrameTxTestFrames.SelfVerify(), FrameTxTestFrames.Execution());
+            FrameTxHash.SetHashes(frame);
+            ValueHash256 requested = FrameTxHash.GetFullHash(frame).ValueHash256;
+            _handler.HandleMessage(PooledTransactionRequestMessage.New(requested));
+            _session.Received(1).DeliverMessage(Arg.Is<GetPooledTransactionsMessage>(request => request.Hashes.Contains(requested)));
+
+            using PooledTransactionsMessage response = new(new ArrayPoolList<MempoolTransaction>(1) { frame });
+            HandleZeroMessage(response, Eth65MessageCode.PooledTransactions);
+            Eth62ProtocolHandlerTests.AssertPendingFrame(serializer.Decoded.Transactions);
+            _transactionPool.DidNotReceive().SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
+
+            await scheduler.RunNext(CancellationToken.None);
+            _transactionPool.Received(1).SubmitTx(Arg.Is<MempoolTransaction>(tx =>
+                tx.Hash == frame.Hash && tx.Transaction.FullHash == frame.FullHash), Arg.Any<TxHandlingOptions>());
+
+            _handler.HandleMessage(PooledTransactionRequestMessage.New(TestItem.KeccakA));
+            _session.Received(1).DeliverMessage(Arg.Any<GetPooledTransactionsMessage>());
+            clock.Advance(Timeouts.Eth);
+            _handler.HandleMessage(PooledTransactionRequestMessage.New(TestItem.KeccakB));
+            _session.Received(2).DeliverMessage(Arg.Any<GetPooledTransactionsMessage>());
         }
 
         [Test]

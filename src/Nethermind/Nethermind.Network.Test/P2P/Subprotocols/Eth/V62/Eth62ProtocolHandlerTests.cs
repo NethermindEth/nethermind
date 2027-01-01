@@ -1036,21 +1036,23 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
         }
 
         [Test]
-        public async Task Cancellation_between_frame_hashes_continues_before_submitting([Values] bool reject)
+        public async Task Cancellation_before_second_frame_hash_continues_before_submitting([Values] bool firstIsFrame, [Values] bool reject)
         {
             (DeferredBackgroundTaskScheduler scheduler, CapturingSerializer<TransactionsMessage> serializer) = DeferBroadcasts();
             using TransactionsMessage message = new(new ArrayPoolList<MempoolTransaction>(2)
             {
-                FrameTxTestFrames.FrameTx(FrameTxTestFrames.SelfVerify()),
+                firstIsFrame ? FrameTxTestFrames.FrameTx(FrameTxTestFrames.SelfVerify()) : Build.A.Transaction.SignedAndResolved().TestObject,
                 FrameTxTestFrames.FrameTx(FrameTxTestFrames.Execution())
             });
             HandleZeroMessage(message, Eth62MessageCode.Transactions);
             IOwnedReadOnlyList<MempoolTransaction> pending = serializer.Decoded.Transactions;
             Transaction first = pending[0].Transaction;
+            Transaction second = pending[1].Transaction;
             using CancellationTokenSource cancellation = new();
+            int closingChecks = 0;
             _session.IsClosing.Returns(_ =>
             {
-                if (first.FullHash is not null) cancellation.Cancel();
+                if (firstIsFrame ? first.FullHash is not null : ++closingChecks == 3) cancellation.Cancel();
                 return false;
             });
             scheduler.Reject = reject;
@@ -1063,7 +1065,10 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
                 Assert.That(first.Hash, Is.Not.Null);
                 AssertPendingFrame(pending, 1);
                 await scheduler.RunNext(CancellationToken.None);
-                _transactionPool.Received(2).SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
+                _transactionPool.Received(1).SubmitTx(Arg.Is<MempoolTransaction>(tx =>
+                    tx.Transaction == first && tx.Hash != null), Arg.Any<TxHandlingOptions>());
+                _transactionPool.Received(1).SubmitTx(Arg.Is<MempoolTransaction>(tx =>
+                    tx.Transaction == second && tx.Hash != null && tx.Transaction.FullHash != null), Arg.Any<TxHandlingOptions>());
             }
             Assert.That(pending, Is.Empty);
         }

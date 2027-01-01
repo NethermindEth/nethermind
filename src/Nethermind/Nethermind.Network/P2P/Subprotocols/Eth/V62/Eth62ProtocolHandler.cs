@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
@@ -419,6 +420,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
         {
             if (msg.HasDeferredFrameHashes)
             {
+                Debug.Assert(!solicited && reservation is null && context is null);
                 ScheduleFrameTransactions(msg, pooled: true);
             }
             else if (!TryScheduleTransactions(msg, _handlePooledTransactionsSlow, solicited, reservation, context))
@@ -449,7 +451,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                         if (Session.IsClosing) return ValueTask.CompletedTask;
                         if (cancellationToken.IsCancellationRequested)
                         {
-                            rescheduled = progressed && BackgroundTaskScheduler.TryRescheduleBackgroundTask(
+                            rescheduled = i > request.StartIndex && BackgroundTaskScheduler.TryRescheduleBackgroundTask(
                                 request with { StartIndex = i }, HashAndHandle, request.WorkReservation,
                                 static (continued, lease) => continued with { WorkReservation = lease });
                             return ValueTask.CompletedTask;
