@@ -2308,6 +2308,95 @@ public partial class EthRpcModuleTests
         }
     }
 
+    [Test]
+    public async Task Query_derive_from_state_warm_receipt_cache_eviction_without_remove_receipts_returns_not_found()
+    {
+        using TestRpcBlockchain chain = await QueryChain();
+        ulong head = chain.BlockTree.Head!.Number;
+        Block targetBlock = chain.BlockTree.FindBlock(4UL)!;
+        Assert.That(targetBlock.Transactions, Is.Not.Empty);
+
+        // Simulate PersistentReceiptStorage with DeriveFromState=true where InsertDeferred populates _receiptsCache
+        // without writing the receipt body to disk; LRU eviction drops HasBlock to false without changing RemovalVersion.
+        bool cacheWarm = true;
+        IReceiptStorage ephemeralStorage = Substitute.For<IReceiptStorage>();
+        ephemeralStorage.RemovalVersion.Returns(0L);
+        ephemeralStorage.HasBlock(Arg.Any<ulong>(), Arg.Any<Hash256>()).Returns(_ => cacheWarm);
+        ephemeralStorage.Get(Arg.Any<Block>(), Arg.Any<bool>(), Arg.Any<bool>()).Returns(ci => cacheWarm ? chain.ReceiptStorage.Get(ci.Arg<Block>()) : []);
+
+        Nethermind.State.OverridableEnv.IShareableOverridableEnvSource<ReceiptsRegenerationEnv> failingEnv =
+            Substitute.For<Nethermind.State.OverridableEnv.IShareableOverridableEnvSource<ReceiptsRegenerationEnv>>();
+        failingEnv.TryBuildAndOverrideAtTarget(Arg.Any<BlockHeader>(), Arg.Any<Dictionary<Address, AccountOverride>?>(), out Arg.Any<Nethermind.State.OverridableEnv.Scope<ReceiptsRegenerationEnv>?>())
+            .Returns(false);
+        ReceiptsRegenerator regenerator = new(
+            failingEnv,
+            chain.SpecProvider,
+            new Nethermind.Blockchain.Receipts.ReceiptsRootCalculator(),
+            chain.Container.Resolve<Nethermind.Crypto.IEthereumEcdsa>(),
+            Nethermind.Consensus.NoPoS.Instance,
+            Nethermind.Logging.LimboLogs.Instance);
+        RegeneratingReceiptFinder regeneratingFinder = new(
+            ephemeralStorage,
+            ephemeralStorage,
+            chain.BlockFinder,
+            regenerator);
+
+        ulong fullStateFloor = 0;
+        Nethermind.Facade.IBlockchainBridge bridge = Substitute.For<Nethermind.Facade.IBlockchainBridge>();
+        bridge.HasFullStateForBlock(Arg.Any<BlockHeader>()).Returns(ci => ci.Arg<BlockHeader>().Number >= fullStateFloor);
+        bridge.RecoverTxSender(Arg.Any<Transaction>(), Arg.Any<bool>()).Returns(ci => chain.Bridge.RecoverTxSender(ci.ArgAt<Transaction>(0), ci.ArgAt<bool>(1)));
+
+        IEthCapabilitiesProvider caps = Substitute.For<IEthCapabilitiesProvider>();
+        caps.GetCapabilities().Returns(new EthCapabilities(
+            new ChainHead(head, chain.BlockTree.Head.Hash!),
+            new ResourceAvailability(false, head),
+            new ResourceAvailability(false, 0),
+            new ResourceAvailability(false, 0),
+            new ResourceAvailability(false, head)));
+
+        IQueryRpcModule module = new QueryRpcModule(
+            chain.BlockFinder,
+            bridge,
+            regeneratingFinder,
+            chain.Container.Resolve<ILogFinder>(),
+            chain.Container.Resolve<FilterStore>(),
+            new BlockForRpcFactory(chain.BlockFinder, NullBlockTimestampMsProvider.Instance),
+            chain.SpecProvider,
+            new JsonRpcConfig { Timeout = -1 },
+            chain.Container.Resolve<ILogIndexStorage>(),
+            capabilitiesProvider: caps,
+            receiptConfig: new ReceiptConfig { StoreReceipts = true, DeriveFromState = true },
+            receiptStorage: ephemeralStorage);
+
+        object nonMatchingStatusQuery = new
+        {
+            fromBlock = "0x4",
+            toBlock = "0x4",
+            filter = new { to = new Address("0x000000000000000000000000000000000000dead").ToString(true, false) },
+            fields = new { transactions = new[] { "status" } },
+        };
+
+        // Case 1: Warm _receiptsCache + live parent state -> succeeds, then LRU eviction + parent state expiry (with unchanged RemovalVersion) -> -32001.
+        JsonNode warmWithState = Result(await RpcTest.TestSerializedRequest(module, "eth_queryTransactions", nonMatchingStatusQuery));
+        cacheWarm = false;
+        fullStateFloor = 4;
+        using JsonDocument afterEviction1 = JsonDocument.Parse(await RpcTest.TestSerializedRequest(module, "eth_queryTransactions", nonMatchingStatusQuery));
+
+        // Case 2: Warm _receiptsCache with already-expired parent state -> succeeds without caching durable receipt, then LRU eviction -> -32001.
+        cacheWarm = true;
+        JsonNode warmWithoutState = Result(await RpcTest.TestSerializedRequest(module, "eth_queryTransactions", nonMatchingStatusQuery));
+        cacheWarm = false;
+        using JsonDocument afterEviction2 = JsonDocument.Parse(await RpcTest.TestSerializedRequest(module, "eth_queryTransactions", nonMatchingStatusQuery));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(warmWithState["data"]!["transactions"]!.AsArray(), Is.Empty);
+            Assert.That(afterEviction1.RootElement.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.StandardResourceNotFound));
+            Assert.That(warmWithoutState["data"]!["transactions"]!.AsArray(), Is.Empty);
+            Assert.That(afterEviction2.RootElement.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.StandardResourceNotFound));
+        }
+    }
+
     private static IQueryRpcModule CreateQueryModule(TestRpcBlockchain chain, IStoredTraceSource? traces = null, ILogFinder? logFinder = null, IJsonRpcConfig? rpcConfig = null, ILogIndexStorage? logIndex = null, IReceiptFinder? receipts = null, IEthCapabilitiesProvider? caps = null, IReceiptConfig? receiptConfig = null, IBlockFinder? blockFinder = null, IReceiptStorage? receiptStorage = null, IBlockTimestampMsProvider? blockTimestampMsProvider = null) => new QueryRpcModule(
         blockFinder ?? chain.BlockFinder,
         chain.Bridge,

@@ -330,14 +330,17 @@ public sealed class QueryRpcModule(
                                         {
                                             requiresState = false;
                                         }
-                                        else if (effectiveReceiptStorage is not null && effectiveReceiptStorage.HasBlock(number, header.Hash!))
-                                        {
-                                            requiresState = false;
-                                        }
                                         else if (blockFinder.FindHeader(header.ParentHash!, BlockTreeLookupOptions.TotalDifficultyNotNeeded, number - 1) is { } parent
                                             && blockchainBridge.HasFullStateForBlock(parent))
                                         {
                                             requiresState = true;
+                                        }
+                                        else if (effectiveReceiptStorage is not null && effectiveReceiptStorage.HasBlock(number, header.Hash!))
+                                        {
+                                            // Under DeriveFromState, HasBlock can hit an ephemeral _receiptsCache entry whose disk body was
+                                            // skipped by InsertDeferred; never certify it as durable so LRU eviction is always noticed.
+                                            requiresState = false;
+                                            certified = false;
                                         }
                                         else if (effectiveReceiptStorage is not null)
                                         {
