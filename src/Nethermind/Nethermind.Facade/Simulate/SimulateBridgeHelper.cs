@@ -56,11 +56,8 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
     public readonly record struct ExecutionEnvironment(IWorldState WorldState, ISpecProvider SpecProvider,
         IOverridableCodeInfoRepository CodeInfoRepository, SimulateRequestState Request, IBlockProcessor BlockProcessor)
     {
-        /// <summary>
-        /// Whether every simulated block reports a zero state root. Set it for a <see cref="WorldState"/> with no trie
-        /// to compute the root from (<see cref="IWorldState.IsTrieBacked"/>), whose root stays at the base block's.
-        /// </summary>
-        public bool ZeroStateRoot { get; init; }
+        /// <summary>Whether to report zero when the committed state's root is unknown.</summary>
+        public bool UseZeroForUnknownStateRoot { get; init; }
     }
 
     /// <summary>Processes blocks over the base state, returning any simulation error with the completed results.</summary>
@@ -181,7 +178,8 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
             request.BlobBaseFeeOverride = spec.IsEip4844Enabled ? blockCall.BlockOverrides?.BlobBaseFee : null;
 
             (Block processedBlock, _) = env.BlockProcessor.ProcessOne(callBlock, processingFlags, cancellationBlockTracer, spec, cancellationToken);
-            Hash256 blockHash = FinalizeBlock(processedBlock, spec, env.WorldState, tracer, env.ZeroStateRoot);
+            env.WorldState.CommitTree(processedBlock.Number);
+            Hash256 blockHash = FinalizeBlock(processedBlock, spec, tracer, env.UseZeroForUnknownStateRoot && !env.WorldState.IsStateRootKnown);
             if (blockTree is not null)
             {
                 blockTree.SuggestBlock(processedBlock, BlockTreeSuggestOptions.ForceSetAsMain);
@@ -202,13 +200,13 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
     }
 
     /// <summary>
-    /// Commits the simulated state and returns the block hash shared by the trace and the next block's parent link.
+    /// Returns the finalized block hash shared by the trace and the next block's parent link.
     /// </summary>
     /// <remarks>
     /// The default header encoding drops a zero base fee when no later field follows. Force the EIP-1559 encoding
     /// before publishing the simulated block's hash.
     /// </remarks>
-    private static Hash256 FinalizeBlock(Block block, IReleaseSpec spec, IWorldState state, IBlockTracer tracer, bool zeroStateRoot)
+    private static Hash256 FinalizeBlock(Block block, IReleaseSpec spec, IBlockTracer tracer, bool zeroStateRoot)
     {
         block.ExecutionRequests = null;
         // The processor copied the base block's root into the header. The hash has to follow the root that is reported.
@@ -224,7 +222,6 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
             block.Header.Hash = block.Header.CalculateHash();
         }
 
-        state.CommitTree(block.Number);
         Hash256 hash = block.Hash!;
         if (tracer is SimulateBlockTracer simulateTracer) simulateTracer.ReapplyBlockHash(hash);
         return hash;

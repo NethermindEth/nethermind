@@ -70,6 +70,7 @@ public class WorldStateScopeOperationLogger(IWorldStateScopeProvider baseScopePr
 
         public Hash256 RootHash => innerScope.RootHash;
         public bool StorageRootsAreAuthoritative => innerScope.StorageRootsAreAuthoritative;
+        public bool IsStateRootKnown => innerScope.IsStateRootKnown;
 
         public void UpdateRootHash()
         {

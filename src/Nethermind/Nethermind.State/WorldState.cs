@@ -220,6 +220,7 @@ namespace Nethermind.State
         public bool SupportsPrefetch => _currentScope?.SupportsPrefetch ?? false;
 
         public bool IsTrieBacked => _currentScope?.StorageRootsAreAuthoritative ?? true;
+        public bool IsStateRootKnown => _currentScope?.IsStateRootKnown ?? true;
         public void ClearStorage(Address address)
         {
             DebugGuardInScope();

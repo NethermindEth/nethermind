@@ -943,17 +943,16 @@ public class EthSimulateTestsBlocksAndTransactions
     private static ulong Quantity(JsonElement block, string name) => Convert.ToUInt64(block.GetProperty(name).GetString(), 16);
 
     /// <summary>
-    /// A flat state served from history has the block's values but not its trie, so the state root of a block simulated
-    /// over it cannot be computed. Such a block reports a zero root, not the base block's, and its hash, the next block's
-    /// parent hash and BLOCKHASH follow from the header that is returned. Over a state that has its trie, the root is
-    /// computed.
+    /// A flat state served from history has the base block's values and root, but not the trie needed to compute a new
+    /// root after state writes. The returned root also determines the block's hash, the next block's parent hash and BLOCKHASH.
     /// </summary>
-    /// <remarks>From London the simulated header is hashed again for its zero base fee; before London it is not.</remarks>
     [Test]
     public async Task Simulated_state_root_is_zero_only_over_state_without_trie(
-        [Values("eth_simulateV1", "debug_simulateV1", "trace_simulateV1")] string method, [Values] bool withoutTrie, [Values] bool london)
+        [Values("eth_simulateV1", "debug_simulateV1", "trace_simulateV1")] string method, [Values] bool withoutTrie,
+        [Values("Berlin", "London", "Paris")] string fork)
     {
-        IReleaseSpec spec = london ? London.Instance : Berlin.Instance;
+        bool postMerge = fork == "Paris";
+        IReleaseSpec spec = postMerge ? Paris.Instance : fork == "London" ? London.Instance : Berlin.Instance;
         await using IContainer container = new ContainerBuilder()
             .AddModule(new TestNethermindModule(new FlatDbConfig { Enabled = true, HistoryEnabled = true, Layout = FlatLayout.Flat }))
             .AddSingleton<ISpecProvider>(new TestSpecProvider(spec))
@@ -962,8 +961,10 @@ public class EthSimulateTestsBlocksAndTransactions
         IBlockTree blockTree = container.Resolve<IBlockTree>();
         Block genesis = Build.A.Block.WithNumber(0).TestObject;
         // History serves the old block. The head is the persisted state: no accounts, and the trie of none.
-        Block old = Build.A.Block.WithParent(genesis).WithStateRoot(TestItem.KeccakB).TestObject;
-        Block head = Build.A.Block.WithParent(old).WithStateRoot(Keccak.EmptyTreeHash).TestObject;
+        BlockBuilder oldBuilder = Build.A.Block.WithParent(genesis).WithStateRoot(TestItem.KeccakB);
+        Block old = (postMerge ? oldBuilder.WithDifficulty(UInt256.Zero) : oldBuilder).TestObject;
+        BlockBuilder headBuilder = Build.A.Block.WithParent(old).WithStateRoot(Keccak.EmptyTreeHash);
+        Block head = (postMerge ? headBuilder.WithDifficulty(UInt256.Zero) : headBuilder).TestObject;
         foreach (Block block in new[] { genesis, old, head })
         {
             blockTree.SuggestBlock(block);
@@ -979,9 +980,12 @@ public class EthSimulateTestsBlocksAndTransactions
         Block baseBlock = withoutTrie ? old : head;
         Assert.That(container.Resolve<IWorldStateManager>().GlobalStateReader.HasStateForBlock(baseBlock.Header), Is.True, "precondition: the base state is readable");
 
-        // Each block changes the state: a balance override, a sender nonce, a code override and another nonce.
         Address funded = new("0xc200000000000000000000000000000000000000");
-        JsonElement payload = SimulatePayloadJson($"{{\"stateOverrides\":{{\"{funded}\":{{\"balance\":\"0x1\"}}}},\"calls\":[]}},{{{Calls}}},{GrandparentHashReader}");
+        const string empty = "{\"calls\":[]}";
+        // Paris has neither mining rewards nor system writes here: only the third block changes state.
+        JsonElement payload = SimulatePayloadJson(postMerge
+            ? $"{empty},{empty},{GrandparentHashReader},{empty}"
+            : $"{{\"stateOverrides\":{{\"{funded}\":{{\"balance\":\"0x1\"}}}},\"calls\":[]}},{{{Calls}}},{GrandparentHashReader}");
         string number = $"0x{baseBlock.Number:x}";
         string response = await (method switch
         {
@@ -994,17 +998,28 @@ public class EthSimulateTestsBlocksAndTransactions
         using JsonDocument document = JsonDocument.Parse(response);
         JsonElement[] blocks = [.. document.RootElement.GetProperty("result").EnumerateArray()];
         string[] roots = [.. blocks.Select(static block => block.GetProperty("stateRoot").GetString()!)];
-        StateTree fundedOnly = new();
-        fundedOnly.Set(funded, new Account(UInt256.One));
-        fundedOnly.UpdateRootHash();
         using (Assert.EnterMultipleScope())
         {
-            if (withoutTrie)
+            if (postMerge)
             {
-                Assert.That(roots, Is.All.EqualTo(Keccak.Zero.ToString()), "no root can be computed, and the base block's is not the simulated block's");
+                Assert.That(roots[..2], Is.All.EqualTo(baseBlock.StateRoot!.ToString()), "the first two blocks preserve the base state");
+                if (withoutTrie)
+                    Assert.That(roots[2..], Is.All.EqualTo(Keccak.Zero.ToString()), "after the first write the root stays unknown");
+                else
+                {
+                    Assert.That(roots[2], Is.Not.EqualTo(roots[1]).And.Not.EqualTo(Keccak.Zero.ToString()));
+                    Assert.That(roots[3], Is.EqualTo(roots[2]), "the last block preserves the new state");
+                }
+            }
+            else if (withoutTrie)
+            {
+                Assert.That(roots, Is.All.EqualTo(Keccak.Zero.ToString()), "each block changes state without a trie");
             }
             else
             {
+                StateTree fundedOnly = new();
+                fundedOnly.Set(funded, new Account(UInt256.One));
+                fundedOnly.UpdateRootHash();
                 Assert.That(roots[0], Is.EqualTo(fundedOnly.RootHash.ToString()), "the root of the base state with the override");
                 Assert.That(roots, Is.Unique.And.None.EqualTo(Keccak.Zero.ToString()), "every block changes the state");
             }

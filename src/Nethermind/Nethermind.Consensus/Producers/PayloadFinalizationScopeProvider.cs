@@ -154,6 +154,7 @@ internal sealed class PayloadFinalizationScopeProvider(Func<IWorldStateScopeProv
 
         public Hash256 RootHash => Current.RootHash;
         public bool StorageRootsAreAuthoritative => parent.StorageRootsAreAuthoritative;
+        public bool IsStateRootKnown => Current.IsStateRootKnown;
         public ICodeDb CodeDb => parent.CodeDb;
         private PreBlockCaches? _warmedAccounts = warmedAccounts;
         private Hash256? _readRoot;

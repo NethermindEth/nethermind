@@ -177,6 +177,7 @@ public sealed class SnapshotBundle : IDisposable
     }
 
     internal bool HasBufferedStorage => !_changedSlots.IsEmpty || !_selfDestructedAccountAddresses.IsEmpty;
+    internal bool HasBufferedStateWrites => !_changedAccounts.IsEmpty || HasBufferedStorage;
 
     // The snapshot list stays fixed until Commit, which joins the parent-slot readers.
     internal void GetSnapshotSlot(HashedKey<(Address, UInt256)> key, int selfDestructStateIdx, out UInt256? value)
