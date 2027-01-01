@@ -40,6 +40,8 @@ Test("unrelated_branch_proceeds", CompetingFix(jobs, [Pull("another-branch")], [
 Test("flaky_bot_branch_skips", CompetingFix(failure, [], ["fix: stabilize Parses"]).Contains("branch"));
 var mention = Diagnostics("Connection refused (127.0.0.1:30303)\nThe operation was cancelled.\n" + Parses, "Test");
 Test("test_output_mentioning_infrastructure_proceeds", Decide(new() { [Core] = mention }, failure) == "proceed");
+foreach (var annotation in new[] { "##[warning]Download canceled, retrying", "##[group]Canceled tests" })
+    Test($"infrastructure_wording_outside_error_annotation_proceeds {annotation}", Decide(new() { [Core] = Diagnostics(annotation + "\n" + Parses, "Test") }, failure) == "proceed");
 var other = new Failures { ["Run Nethermind.Evm.Test (windows-11-arm)"] = [Parses] };
 Test("failure_only_on_another_runner_skips", Decide(other, other).Contains("recheck"));
 other["Run Nethermind.Evm.Test (ubuntu-latest)"] = [Parses];

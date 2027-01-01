@@ -69,7 +69,7 @@ sealed partial class MasterRed(string repo, string temp, Func<string[], string> 
         string? group = null;
         foreach (var raw in Timestamp().Replace(Escape().Replace(log, ""), "").Split('\n'))
         {
-            if (raw.StartsWith("##[", StringComparison.Ordinal) && Infrastructure().IsMatch(raw)) return [];
+            if (raw.StartsWith("##[error]", StringComparison.Ordinal) && Infrastructure().IsMatch(raw)) return [];
             var line = Duration().Replace(raw.Trim(), "");
             if (line.StartsWith("##[group]", StringComparison.Ordinal)) group = line["##[group]".Length..];
             else if (line.StartsWith("##[endgroup]", StringComparison.Ordinal)) group = null;
