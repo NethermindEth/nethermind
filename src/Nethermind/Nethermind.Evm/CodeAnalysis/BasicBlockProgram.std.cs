@@ -30,7 +30,7 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
     {
         Ordinary, Decode,
         Selector, ThreeSelectors, SelectorPivot, ReadSelector,
-        Jump, JumpIf, DiscardJump, DiscardJumpIf,
+        Jump, JumpIf, DiscardJump, SwapSLoad,
         Return1, Return2, Return3, Return4, ReturnZero, ReturnConstant, ReturnAfterPop,
         Call, CallDup, CallZeroDup, CallConstantDup, AddJump,
         JumpIfZero, DupJumpIf, DupJumpIfZero,
@@ -253,6 +253,7 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
             >= DUP1 and <= DUP16 when code[1] == MSTORE => Operation.DupMStore,
             >= DUP1 and <= DUP16 when code[1] is MLOAD or CALLDATALOAD => Operation.DupLoad,
             >= DUP1 and <= DUP16 => Duplicate(code, destinations),
+            SWAP1 when code is [SWAP1, SLOAD, SWAP1, ..] && VirtualMachine<EthereumGasPolicy>.IsStandardSLoad(bodies[SLOAD]) => Operation.SwapSLoad,
             POP or >= SWAP1 and <= SWAP16 => Shuffle(code),
             PUSH0 when bodies[PUSH0].IsDefined => PushConstant(code, bodies, destinations),
             PUSH1 => PushConstant(code, bodies, destinations),
@@ -429,10 +430,8 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
 
     private static Operation DiscardJump(ReadOnlySpan<Instruction> code, long[] destinations, Operation fallback) => code switch
     {
-        [PUSH1, _, JUMP, ..] when JumpDestinationAnalyzer.IsJumpDestination(destinations, (byte)code[1]) => Operation.DiscardJump,
-        [PUSH1, _, JUMPI, ..] when JumpDestinationAnalyzer.IsJumpDestination(destinations, (byte)code[1]) => Operation.DiscardJumpIf,
-        [PUSH2, _, _, JUMP, ..] when IsTarget(code[1..], destinations) => Operation.DiscardJump,
-        [PUSH2, _, _, JUMPI, ..] when IsTarget(code[1..], destinations) => Operation.DiscardJumpIf,
+        [PUSH1, _, JUMP or JUMPI, ..] when JumpDestinationAnalyzer.IsJumpDestination(destinations, (byte)code[1]) => Operation.DiscardJump,
+        [PUSH2, _, _, JUMP or JUMPI, ..] when IsTarget(code[1..], destinations) => Operation.DiscardJump,
         _ => fallback
     };
 

@@ -154,17 +154,21 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             where TWidth : struct, EvmInstructions.IOpCount
             where TConditional : struct, IFlag
         {
-            ulong cost = GasCostOf.VeryLow + (TConditional.IsActive ? GasCostOf.JumpI : GasCostOf.Jump) + GasCostOf.JumpDest
-                + (TWidth.Count == 0 ? GasCostOf.VeryLow + GasCostOf.Base : 0);
-            if (!FitsStack(stack.Head, TConditional.IsActive ? 1 : 0, 1) || gas < cost)
-                return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
-
             nint jumpPc = TWidth.Count == 0
                 ? pc + (nint)Unsafe.Add(ref stack.Code, pc) + (2 - (byte)Instruction.PUSH0)
                 : pc;
             ref byte jumpPush = ref Unsafe.Add(ref stack.Code, jumpPc);
 
-            if (TConditional.IsActive && EvmStack.IsSlotZero(ref stack.PopBytesByRefUnchecked()))
+            // Discarded PUSH and POP prefixes share a dispatch slot for both jump kinds.
+            bool conditional = TWidth.Count == 0
+                ? Unsafe.Add(ref jumpPush, (nint)jumpPush + (1 - (byte)Instruction.PUSH0)) == (byte)Instruction.JUMPI
+                : TConditional.IsActive;
+            ulong cost = GasCostOf.VeryLow + (conditional ? GasCostOf.JumpI : GasCostOf.Jump) + GasCostOf.JumpDest
+                + (TWidth.Count == 0 ? GasCostOf.VeryLow + GasCostOf.Base : 0);
+            if (!FitsStack(stack.Head, conditional ? 1 : 0, 1) || gas < cost)
+                return TailDispatch(ref stack, gas, ref state, pc, count, OriginalHandler(ref stack, ref state, pc));
+
+            if (conditional && EvmStack.IsSlotZero(ref stack.PopBytesByRefUnchecked()))
             {
                 pc = jumpPc + (TWidth.Count == 0
                     ? (nint)jumpPush + (2 - (byte)Instruction.PUSH0)

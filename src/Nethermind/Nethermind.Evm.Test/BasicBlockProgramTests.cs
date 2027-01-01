@@ -41,7 +41,7 @@ internal class BasicBlockProgramTests
         [Op.Push2Jump] = "61000156",
         [Op.Push2JumpIf] = Branch,
         [Op.DiscardJump] = "605b5061000156",
-        [Op.DiscardJumpIf] = "605b5061000157",
+        [Op.SwapSLoad] = "905490",
         [Op.Return1] = "9056",
         [Op.Return2] = "91905056",
         [Op.Return3] = "9291505056",
@@ -268,9 +268,15 @@ internal class BasicBlockProgramTests
         OpcodeBodySet byzantium = VirtualMachine<EthereumGasPolicy>.GetOpcodeBodySet(Byzantium.Instance);
         OpcodeBodySet paris = VirtualMachine<EthereumGasPolicy>.GetOpcodeBodySet(Paris.Instance);
         OpcodeBodySet subroutines = VirtualMachine<EthereumGasPolicy>.GetOpcodeBodySet(new Osaka { IsEip7979Enabled = true });
+        OpcodeBodySet metered = VirtualMachine<EthereumGasPolicy>.GetOpcodeBodySet(new Osaka { IsEip8279Enabled = true });
+        OpcodeBodySet transient = VirtualMachine<EthereumGasPolicy>.GetOpcodeBodySet(new Osaka { IsEip8360Enabled = true });
         CodeInfo selector = new(Convert.FromHexString("60003560e01c"));
         using (Assert.EnterMultipleScope())
         {
+            foreach (OpcodeBodySet bodies in new[] { byzantium, metered, transient })
+            {
+                Assert.That(BasicBlockProgram.Decode(Convert.FromHexString("905490"), 0, bodies, []), Is.EqualTo(Op.Ordinary));
+            }
             Assert.That(BasicBlockProgram.Build(selector, subroutines, 0).Dispatch, Is.Empty);
             Assert.That(BasicBlockProgram.Decode(selector.CodeSpan, 0, byzantium, []), Is.EqualTo(Op.Ordinary));
             Assert.That(BasicBlockProgram.Decode(selector.CodeSpan, 0, paris, []), Is.EqualTo(Op.ReadSelector));
@@ -284,7 +290,7 @@ internal class BasicBlockProgramTests
     [TestCase("600156", Op.Jump)]
     [TestCase("600157", Op.JumpIf)]
     [TestCase("605b5061000156", Op.DiscardJump)]
-    [TestCase("61abcd50600157", Op.DiscardJumpIf)]
+    [TestCase("61abcd50600157", Op.DiscardJump)]
     [TestCase("50505050505050", Op.Pop5)]
     [TestCase("90915050505050", Op.SwapSwapPop3)]
     [TestCase("60205f20", Op.ImmediateKeccak)]

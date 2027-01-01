@@ -295,6 +295,8 @@ public partial class FrameCodeRunnerTests
         Assert.That(AssertSameFrame(code, Spec, 205).Exception, Is.EqualTo(expected));
     }
 
+    [TestCase("600160025b90549000", 2113UL)] // SWAP1 SLOAD SWAP1.
+    [TestCase("600060025b90549090549000", 2219UL)] // Warm access below the guard.
     [TestCase("60015400", 2103UL)] // Cold access exactly at the fast guard.
     [TestCase("6001545060015400", 2208UL)] // The second access is warm but below the guard.
     [TestCase("60015460015500", 4407UL)] // EIP-2200 requires 2,301 gas on entry to SSTORE.
@@ -313,15 +315,29 @@ public partial class FrameCodeRunnerTests
     }
 
     [Test]
-    public void Basic_blocks_report_cold_and_warm_storage_reads_to_the_tracer()
+    public void Basic_blocks_load_the_second_word_without_moving_the_top()
     {
-        CodeInfo code = new(Bytes.FromHexString("60015460015400"));
+        CodeInfo code = new(Bytes.FromHexString("602a600155600160025b905490505f5260205ff3"));
+        _runner.Inner = new BasicBlockRunner(0);
+        foreach (IReleaseSpec spec in new[] { Spec, Amsterdam.Instance })
+        {
+            AssertSameFrame(code, spec);
+            Assert.That(PublishedProgram(code).Dispatch[10], Is.EqualTo(BasicBlockProgram.Slot(BasicBlockProgram.Operation.SwapSLoad)));
+        }
+    }
+
+    [TestCase("60015460015400")]
+    [TestCase("5f60025b90549090549000")]
+    public void Basic_blocks_report_cold_and_warm_storage_reads_to_the_tracer(string program)
+    {
+        CodeInfo code = new(Bytes.FromHexString(program));
         _runner.Inner = new BasicBlockRunner(0);
         UntracedTracer tracer = new(traceStorage: true);
         Run(code, Spec, tracer);
         Assert.That(tracer.StorageLoads, Is.EqualTo(2));
     }
 
+    [TestCase("60015b90549000")] // SWAP1 underflow.
     [TestCase("5b5400")] // Underflow with enough gas for a cold access.
     [TestCase("602a60015560015460005260206000f3")] // A warm read must return the newly stored word.
     public void Basic_blocks_use_the_active_forks_storage_rules(string program)

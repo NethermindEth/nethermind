@@ -26,6 +26,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     internal static bool IsApproveOpcode(OpcodeBody body) =>
         !body.HasCheckedBody && ReferenceEquals(body, BodyDescriptions<ApproveOpcode>.Terminating);
 
+    internal static bool IsStandardSLoad(OpcodeBody body) =>
+        ReferenceEquals(body, BodyDescriptions<SLoadOpcode<OffFlag, Eip8038Off, OnFlag, OffFlag, OffFlag>>.Continuing) ||
+        (Eip8038Constants.ColdStorageAccess == GasCostOf.ColdSLoad &&
+         ReferenceEquals(body, BodyDescriptions<SLoadOpcode<OffFlag, Eip8038On, OnFlag, OffFlag, OffFlag>>.Continuing));
+
     private sealed partial class OpcodeTable
     {
         public bool HasHooks => opcodeHooks;
@@ -61,7 +66,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             // EIP-8038 retains the same warm and cold SLOAD prices.
             if (SpecFlags.Eip2929(spec) && !SpecFlags.Eip8279(spec) && !SpecFlags.Eip8360(spec)
                 && (!SpecFlags.Eip8038(spec) || Eip8038Constants.ColdStorageAccess == GasCostOf.ColdSLoad))
-                BindSlot((byte)Instruction.SLOAD, &RawCalliHelper.LoadStorage);
+                BindSlot((byte)Instruction.SLOAD, &RawCalliHelper.LoadStorage<OffFlag>);
 
             Bind(Operation.Decode, &RawCalliHelper.DecodeBlock);
             Bind(Operation.Selector, &RawCalliHelper.DirectSelect<EvmInstructions.Op1>);
@@ -71,7 +76,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             Bind(Operation.Jump, &RawCalliHelper.ImmediateJump<EvmInstructions.Op1, OffFlag>);
             Bind(Operation.JumpIf, &RawCalliHelper.ImmediateJump<EvmInstructions.Op1, OnFlag>);
             Bind(Operation.DiscardJump, &RawCalliHelper.ImmediateJump<EvmInstructions.Op0, OffFlag>);
-            Bind(Operation.DiscardJumpIf, &RawCalliHelper.ImmediateJump<EvmInstructions.Op0, OnFlag>);
+            Bind(Operation.SwapSLoad, &RawCalliHelper.LoadStorage<OnFlag>);
             Bind(Operation.Return1, &RawCalliHelper.DirectReturn<EvmInstructions.Op1>);
             Bind(Operation.Return2, &RawCalliHelper.DirectReturn<EvmInstructions.Op2>);
             Bind(Operation.Return3, &RawCalliHelper.DirectReturn<EvmInstructions.Op3>);
@@ -204,20 +209,28 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         // On EIP-2929 the cold price bounds both paths. Retry before warming the slot on a failed guard.
         [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static EvmExceptionType LoadStorage(ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
+        internal static EvmExceptionType LoadStorage<TSwap>(ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint count)
+            where TSwap : struct, IFlag
         {
             VirtualMachine<TGasPolicy> vm = state.Vm;
-            if ((gas < GasCostOf.ColdSLoad) | (stack.Head == 0) | vm.IsTracingOpLevelStorage)
-                return TailDispatch(ref stack, gas, ref state, pc, count, (nint)vm._opcodeHandlers[(byte)Instruction.SLOAD]);
+            ulong cost = TSwap.IsActive ? 2 * GasCostOf.VeryLow : 0;
+            int depth = TSwap.IsActive ? 2 : 1;
+            if ((gas < GasCostOf.ColdSLoad + cost) | (stack.Head < depth) | vm.IsTracingOpLevelStorage)
+                return TailDispatch(ref stack, gas, ref state, pc, count, TSwap.IsActive
+                    ? OriginalHandler(ref stack, ref state, pc)
+                    : (nint)vm._opcodeHandlers[(byte)Instruction.SLOAD]);
 
-            ref UInt256 word = ref Unsafe.As<byte, UInt256>(ref stack.PeekBytesByRefUnchecked());
+            // SWAP1 SLOAD SWAP1 replaces the second word and leaves the top untouched.
+            ref UInt256 word = ref Unsafe.As<byte, UInt256>(ref Unsafe.Add(ref stack.StackBase, (stack.Head - depth) * EvmStack.WordSize));
             VmState<TGasPolicy> frame = vm.VmState;
             StorageCell cell = new(frame.Env.ExecutingAccount, in word);
+            gas -= cost;
             vm.MetricsCounters.IncrementSLoad();
             gas -= frame.AccessTracker.WarmUp(in cell) ? GasCostOf.ColdSLoad : GasCostOf.WarmStateRead;
             vm.WorldState.Get(in cell, out word);
-            pc++;
-            return TailDispatch(ref stack, gas, ref state, pc, count + 1, NextHandler(ref stack, ref state, pc));
+            int length = TSwap.IsActive ? 3 : 1;
+            pc += length;
+            return TailDispatch(ref stack, gas, ref state, pc, count + length, NextHandler(ref stack, ref state, pc));
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
