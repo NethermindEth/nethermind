@@ -59,6 +59,8 @@ public sealed class StoredTraceSource(
     private ulong _highestHeadNumber;
     private readonly List<CertifiedRange> _certifiedRanges = [];
     internal int LastParallelWorkerCount { get; private set; }
+    internal int? MaxWorkersOverride { get; set; }
+    internal Action<int>? OnBudgetGateWait { get; set; }
 
     private readonly record struct CertifiedRange(ulong From, ulong To, Hash256 FromHash, Hash256 ToHash, bool RequiresReplay);
 
@@ -78,9 +80,11 @@ public sealed class StoredTraceSource(
     // while concurrent requests stream sequentially without starving other RPCs or inflating memory.
     private static int _parallelLock;
 
-    private int EffectiveMaxWorkers => traceStoreConfig?.DeserializationParallelization is > 0 and var p
-        ? Math.Min(p, DefaultMaxWorkers)
-        : DefaultMaxWorkers;
+    private int EffectiveMaxWorkers => MaxWorkersOverride is > 0 and var ov
+        ? ov
+        : traceStoreConfig?.DeserializationParallelization is > 0 and var p
+            ? Math.Min(p, DefaultMaxWorkers)
+            : DefaultMaxWorkers;
 
     public void EnsureRangeAvailable(ulong low, ulong high, CancellationToken cancellationToken) =>
         CheckCoverage(low, high, cancellationToken);
@@ -308,6 +312,7 @@ public sealed class StoredTraceSource(
                     object budgetGate = new();
                     long byteCap = filter.MaxResponseBytes;
                     long outstandingBytes = 0;
+                    int blockedWorkers = 0;
                     CancellationTokenRegistration cancelPulse = batchToken.Register(static g =>
                     {
                         lock (g!) Monitor.PulseAll(g);
@@ -332,7 +337,16 @@ public sealed class StoredTraceSource(
                                         {
                                             while (!batchToken.IsCancellationRequested && outstandingBytes >= byteCap)
                                             {
-                                                Monitor.Wait(budgetGate);
+                                                blockedWorkers++;
+                                                OnBudgetGateWait?.Invoke(blockedWorkers);
+                                                try
+                                                {
+                                                    Monitor.Wait(budgetGate);
+                                                }
+                                                finally
+                                                {
+                                                    blockedWorkers--;
+                                                }
                                             }
                                         }
                                         if (batchToken.IsCancellationRequested) break;

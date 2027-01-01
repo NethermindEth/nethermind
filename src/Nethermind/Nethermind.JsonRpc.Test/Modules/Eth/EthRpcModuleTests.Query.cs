@@ -2210,8 +2210,10 @@ public partial class EthRpcModuleTests
         public IEnumerable<FilterLog> FindLogs(LogFilter filter, CancellationToken cancellationToken = default) => inner.FindLogs(filter, cancellationToken);
         public IEnumerable<FilterLog> FindLogs(LogFilter filter, BlockHeader fromBlock, BlockHeader toBlock, CancellationToken cancellationToken = default)
         {
+            // Obtain the lazy FoundLogs first so LogFinder's endpoint checks pass, then prune before iteration.
+            IEnumerable<FilterLog> result = inner.FindLogs(filter, fromBlock, toBlock, cancellationToken);
             onFindLogs();
-            return inner.FindLogs(filter, fromBlock, toBlock, cancellationToken);
+            return result;
         }
     }
 
@@ -2388,13 +2390,169 @@ public partial class EthRpcModuleTests
         cacheWarm = false;
         using JsonDocument afterEviction2 = JsonDocument.Parse(await RpcTest.TestSerializedRequest(module, "eth_queryTransactions", nonMatchingStatusQuery));
 
+        // Case 3: Durable disk-backed receipts below snap pivot (HasDurableBlock=true, parent state unavailable)
+        // MUST be cached against RemovalVersion so paging does not re-probe HasDurableBlock/HasBlock per page.
+        int durableProbes = 0;
+        IReceiptStorage durableStorage = Substitute.For<IReceiptStorage>();
+        durableStorage.RemovalVersion.Returns(0L);
+        durableStorage.HasBlock(Arg.Any<ulong>(), Arg.Any<Hash256>()).Returns(true);
+        durableStorage.HasDurableBlock(Arg.Any<ulong>(), Arg.Any<Hash256>()).Returns(_ =>
+        {
+            System.Threading.Interlocked.Increment(ref durableProbes);
+            return true;
+        });
+        durableStorage.Get(Arg.Any<Block>(), Arg.Any<bool>(), Arg.Any<bool>()).Returns(ci => chain.ReceiptStorage.Get(ci.Arg<Block>()));
+        RegeneratingReceiptFinder durableRegenFinder = new(durableStorage, durableStorage, chain.BlockFinder, regenerator);
+        IQueryRpcModule durableModule = new QueryRpcModule(
+            chain.BlockFinder,
+            bridge,
+            durableRegenFinder,
+            chain.Container.Resolve<ILogFinder>(),
+            chain.Container.Resolve<FilterStore>(),
+            new BlockForRpcFactory(chain.BlockFinder, NullBlockTimestampMsProvider.Instance),
+            chain.SpecProvider,
+            new JsonRpcConfig { Timeout = -1 },
+            chain.Container.Resolve<ILogIndexStorage>(),
+            capabilitiesProvider: caps,
+            receiptConfig: new ReceiptConfig { StoreReceipts = true, DeriveFromState = true },
+            receiptStorage: durableStorage);
+
+        _ = Result(await RpcTest.TestSerializedRequest(durableModule, "eth_queryTransactions", new
+        {
+            fromBlock = "0x1",
+            toBlock = Hex(head),
+            target = "0x1",
+            fields = new { transactions = new[] { "status" } },
+        }));
+        int probesAfterPage1 = durableProbes;
+        _ = Result(await RpcTest.TestSerializedRequest(durableModule, "eth_queryTransactions", new
+        {
+            fromBlock = "0x2",
+            toBlock = Hex(head),
+            target = "0x1",
+            fields = new { transactions = new[] { "status" } },
+        }));
+        int probesDeltaPage2 = durableProbes - probesAfterPage1;
+
         using (Assert.EnterMultipleScope())
         {
             Assert.That(warmWithState["data"]!["transactions"]!.AsArray(), Is.Empty);
             Assert.That(afterEviction1.RootElement.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.StandardResourceNotFound));
             Assert.That(warmWithoutState["data"]!["transactions"]!.AsArray(), Is.Empty);
             Assert.That(afterEviction2.RootElement.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.StandardResourceNotFound));
+            Assert.That(probesAfterPage1, Is.GreaterThan(0));
+            Assert.That(probesDeltaPage2, Is.EqualTo(0), "disk-backed receipts below snap pivot must reuse cached durable coverage");
         }
+    }
+
+    [Test]
+    public async Task Query_regenerating_logs_warm_cache_fails_after_body_pruning_while_parent_state_remains()
+    {
+        using TestRpcBlockchain chain = await QueryChain();
+        ulong head = chain.BlockTree.Head!.Number;
+        for (ulong n = 1; n <= head; n++)
+        {
+            Block? blk = chain.BlockTree.FindBlock(n);
+            if (blk is not null) chain.ReceiptStorage.RemoveReceipts(blk);
+        }
+
+        Nethermind.State.OverridableEnv.IShareableOverridableEnvSource<ReceiptsRegenerationEnv> failingEnv =
+            Substitute.For<Nethermind.State.OverridableEnv.IShareableOverridableEnvSource<ReceiptsRegenerationEnv>>();
+        failingEnv.TryBuildAndOverrideAtTarget(Arg.Any<BlockHeader>(), Arg.Any<Dictionary<Address, AccountOverride>?>(), out Arg.Any<Nethermind.State.OverridableEnv.Scope<ReceiptsRegenerationEnv>?>())
+            .Returns(false);
+        ReceiptsRegenerator regenerator = new(
+            failingEnv,
+            chain.SpecProvider,
+            new Nethermind.Blockchain.Receipts.ReceiptsRootCalculator(),
+            chain.Container.Resolve<Nethermind.Crypto.IEthereumEcdsa>(),
+            Nethermind.Consensus.NoPoS.Instance,
+            Nethermind.Logging.LimboLogs.Instance);
+
+        ulong bodyOldest = 0;
+        IBlockFinder prunableBlockFinder = new PrunableBodyBlockFinder(chain.BlockFinder, () => bodyOldest);
+        RegeneratingReceiptFinder regeneratingFinder = new(
+            chain.ReceiptStorage,
+            chain.ReceiptStorage,
+            prunableBlockFinder,
+            regenerator);
+
+        Nethermind.Facade.IBlockchainBridge bridge = Substitute.For<Nethermind.Facade.IBlockchainBridge>();
+        bridge.HasFullStateForBlock(Arg.Any<BlockHeader>()).Returns(true);
+
+        IEthCapabilitiesProvider caps = Substitute.For<IEthCapabilitiesProvider>();
+        caps.GetCapabilities().Returns(_ => new EthCapabilities(
+            new ChainHead(head, chain.BlockTree.Head.Hash!),
+            new ResourceAvailability(false, head),
+            new ResourceAvailability(false, bodyOldest),
+            new ResourceAvailability(false, bodyOldest),
+            new ResourceAvailability(false, head)));
+
+        ILogFinder emptyLogFinder = Substitute.For<ILogFinder>();
+        emptyLogFinder.FindLogs(Arg.Any<LogFilter>(), Arg.Any<BlockHeader>(), Arg.Any<BlockHeader>(), Arg.Any<CancellationToken>())
+            .Returns(_ => System.Array.Empty<FilterLog>());
+
+        IQueryRpcModule module = new QueryRpcModule(
+            prunableBlockFinder,
+            bridge,
+            regeneratingFinder,
+            emptyLogFinder,
+            chain.Container.Resolve<FilterStore>(),
+            new BlockForRpcFactory(prunableBlockFinder, NullBlockTimestampMsProvider.Instance),
+            chain.SpecProvider,
+            new JsonRpcConfig { Timeout = -1 },
+            chain.Container.Resolve<ILogIndexStorage>(),
+            capabilitiesProvider: caps,
+            receiptConfig: new ReceiptConfig { StoreReceipts = true, DeriveFromState = true },
+            receiptStorage: chain.ReceiptStorage);
+
+        // Warm the RequiresState coverage cache while bodies are present.
+        JsonNode warmPage = Result(await RpcTest.TestSerializedRequest(module, "eth_queryLogs", new
+        {
+            fromBlock = "0x4",
+            toBlock = Hex(head),
+            filter = new { address = new Address("0x000000000000000000000000000000000000dead").ToString(true, false) },
+        }));
+        Assert.That(warmPage["data"]!["logs"]!.AsArray(), Is.Empty);
+
+        // Prune block 4's body while flat history still covers its parent state.
+        bodyOldest = 5;
+        using JsonDocument afterBodyPrune = JsonDocument.Parse(await RpcTest.TestSerializedRequest(module, "eth_queryLogs", new
+        {
+            fromBlock = "0x4",
+            toBlock = Hex(head),
+            filter = new { address = new Address("0x000000000000000000000000000000000000dead").ToString(true, false) },
+        }));
+        Assert.That(afterBodyPrune.RootElement.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.StandardResourceNotFound));
+    }
+
+    private sealed class PrunableBodyBlockFinder(IBlockFinder inner, System.Func<ulong> bodyFloor) : IBlockFinder
+    {
+        public Hash256? HeadHash => inner.HeadHash;
+        public Hash256? GenesisHash => inner.GenesisHash;
+        public Hash256? PendingHash => inner.PendingHash;
+        public Hash256? FinalizedHash => inner.FinalizedHash;
+        public Hash256? SafeHash => inner.SafeHash;
+        public Block? Head => inner.Head;
+        public long CanonicalChainVersion => inner.CanonicalChainVersion;
+        public Block? FindBlock(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null) =>
+            blockNumber is { } bn && bn < bodyFloor() ? null : inner.FindBlock(blockHash, options, blockNumber);
+        public Block? FindBlock(ulong blockNumber, BlockTreeLookupOptions options) =>
+            blockNumber < bodyFloor() ? null : inner.FindBlock(blockNumber, options);
+        public bool HasBlock(ulong blockNumber, Hash256 blockHash) =>
+            blockNumber >= bodyFloor() && inner.HasBlock(blockNumber, blockHash);
+        public (BlockInfo? Info, ChainLevelInfo? Level) GetInfo(ulong number, Hash256 blockHash) => inner.GetInfo(number, blockHash);
+        public UInt256? GetTotalDifficulty(BlockHeader header) => inner.GetTotalDifficulty(header);
+        public BlockHeader? FindHeader(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null) => inner.FindHeader(blockHash, options, blockNumber);
+        public BlockHeader? FindHeader(ulong blockNumber, BlockTreeLookupOptions options) => inner.FindHeader(blockNumber, options);
+        public void FindCanonicalHeadersIfBloomMatches(ulong firstBlockNumber, System.Func<System.ReadOnlySpan<byte>, bool> bloomMatches, System.Memory<BlockHeader?> headers, System.Memory<bool> found) =>
+            inner.FindCanonicalHeadersIfBloomMatches(firstBlockNumber, bloomMatches, headers, found);
+        public void FindCanonicalHeadersIfBloomMatches(System.ReadOnlyMemory<ulong> blockNumbers, System.Func<System.ReadOnlySpan<byte>, bool> bloomMatches, System.Memory<BlockHeader?> headers, System.Memory<bool> found) =>
+            inner.FindCanonicalHeadersIfBloomMatches(blockNumbers, bloomMatches, headers, found);
+        public Hash256? FindBlockHash(ulong blockNumber) => inner.FindBlockHash(blockNumber);
+        public bool IsMainChain(BlockHeader blockHeader) => inner.IsMainChain(blockHeader);
+        public bool IsMainChain(Hash256 blockHash, bool throwOnMissingHash = true) => inner.IsMainChain(blockHash, throwOnMissingHash);
+        public BlockHeader? FindBestSuggestedHeader() => inner.FindBestSuggestedHeader();
+        public ulong GetLowestBlock() => bodyFloor();
     }
 
     private static IQueryRpcModule CreateQueryModule(TestRpcBlockchain chain, IStoredTraceSource? traces = null, ILogFinder? logFinder = null, IJsonRpcConfig? rpcConfig = null, ILogIndexStorage? logIndex = null, IReceiptFinder? receipts = null, IEthCapabilitiesProvider? caps = null, IReceiptConfig? receiptConfig = null, IBlockFinder? blockFinder = null, IReceiptStorage? receiptStorage = null, IBlockTimestampMsProvider? blockTimestampMsProvider = null) => new QueryRpcModule(

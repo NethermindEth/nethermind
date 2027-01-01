@@ -213,6 +213,9 @@ public sealed class QueryRpcModule(
                     ulong storedRetentionFloor = (useStoredReceiptFastPath && caps is not null && !caps.Receipts.Disabled && caps.Receipts.OldestBlock is { } rFloor)
                         ? rFloor
                         : 0UL;
+                    ulong bodyRetentionFloor = caps is not null && !caps.Blocks.Disabled && caps.Blocks.OldestBlock is { } bFloor
+                        ? bFloor
+                        : 0UL;
                     ulong currentHead = blockFinder.Head?.Number ?? hi;
 
                     // Split pre-Byzantium status checks from the cacheable post-Byzantium / status-free suffix.
@@ -249,6 +252,7 @@ public sealed class QueryRpcModule(
                                 currentHead,
                                 startReceiptRemovalVersion,
                                 storedRetentionFloor,
+                                bodyRetentionFloor,
                                 canRegenerate)
                             : [(fastStart, checkHi)];
 
@@ -328,6 +332,11 @@ public sealed class QueryRpcModule(
                                         bool certified = true;
                                         if (!nonEmpty)
                                         {
+                                            requiresState = false;
+                                        }
+                                        else if (effectiveReceiptStorage is not null && effectiveReceiptStorage.HasDurableBlock(number, header.Hash!))
+                                        {
+                                            // Persisted receipts (e.g. synced below the snap pivot) can only disappear via RemoveReceipts.
                                             requiresState = false;
                                         }
                                         else if (blockFinder.FindHeader(header.ParentHash!, BlockTreeLookupOptions.TotalDifficultyNotNeeded, number - 1) is { } parent

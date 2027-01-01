@@ -1945,9 +1945,11 @@ namespace Nethermind.Blockchain.Receipts
             }
         }
 
-        public bool HasBlock(ulong blockNumber, Hash256 blockHash)
+        public bool HasBlock(ulong blockNumber, Hash256 blockHash) =>
+            _receiptsCache.Contains(blockHash) || HasDurableBlock(blockNumber, blockHash);
+
+        public bool HasDurableBlock(ulong blockNumber, Hash256 blockHash)
         {
-            if (_receiptsCache.Contains(blockHash)) return true;
             if (_pendingReceipts?.Contains(blockHash) == true) return true;
 
             return _receipts.Contains(blockNumber, blockHash);

@@ -45,6 +45,7 @@ public sealed class QueryReceiptCoverageCache
         ulong currentHead,
         long removalVersion,
         ulong storedRetentionFloor,
+        ulong bodyRetentionFloor,
         bool canRegenerate)
     {
         Revalidate(blockFinder, canonicalVersion, currentHead, removalVersion);
@@ -62,7 +63,7 @@ public sealed class QueryReceiptCoverageCache
                 if (range.From > hi) break;
                 if (range.RequiresState)
                 {
-                    if (!canRegenerate) continue;
+                    if (!canRegenerate || range.To < bodyRetentionFloor) continue;
                 }
                 else
                 {
@@ -80,7 +81,7 @@ public sealed class QueryReceiptCoverageCache
         foreach (CertifiedRange range in candidates)
         {
             ulong effFrom = Math.Max(range.From, lo);
-            if (!range.RequiresState) effFrom = Math.Max(effFrom, storedRetentionFloor);
+            effFrom = Math.Max(effFrom, range.RequiresState ? bodyRetentionFloor : storedRetentionFloor);
             if (effFrom > range.To) continue;
 
             // ToHash commits cryptographically to the entire chain back to genesis; checking ToHash (and FromHash
@@ -94,7 +95,12 @@ public sealed class QueryReceiptCoverageCache
 
             if (range.RequiresState)
             {
+                // Regenerating receipts requires both full parent state and the block body; verify both at effFrom
+                // so rolling history pruning of bodies below bodyRetentionFloor cannot silently lose logs.
+                BlockHeader? effHdr = blockFinder.FindHeader(effFrom);
                 if (effFrom == 0
+                    || effHdr is null
+                    || (effHdr.ReceiptsRoot != Keccak.EmptyTreeHash && !blockFinder.HasBlock(effFrom, effHdr.Hash!))
                     || blockFinder.FindHeader(effFrom - 1) is not { } parent
                     || !blockchainBridge.HasFullStateForBlock(parent))
                 {

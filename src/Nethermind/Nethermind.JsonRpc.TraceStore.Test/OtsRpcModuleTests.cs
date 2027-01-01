@@ -1415,12 +1415,11 @@ public class OtsRpcModuleTests
     [Test]
     public async Task Query_traces_legacy_replay_byte_limit_paginates_and_returns_limit_exceeded([Values] bool parallel)
     {
-        Assume.That(!parallel || Environment.ProcessorCount >= 8, "The parallel reader needs at least two workers.");
         TraceStoreConfig traceConfig = new()
         {
             Enabled = true,
             BlocksToKeep = 0,
-            DeserializationParallelization = parallel ? 4 : 1,
+            DeserializationParallelization = parallel ? 2 : 1,
         };
         // MaxBufferedTraceLogSize below RetainedActionBytes (192) triggers TraceDataLimitExceededException on legacy replay.
         JsonRpcConfig rpcConfig = new() { MaxBufferedTraceLogSize = 100, Timeout = -1 };
@@ -1449,6 +1448,7 @@ public class OtsRpcModuleTests
         chain.Container.ResolveKeyed<IDb>(TraceStorePlugin.DbName).Set(block3.Hash!, legacyBytes);
 
         IStoredTraceSource source = chain.Container.Resolve<IStoredTraceSource>();
+        ((StoredTraceSource)source).MaxWorkersOverride = parallel ? 2 : 1;
         IQueryRpcModule queryModule = new QueryRpcModule(
             chain.BlockFinder,
             chain.Container.Resolve<IBlockchainBridge>(),
@@ -1717,9 +1717,11 @@ public class OtsRpcModuleTests
 
         source.EnsureRangeAvailable(b1, b3, CancellationToken.None);
 
-        // Advance head to tip (b3 + 1), delete b1 trace, then rewind head back to b3 (canonical version bumps).
+        // Advance head to tip (b3 + 1), observe tip so _highestHeadNumber rises to tip, delete b1 trace,
+        // then rewind head back to b3 (canonical version bumps).
         currentHeadNum = tip;
         version++;
+        source.EnsureRangeAvailable(b2, tip, CancellationToken.None);
         f.Store.Remove(f.Tree.FindHeader(b1)!.Hash!.Bytes);
         currentHeadNum = b3;
         version++;
@@ -2076,7 +2078,6 @@ public class OtsRpcModuleTests
     [Test]
     public async Task Stored_trace_source_parallel_read_bounds_outstanding_decoded_bytes()
     {
-        Assume.That(Environment.ProcessorCount >= 8, "The parallel reader needs at least two workers.");
         await using Fixture f = new(positions: true);
         byte[] payload = new byte[4096];
         Array.Fill(payload, (byte)0xab);
@@ -2102,33 +2103,49 @@ public class OtsRpcModuleTests
         }
 
         CountingSpanDb countingStore = new(f.Store);
+        using ManualResetEventSlim bothWorkersBlocked = new(false);
+        bool watchBatch3 = false;
         StoredTraceSource source = new(
             countingStore,
             f.Tree,
             f.Container.Resolve<ITraceSerializer<ParityLikeTxTrace>>(),
             f.Container.Resolve<ISpecProvider>(),
-            traceStoreConfig: new TraceStoreConfig { Enabled = true, BlocksToKeep = 0, DeserializationParallelization = 4 });
+            traceStoreConfig: new TraceStoreConfig { Enabled = true, BlocksToKeep = 0, DeserializationParallelization = 2 })
+        {
+            MaxWorkersOverride = 2,
+            OnBudgetGateWait = blockedCount =>
+            {
+                if (Volatile.Read(ref watchBatch3) && blockedCount >= 2)
+                    bothWorkersBlocked.Set();
+            }
+        };
 
         // Warm availability cache so subsequent ReadFrames only counts decode reads.
         source.EnsureRangeAvailable(first, last, CancellationToken.None);
         int readsBefore = countingStore.SpanReads;
 
-        // Each block decodes ~8.4 KiB of hex input; with MaxResponseBytes = 8 KiB, parallel workers in the
-        // 8-block batch must stop claiming new slots once outstanding decoded bytes reach 8 KiB.
+        // Each block decodes ~8.4 KiB of hex input; with MaxResponseBytes = 8 KiB, both parallel workers in the
+        // 8-block batch must block at the budget gate once outstanding decoded bytes reach 8 KiB.
         QueryTraceFilter tightFilter = new(null, null, null, true, false, null, MaxResponseBytes: 8_192);
         using IEnumerator<(BlockHeader Header, List<QueryFrame> Frames)> enumerator =
             source.ReadFrames(first, last, descending: false, tightFilter, CancellationToken.None).GetEnumerator();
 
-        // Batch 1 (1 block) + start of Batch 2 (4 blocks) + start of Batch 3 (8 blocks):
-        // Stop right after pulling the first block of batch 3 (block index 5) and wait briefly for any unthrottled workers.
-        for (int k = 0; k < 6; k++)
+        // Batch 1 (1 block) + Batch 2 (4 blocks): pull first 5 blocks, then arm budget-gate watcher for Batch 3 (8 blocks).
+        for (int k = 0; k < 5; k++)
             Assert.That(enumerator.MoveNext(), Is.True);
 
-        await Task.Delay(50);
+        Volatile.Write(ref watchBatch3, true);
+        Assert.That(enumerator.MoveNext(), Is.True);
+
+        bool pausedAtGate = bothWorkersBlocked.Wait(TimeSpan.FromSeconds(5));
         int decodeReads = countingStore.SpanReads - readsBefore;
-        // Without backpressure, batch 3 would eagerly decode all 8 blocks (1+4+8 = 13 reads).
-        // With backpressure at 8 KiB (1 block fills cap), at most workerCount + already-consumed blocks are read.
-        Assert.That(decodeReads, Is.LessThan(13), "parallel workers must pause claiming slots once outstanding decoded bytes exceed the page budget");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(source.LastParallelWorkerCount, Is.EqualTo(2), "batch must run with two parallel workers");
+            Assert.That(pausedAtGate, Is.True, "both workers must deterministically block at the budget gate");
+            // Without backpressure, batch 3 would eagerly decode all 8 blocks (1+4+8 = 13 reads).
+            Assert.That(decodeReads, Is.LessThan(13), "parallel workers must pause claiming slots once outstanding decoded bytes exceed the page budget");
+        }
     }
 
     [Test]
