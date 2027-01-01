@@ -5,8 +5,8 @@ using System;
 
 namespace Nethermind.Blockchain.Tracing.ParityStyle;
 
-public sealed class TraceDataLimitExceededException(long limit)
-    : Exception($"Trace data exceeds the limit of {limit} bytes.")
+public sealed class TraceDataLimitExceededException(long limit, string? message = null)
+    : Exception(message ?? $"Trace data exceeds the limit of {limit} bytes.")
 {
     internal TraceDataBudget? Budget { get; init; }
 }

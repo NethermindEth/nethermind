@@ -3,6 +3,7 @@
 
 using System;
 using Nethermind.Blockchain.Tracing;
+using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
@@ -10,8 +11,10 @@ using Nethermind.Facade.Proxy.Models.Simulate;
 
 namespace Nethermind.Facade.Simulate;
 
-public class SimulateBlockTracer(bool isTracingLogs, ISpecProvider spec) : BlockTracerBase<SimulateCallResult, SimulateTxTracer>
+/// <param name="maxReturnDataSize">The most bytes of return and revert data that the calls of all blocks may keep.</param>
+public class SimulateBlockTracer(bool isTracingLogs, ISpecProvider spec, long maxReturnDataSize = long.MaxValue) : BlockTracerBase<SimulateCallResult, SimulateTxTracer>
 {
+    private long _returnDataSize;
     private ulong _txIndex = 0;
     private ulong _logIndex = 0;
 
@@ -27,9 +30,32 @@ public class SimulateBlockTracer(bool isTracingLogs, ISpecProvider spec) : Block
 
     protected override SimulateCallResult OnEnd(SimulateTxTracer txTracer)
     {
+        ChargeReturnData(txTracer.TraceResult);
         // EIP-8116: logIndex counts within the receipt.
         if (!_logIndexPerReceipt) _logIndex += (ulong)(txTracer.TraceResult?.Logs.Count ?? 0);
         return txTracer.TraceResult!;
+    }
+
+    /// <exception cref="TraceDataLimitExceededException">The calls so far keep more than the allowed return data.</exception>
+    private void ChargeReturnData(SimulateCallResult? result)
+    {
+        if (result is null) return;
+
+        // A frame transaction's return and revert data are those of its frames.
+        long size = 0;
+        if (result.FrameResults is { } frames)
+        {
+            foreach (FrameResult frame in frames) size += frame.ReturnData.Length;
+        }
+        else
+        {
+            size = (result.ReturnData?.Length ?? 0) + (result.Error?.Data?.Length ?? 0);
+        }
+
+        _returnDataSize += size;
+        if (_returnDataSize > maxReturnDataSize)
+            throw new TraceDataLimitExceededException(maxReturnDataSize,
+                $"Simulated calls return more than the limit of {maxReturnDataSize} bytes of data.");
     }
 
     public void ReapplyBlockHash(Hash256 hash)
