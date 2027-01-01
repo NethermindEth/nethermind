@@ -43,6 +43,20 @@ public class BadBlockStoreTests
     }
 
     [Test]
+    public void GetAll_skips_a_stored_block_with_a_malformed_proof_claim()
+    {
+        BadBlockStore store = new(new TestMemDb(), 10);
+        Block readable = Build.A.Block.WithNumber(1).TestObject;
+        Transaction tx = FrameTxTestFrames.FrameTx(FrameTxTestFrames.Secp256k1Proof(TestItem.AddressA));
+        Block malformed = Build.A.Block.WithNumber(2).WithTransactions(tx).TestObject;
+        tx.Frames = [FrameTxTestFrames.Secp256k1Proof(Address.Zero)];
+        store.Insert(malformed);
+        store.Insert(readable);
+
+        Assert.That(store.GetAll().Select(block => block.Hash), Is.EqualTo(new[] { readable.Hash }));
+    }
+
+    [Test]
     public void Insert_keeps_suggested_block_access_list([Values] bool preEncoded)
     {
         BadBlockStore badBlockStore = new(new TestMemDb(), 10);

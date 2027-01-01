@@ -463,7 +463,7 @@ public partial class EngineModuleTests
         ulong maxItems = (parentGasLimit + parentGasLimit / 1024) / Eip7928Constants.ItemCost + (eip8483 ? Eip8483Constants.BalSystemItems : 0);
         payload.GasLimit = 1UL << 50;
         payload.BlockAccessList = EncodeStorageReadsAccessList((int)maxItems + (overLimit ? 1 : 0));
-        payload.BlockHash = payload.CalculateHashWithoutDecoding()!;
+        payload.BlockHash = payload.CalculateHashFromEncodedPayload()!;
 
         PayloadStatusV1 status = await HandleDeferredPayload(chain, payload);
 
@@ -494,7 +494,7 @@ public partial class EngineModuleTests
         payload.ParentHash = TestItem.KeccakF;
         ulong maxItems = payload.GasLimit / Eip7928Constants.ItemCost + (eip8483 ? Eip8483Constants.BalSystemItems : 0);
         payload.BlockAccessList = EncodeStorageReadsAccessList((int)maxItems + (overLimit ? 1 : 0));
-        payload.BlockHash = payload.CalculateHashWithoutDecoding()!;
+        payload.BlockHash = payload.CalculateHashFromEncodedPayload()!;
 
         ResultWrapper<PayloadStatusV1> response = await chain.EngineRpcModule.engine_newPayloadV5(payload, [], TestItem.KeccakE, []);
 
@@ -538,7 +538,7 @@ public partial class EngineModuleTests
         payload.Transactions = Enumerable.Repeat(transaction, (int)(chain.BlockTree.Head!.GasLimit / 5_000)).ToArray();
         payload.GasLimit = ulong.MaxValue;
         if (malformedAccessList) payload.BlockAccessList = [0xC1, 0x80];
-        payload.BlockHash = matchingHash ? payload.CalculateHashWithoutDecoding()! : TestItem.KeccakF;
+        payload.BlockHash = matchingHash ? payload.CalculateHashFromEncodedPayload()! : TestItem.KeccakF;
 
         ResultWrapper<PayloadStatusV1> response = await chain.EngineRpcModule.engine_newPayloadV5(payload, [], TestItem.KeccakE, []);
 

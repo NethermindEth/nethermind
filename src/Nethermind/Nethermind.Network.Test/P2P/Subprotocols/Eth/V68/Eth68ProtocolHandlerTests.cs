@@ -701,11 +701,17 @@ public class Eth68ProtocolHandlerTests
     }
 
     [Test]
-    public async Task should_serve_a_frame_tx_requested_by_its_full_hash()
+    public async Task should_serve_a_frame_tx_only_by_its_full_hash([Values] bool requestFullHash)
     {
         MempoolTransaction tx = new(BuildHashedFrameTx(), null);
         ValueHash256 fullHash = FrameTxHash.GetFullHash(tx.Transaction).ValueHash256;
-        _transactionPool.TryGetPendingTransaction(fullHash, out Arg.Any<MempoolTransaction?>()).Returns(false);
+        ValueHash256 rpcHash = tx.Hash?.ValueHash256 ?? throw new AssertionException("Missing frame transaction hash");
+        _transactionPool.TryGetPendingTransaction(rpcHash, out Arg.Any<MempoolTransaction?>())
+            .Returns(x =>
+            {
+                x[1] = tx;
+                return true;
+            });
         _transactionPool.TryGetPendingTransactionByFullHash(fullHash, out Arg.Any<MempoolTransaction?>())
             .Returns(x =>
             {
@@ -713,10 +719,10 @@ public class Eth68ProtocolHandlerTests
                 return true;
             });
 
-        using GetPooledTransactionsMessage65 request = new(new ArrayPoolList<ValueHash256>(1) { fullHash });
+        using GetPooledTransactionsMessage65 request = new(new ArrayPoolList<ValueHash256>(1) { requestFullHash ? fullHash : rpcHash });
         using Eth65PooledTransactionsMessage response = await _handler.FulfillPooledTransactionsRequest(request, CancellationToken.None);
 
-        Assert.That(response.Transactions.Select(static served => served.Hash), Is.EqualTo(new[] { tx.Hash }));
+        Assert.That(response.Transactions, Is.EqualTo(requestFullHash ? new[] { tx } : Array.Empty<MempoolTransaction>()));
     }
 
     [Test]
@@ -883,6 +889,38 @@ public class Eth68ProtocolHandlerTests
         _handler = CreateHandler(new TxPoolConfig { BlobsSupport = BlobsSupportMode.InMemory }, specProvider);
 
         AssertFrameTxAnnouncementRequested(announcedSize: 100, expectedRequests: 1);
+    }
+
+    [Test]
+    public void Frame_tx_delivery_follows_fork_activation([Values] bool frameTxsEnabled, [Values] bool pooled)
+    {
+        Transaction ordinary = Build.A.Transaction.SignedAndResolved().TestObject;
+        Transaction frame = Build.A.Transaction
+            .WithType(TxType.FrameTx)
+            .WithSenderAddress(TestItem.AddressA)
+            .SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        Transaction[] sent = [frame, ordinary];
+        _handler = BuildHandler(new TxPoolConfig { BlobsSupport = BlobsSupportMode.InMemory }, frameTxsEnabled);
+        HandleIncomingStatusMessage();
+
+        if (pooled)
+        {
+            foreach (Transaction tx in sent)
+            {
+                _handler.HandleMessage(PooledTransactionRequestMessage.New(FrameTxHash.GetFullHash(tx)));
+                using PooledTransactionsMessage response = new(LastPooledRequestId(), new(new ArrayPoolList<MempoolTransaction>(1) { tx }));
+                HandleZeroMessage(response, Eth66MessageCode.PooledTransactions);
+            }
+        }
+        else
+        {
+            using TransactionsMessage broadcast = new(new ArrayPoolList<MempoolTransaction>(2) { frame, ordinary });
+            HandleZeroMessage(broadcast, Eth62MessageCode.Transactions);
+        }
+
+        _transactionPool.Received(frameTxsEnabled ? 1 : 0).SubmitTx(Arg.Is<MempoolTransaction>(static tx => tx.Transaction.Type == TxType.FrameTx), Arg.Any<TxHandlingOptions>());
+        _transactionPool.Received(1).SubmitTx(Arg.Is<MempoolTransaction>(tx => tx.Hash == ordinary.Hash), Arg.Any<TxHandlingOptions>());
+        _session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
     }
 
     /// <summary>Runs the status handshake, then announces exactly one frame transaction hash of the given size.</summary>

@@ -126,8 +126,9 @@ public class SimulateTransactionProcessorAdapter(ITransactionProcessor transacti
 
         // Earlier calls may have advanced the nonce. EIP-8250 needs its encoded size for the inclusion check.
         TransactionWithSourceDetails call = simulateRequestState.Calls[_currentTxIndex];
-        if (transaction.SupportsFrames && !call.HadNonceInRequest && _spec is { } spec)
-            FrameTransactionForRpc.ResolveCallNonce(transaction, worldState, spec, call.FrameRequest);
+        if (transaction.SupportsFrames && !call.HadNonceInRequest && _spec is { } spec
+            && FrameTransactionForRpc.ResolveCallNonce(transaction, worldState, spec, call.FrameRequest) is { } feeError)
+            throw new ArgumentException(feeError);
 
         // The per-dimension budgets shrink as the block is processed.
         ulong blockGasAvailable = GetBlockGasAvailable(stateGasAvailable);

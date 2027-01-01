@@ -32,6 +32,9 @@ public sealed class SendPolicyTxSender(
     public async ValueTask<(Hash256 Hash, AcceptTxResult? AddTxResult)> SendTransaction(MempoolTransaction mempoolTx, TxHandlingOptions txHandlingOptions)
     {
         Transaction tx = mempoolTx.Transaction;
+        if (tx.Type == TxType.FrameTx && FrameTxValidation.HashingError(tx) is { } hashingError)
+            return (tx.Hash ?? Hash256.Zero, Refused.WithMessage(hashingError));
+
         // Where the spec does not validate chain ids, the pool accepts a legacy signature for another chain, and block
         // processing recovers it over the chain id it carries; so does the inner sender, which refuses a sender set here
         // that is not that account.

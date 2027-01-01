@@ -135,13 +135,16 @@ public partial class FrameTxProcessorTests
         using GethLikeTxTrace trace = stateGasTracer.BuildResult();
         StateGasTrace gas = (StateGasTrace)trace.CustomTracerResult!.Value;
         bool hasRefund = clearStorage && !assertReverts;
+        ulong grossGas = gas.RegularGasUsed + gas.StateGasUsed;
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(FrameTxValidation.TryCalculateGasBudget(tx, Spec, out _, out ulong floorGas, out _), Is.True);
             Assert.That(tracer.TraceResult!.MaxUsedGas,
                 hasRefund ? Is.GreaterThan(tracer.TraceResult.GasUsed!) : Is.EqualTo(tracer.TraceResult.GasUsed));
-            Assert.That(gas.GasRefund, hasRefund ? Is.GreaterThan(0) : Is.Zero);
-            Assert.That(gas.GasRefund, Is.EqualTo(tracer.TraceResult.MaxUsedGas - tracer.TraceResult.GasUsed));
-            Assert.That(gas.GasRefund, Is.LessThanOrEqualTo(tracer.TraceResult.MaxUsedGas!.Value / RefundHelper.MaxRefundQuotientEIP3529));
+            // EIP-8141 applies the calldata floor after the EIP-3529 refund, which the state gas tracer reports in full.
+            Assert.That(gas.GasRefund, Is.EqualTo(hasRefund ? grossGas / RefundHelper.MaxRefundQuotientEIP3529 : 0));
+            Assert.That(tracer.TraceResult.MaxUsedGas, Is.EqualTo(grossGas));
+            Assert.That(tracer.TraceResult.GasUsed, Is.EqualTo(Math.Max(grossGas - gas.GasRefund, floorGas + gas.StateGasUsed)));
         }
     }
 
@@ -2776,10 +2779,8 @@ public partial class FrameTxProcessorTests
         }
     }
 
-    /// <remarks>EIP-8250 prices <c>rlp(nonce_keys) || rlp(nonce_seq)</c> as transaction data and charges
-    /// <c>KEYED_NONCE_ACCESS_COST</c> per key. The baseline is standard-bound and the keyed transaction floor-bound,
-    /// so the extra gas is the floor charge for the added bytes plus the access cost, less the baseline's headroom
-    /// over its own floor.</remarks>
+    /// <remarks>Both transactions pay the EIP-8141 calldata floor. EIP-8250 adds the RLP-encoded nonce
+    /// calldata and one slot access per key.</remarks>
     [TestCaseSource(nameof(NonceCalldataCases))]
     public void Execute_KeyedNoncePayload_ChargesItsCalldataCost(UInt256[] nonceKeys, int nonceCalldataBytes)
     {
@@ -2798,13 +2799,10 @@ public partial class FrameTxProcessorTests
         CallOutputTracer keyedTracer = new();
         Assert.That(Process(keyed, tracer: keyedTracer).TransactionExecuted, Is.True);
 
-        ulong floorPerByte = spec.GasCosts.TxDataNonZeroMultiplier * spec.GasCosts.TotalCostFloorPerToken;
-        plainTx.FrameCalldataStats = FrameTxNonceCalldata.Measure(plainTx);
-        FrameTxValidation.TryCalculateGasBudget(plainTx, spec, out _, out ulong plainFloor, out _);
-        ulong baselineHeadroom = plain.GasSpent - plainFloor;
         // The plain transaction pays for its own nonce calldata too: the empty key set (0xc0) and nonce 0 (0x80).
         const int plainNonceCalldataBytes = 2;
-        Assert.That(keyedTracer.GasSpent - plain.GasSpent, Is.EqualTo((ulong)(nonceCalldataBytes - plainNonceCalldataBytes) * floorPerByte + (ulong)nonceKeys.Length * Eip8250Constants.KeyedNonceAccessCost - baselineHeadroom));
+        ulong extraCalldataGas = (ulong)(nonceCalldataBytes - plainNonceCalldataBytes) * Eip8141Constants.FloorGasPerByte;
+        Assert.That(keyedTracer.GasSpent - plain.GasSpent, Is.EqualTo(extraCalldataGas + (ulong)nonceKeys.Length * Eip8250Constants.KeyedNonceAccessCost));
     }
 
     /// <remarks>The transitions are independent, so an 8141-on / 8250-off window is representable; a key set
@@ -4042,21 +4040,15 @@ public partial class FrameTxProcessorTests
     }
 
     /// <summary>Difference in frame gas between two <c>DEFAULT</c> frames, isolating their entry charges.</summary>
-    /// <remarks>Both transactions also run a memory-expanding frame, so the execution side outweighs the calldata floor.</remarks>
-    private long EntryGasDelta(Address target, Address baseline)
+    private long EntryGasDelta(Address target, Address baseline) => EntryGas(target, 0) - EntryGas(baseline, 1);
+
+    private long EntryGas(Address target, ulong nonce)
     {
-        Address floorClearing = TestItem.Addresses[64];
-        DeployContract(floorClearing, Prepare.EvmCode.PushData(0xFFFF).Op(Instruction.MLOAD).Op(Instruction.POP).Op(Instruction.STOP).Done);
-
-        CallOutputTracer targetTracer = new();
-        Assert.That(Process(FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Default, target: floorClearing), Frame(FrameMode.Default, target: target)),
-            tracer: targetTracer).TransactionExecuted, Is.True);
-
-        CallOutputTracer baselineTracer = new();
-        Assert.That(Process(FrameTx(nonce: 1, SelfVerifyFrame(), Frame(FrameMode.Default, target: floorClearing), Frame(FrameMode.Default, target: baseline)),
-            tracer: baselineTracer).TransactionExecuted, Is.True);
-
-        return (long)targetTracer.GasSpent - (long)baselineTracer.GasSpent;
+        FrameReceiptTracer tracer = new();
+        Transaction tx = FrameTx(nonce, SelfVerifyFrame(), Frame(FrameMode.Default, target: target));
+        Assert.That(Process(tx, tracer: tracer).TransactionExecuted, Is.True);
+        TxFrameReceipt[] receipts = tracer.FrameReceipts ?? throw new AssertionException("Missing frame receipts");
+        return (long)receipts[1].ExecutionGasUsed;
     }
 
     /// <summary>A processor over a <see cref="TracedAccessWorldState"/> that generates a block access list.</summary>
