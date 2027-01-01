@@ -458,6 +458,11 @@ public sealed class QueryRpcModule(
                         foreach (FrameForRpc frame in frames)
                             size += 140 + 2L * frame.Data.Length;
                     }
+                    if ((selected is null || selected.Contains("nonceKeys")) && tx is FrameTransactionForRpc fkTx && fkTx.NonceKeys is { } nonceKeys)
+                    {
+                        // Each UInt256 key serializes up to "0x<64 hex>", (69 bytes) plus ,"nonceKeys":[].
+                        size += 16L + 69L * nonceKeys.Length;
+                    }
                     if (selected is null || selected.Contains("blobVersionedHashes"))
                     {
                         if (tx is BlobTransactionForRpc bTx && bTx.BlobVersionedHashes is { } bHashes) size += 69L * bHashes.Length;
@@ -645,31 +650,64 @@ public sealed class QueryRpcModule(
             else if (logs is FoundLogs)
             {
                 // Production LogFinder / IndexedLogFinder yields one complete block per SerializedLogs chunk.
-                // Emit empty-gap progress before each hit block so a slow join on the hit block preserves the gap cursor.
-                foreach ((ulong, List<Item>) block in SerializedLogBlocks(logs, owned))
+                // Emit empty-gap progress before transferring the next hit's chunk to `owned` so rejecting the hit
+                // does not retain its pooled buffer alongside the completed gap.
+                foreach ((ulong blockNum, List<Item> group, SerializedLogs chunk) in SerializedLogBlocks(logs))
                 {
-                    ulong expected = lastYielded == ulong.MaxValue ? low : lastYielded + 1;
-                    if (block.Item1 > expected)
+                    bool transferred = false;
+                    try
                     {
-                        yield return (block.Item1 - 1, []);
-                    }
+                        ulong expected = lastYielded == ulong.MaxValue ? low : lastYielded + 1;
+                        if (blockNum > expected)
+                        {
+                            yield return (blockNum - 1, []);
+                        }
 
-                    yield return block;
-                    lastYielded = block.Item1;
+                        owned.Add(chunk);
+                        transferred = true;
+                        yield return (blockNum, group);
+                        lastYielded = blockNum;
+                    }
+                    finally
+                    {
+                        if (!transferred) chunk.Dispose();
+                    }
                 }
             }
             else
             {
-                foreach ((ulong, List<Item>) block in GroupByBlock(SerializedLogItems(logs, owned)))
+                List<IDisposable> chunks = [];
+                HashSet<IDisposable> remainingChunks = [];
+                try
                 {
-                    ulong expected = lastYielded == ulong.MaxValue ? low : lastYielded + 1;
-                    if (block.Item1 > expected)
+                    foreach ((ulong, List<Item>) block in GroupByBlock(SerializedLogItems(logs, chunks)))
                     {
-                        yield return (block.Item1 - 1, []);
-                    }
+                        while (chunks.Count > 0)
+                        {
+                            remainingChunks.Add(chunks[^1]);
+                            chunks.RemoveAt(chunks.Count - 1);
+                        }
 
-                    yield return block;
-                    lastYielded = block.Item1;
+                        ulong expected = lastYielded == ulong.MaxValue ? low : lastYielded + 1;
+                        if (block.Item1 > expected)
+                        {
+                            yield return (block.Item1 - 1, []);
+                        }
+
+                        for (int i = 0; i < block.Item2.Count; i++)
+                        {
+                            IDisposable chunk = ((SerializedLog)block.Item2[i].Parts[0]).Logs;
+                            if (remainingChunks.Remove(chunk)) owned.Add(chunk);
+                        }
+
+                        yield return block;
+                        lastYielded = block.Item1;
+                    }
+                }
+                finally
+                {
+                    foreach (IDisposable unused in chunks) unused.Dispose();
+                    foreach (IDisposable unused in remainingChunks) unused.Dispose();
                 }
             }
 
@@ -703,21 +741,33 @@ public sealed class QueryRpcModule(
         }
     }
 
-    private IEnumerable<(ulong, List<Item>)> SerializedLogBlocks(IEnumerable<FilterLog> logs, List<IDisposable> owned)
+    private IEnumerable<(ulong Block, List<Item> Items, SerializedLogs Chunk)> SerializedLogBlocks(IEnumerable<FilterLog> logs)
     {
         Hash256? cachedOffsetsBlock = null;
         int[]? cachedOffsets = null;
         foreach (SerializedLogs chunk in FoundLogs.Serialize(logs))
         {
-            owned.Add(chunk);
-            if (chunk.Count == 0) continue;
-            ulong block = ReadQuantity(chunk[0], "blockNumber"u8);
-            Hash256 blockHash = ReadHash256(chunk[0], "blockHash"u8);
-            int[]? txLogOffsets = GetEip8116TxLogOffsets(block, blockHash, ref cachedOffsetsBlock, ref cachedOffsets);
-            List<Item> group = [with(chunk.Count)];
-            for (int i = 0; i < chunk.Count; i++)
-                group.Add(CreateLogItem(block, blockHash, chunk, i, txLogOffsets));
-            yield return (block, group);
+            if (chunk.Count == 0)
+            {
+                chunk.Dispose();
+                continue;
+            }
+            bool yielded = false;
+            try
+            {
+                ulong block = ReadQuantity(chunk[0], "blockNumber"u8);
+                Hash256 blockHash = ReadHash256(chunk[0], "blockHash"u8);
+                int[]? txLogOffsets = GetEip8116TxLogOffsets(block, blockHash, ref cachedOffsetsBlock, ref cachedOffsets);
+                List<Item> group = [with(chunk.Count)];
+                for (int i = 0; i < chunk.Count; i++)
+                    group.Add(CreateLogItem(block, blockHash, chunk, i, txLogOffsets));
+                yielded = true;
+                yield return (block, group, chunk);
+            }
+            finally
+            {
+                if (!yielded) chunk.Dispose();
+            }
         }
     }
 
@@ -1065,6 +1115,7 @@ public sealed class QueryRpcModule(
             if (!selectedFields.Contains("accessList") && rpcTx is AccessListTransactionForRpc alTx) alTx.AccessList = null;
             if (!selectedFields.Contains("authorizationList") && rpcTx is SetCodeTransactionForRpc scTx) scTx.AuthorizationList = null;
             if (!selectedFields.Contains("frames") && rpcTx is FrameTransactionForRpc fTx) fTx.Frames = null;
+            if (!selectedFields.Contains("nonceKeys") && rpcTx is FrameTransactionForRpc fnTx) fnTx.NonceKeys = null;
             if (!selectedFields.Contains("blobVersionedHashes"))
             {
                 if (rpcTx is BlobTransactionForRpc bTx) bTx.BlobVersionedHashes = null;

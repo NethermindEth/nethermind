@@ -78,6 +78,9 @@ public sealed class HistoricalFlatDbManager(
     public bool HasStateForBlock(in StateId stateId) =>
         Classify(stateId) is HistoricalReadMode.Normal or HistoricalReadMode.Restricted || inner.HasStateForBlock(stateId);
 
+    public bool HasFullStateForBlock(in StateId stateId) =>
+        Classify(stateId) == HistoricalReadMode.Normal || inner.HasFullStateForBlock(stateId);
+
     public bool HasStateForBlock(in StateId stateId, ResourcePool.Usage usage) =>
         IsBlockProcessing(usage)
             ? Classify(stateId) == HistoricalReadMode.NotHistorical && inner.HasStateForBlock(stateId, usage)

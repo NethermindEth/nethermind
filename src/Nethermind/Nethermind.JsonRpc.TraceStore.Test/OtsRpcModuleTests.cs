@@ -1831,7 +1831,8 @@ public class OtsRpcModuleTests
     [Test]
     public async Task Query_traces_rejected_action_preserves_gas_used_for_nonce_overflow_vs_create2_collision()
     {
-        await using Fixture f = new(positions: false);
+        // positions: true uses ParityLikeTraceSerializer so ReadFrames exercises StoredTraceSource.ScanBlockJson.
+        await using Fixture f = new(positions: true);
         Block block = f.Blocks[2];
         Transaction tx = Build.A.Transaction.WithTo(TestItem.AddressC).WithNonce(1).WithGasLimit(300_000).SignedAndResolved(TestItem.PrivateKeyB).TestObject;
         Block txBlock = block.WithReplacedBody(new BlockBody([tx], []));
@@ -1935,6 +1936,60 @@ public class OtsRpcModuleTests
         int readsAfterSecond = countingDb.SpanReads;
 
         Assert.That(readsAfterSecond, Is.EqualTo(readsAfterFirst), "second availability check of modern suffix must add zero trace reads");
+    }
+
+    [Test]
+    public async Task Stored_trace_source_rejects_legacy_block_when_parent_has_only_slice_restricted_state()
+    {
+        using BasicTestBlockchain chain = await CreateExecutionChain(Osaka.Instance);
+        Block legacyBlock = await chain.AddBlock(ExecutionTransaction(0, TestItem.AddressC, [], 1));
+        Block completeBlock = await chain.AddBlock(ExecutionTransaction(1, TestItem.AddressC, [], 1));
+
+        // Rewrite legacyBlock as a legacy trace (Precompiles = null) while completeBlock stays modern.
+        ParityLikeTxTrace trace1 = ReadExecutionTrace(chain, legacyBlock);
+        ParityLikeTxTrace strippedLegacy = new()
+        {
+            Action = trace1.Action,
+            BlockHash = trace1.BlockHash,
+            BlockNumber = trace1.BlockNumber,
+            TransactionHash = trace1.TransactionHash,
+            TransactionPosition = trace1.TransactionPosition,
+            Precompiles = null
+        };
+        IDb traceDb = chain.Container.ResolveKeyed<IDb>(TraceStorePlugin.DbName);
+        ITraceSerializer<ParityLikeTxTrace> serializer = chain.Container.Resolve<ITraceSerializer<ParityLikeTxTrace>>();
+        traceDb.Set(legacyBlock.Hash!, serializer.Serialize([strippedLegacy]));
+
+        // Simulate slice-restricted flat history at legacyBlock's parent: HasStateForBlock is true, HasFullStateForBlock is false.
+        IBlockchainBridge restrictedBridge = Substitute.For<IBlockchainBridge>();
+        restrictedBridge.HasStateForBlock(Arg.Any<BlockHeader?>()).Returns(true);
+        restrictedBridge.HasFullStateForBlock(Arg.Any<BlockHeader?>()).Returns(false);
+        using ILifetimeScope restrictedScope = chain.Container.BeginLifetimeScope(b =>
+        {
+            b.RegisterInstance(restrictedBridge).As<IBlockchainBridge>();
+            b.RegisterInstance(Substitute.For<Nethermind.State.OverridableEnv.IOverridableEnv<Nethermind.Consensus.Tracing.ITracer>>())
+                .As<Nethermind.State.OverridableEnv.IOverridableEnv<Nethermind.Consensus.Tracing.ITracer>>();
+            b.RegisterType<TraceRpcModule>().AsSelf();
+        });
+        TraceRpcModule restrictedTraceRpc = restrictedScope.Resolve<TraceRpcModule>();
+        IRpcModuleFactory<ITraceRpcModule> factory = Substitute.For<IRpcModuleFactory<ITraceRpcModule>>();
+        factory.Create().Returns(restrictedTraceRpc);
+
+        StoredTraceSource source = new(
+            traceDb,
+            chain.BlockFinder,
+            serializer,
+            chain.SpecProvider,
+            traceStoreConfig: new TraceStoreConfig { Enabled = true, BlocksToKeep = 0, DeserializationParallelization = 1 },
+            traceFactory: factory);
+
+        // Even though completeBlock has modern traces, certifying legacyBlock..completeBlock MUST fail with -32001.
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(restrictedTraceRpc.CanReplayForQuery(legacyBlock.Header), Is.False);
+            Assert.That(() => source.EnsureRangeAvailable(legacyBlock.Number, completeBlock.Number, CancellationToken.None),
+                Throws.InstanceOf<ResourceNotFoundException>());
+        }
     }
 
     [Test]

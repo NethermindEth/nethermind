@@ -31,6 +31,12 @@ internal class FlatDbManagerTestCompat(IFlatDbManager flatDbManager) : IFlatDbMa
         return flatDbManager.HasStateForBlock(stateId);
     }
 
+    public bool HasFullStateForBlock(in StateId stateId)
+    {
+        if (stateId.StateRoot == Keccak.EmptyTreeHash) return true;
+        return flatDbManager.HasFullStateForBlock(stateId);
+    }
+
     public bool HasStateForBlock(in StateId stateId, ResourcePool.Usage usage) =>
         stateId.StateRoot == Keccak.EmptyTreeHash || flatDbManager.HasStateForBlock(stateId, usage);
 

@@ -1743,6 +1743,143 @@ public partial class EthRpcModuleTests
         }));
 
         Assert.That(Number(paged["cursorBlock"]!["number"]!), Is.EqualTo(firstTxBlock));
+
+        // EIP-7702 SetCode transaction with 7 full-width authorization tuples serializes to ~1,766 bytes for {"authorizationList":[...]}.
+        // Setting MaxResponseBytes = 1,650 (between the old 220/tuple estimate of 1,582 and actual ~1,766) must reject with -32005.
+        AuthorizationTuple[] sevenTuples = new AuthorizationTuple[7];
+        for (int i = 0; i < 7; i++)
+        {
+            byte[] sigBytes = new byte[65];
+            System.Array.Fill(sigBytes, (byte)(0x10 + i), 0, 64);
+            sigBytes[64] = 27;
+            sevenTuples[i] = new AuthorizationTuple(1, TestItem.AddressB, (ulong)i, new Signature(sigBytes));
+        }
+
+        Transaction setCodeTx = Build.A.Transaction
+            .WithType(TxType.SetCode)
+            .WithChainId(chain.SpecProvider.ChainId)
+            .WithTo(TestItem.AddressC)
+            .WithAuthorizationCode(sevenTuples)
+            .WithNonce(0)
+            .WithGasLimit(500_000)
+            .WithMaxFeePerGas(30.GWei)
+            .SignedAndResolved(TestItem.PrivateKeyA)
+            .TestObject;
+        Block setCodeBlock = Build.A.Block.WithParent(chain.BlockTree.Head!).WithTransactions([setCodeTx]).TestObject;
+        SingleSyntheticBlockFinder setCodeFinder = new(chain.BlockFinder, setCodeBlock);
+
+        QueryRpcModule setCodeImpl = (QueryRpcModule)CreateQueryModule(chain, blockFinder: setCodeFinder);
+        setCodeImpl.MaxResponseBytes = 1_650;
+        using JsonDocument authDoc = JsonDocument.Parse(await RpcTest.TestSerializedRequest((IQueryRpcModule)setCodeImpl, "eth_queryTransactions", new
+        {
+            fromBlock = Hex(setCodeBlock.Number),
+            toBlock = Hex(setCodeBlock.Number),
+            fields = new { transactions = new[] { "authorizationList" } },
+        }));
+        Assert.That(authDoc.RootElement.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.LimitExceeded));
+    }
+
+    [Test]
+    public async Task Query_frame_tx_nonce_keys_exceeding_byte_budget_returns_limit_exceeded()
+    {
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).WithConfig(new JsonRpcConfig { Timeout = -1 }).Build();
+        UInt256[] keys = new UInt256[16];
+        for (int i = 0; i < keys.Length; i++)
+        {
+            // Full-width 256-bit strictly increasing keys (~69 bytes each -> ~1,119 bytes total JSON for {"nonceKeys":[...]}).
+            keys[i] = UInt256.MaxValue - (UInt256)(keys.Length - 1 - i);
+        }
+
+        Transaction frameTx = new()
+        {
+            Type = TxType.FrameTx,
+            ChainId = chain.SpecProvider.ChainId,
+            SenderAddress = TestItem.AddressA,
+            NonceKeys = keys,
+            Frames = [new TxFrame(FrameMode.Default, FrameFlags.None, TestItem.AddressC, 50_000, 0, UInt256.Zero, System.ReadOnlyMemory<byte>.Empty)],
+            Hash = Keccak.Compute("frame-nonce-keys-budget"),
+        };
+        Block frameBlock = Build.A.Block.WithParent(chain.BlockTree.Head!).WithTransactions([frameTx]).TestObject;
+        SingleSyntheticBlockFinder finder = new(chain.BlockFinder, frameBlock);
+
+        QueryRpcModule impl = (QueryRpcModule)CreateQueryModule(chain, blockFinder: finder);
+        impl.MaxResponseBytes = 1_024;
+        using JsonDocument doc = JsonDocument.Parse(await RpcTest.TestSerializedRequest((IQueryRpcModule)impl, "eth_queryTransactions", new
+        {
+            fromBlock = Hex(frameBlock.Number),
+            toBlock = Hex(frameBlock.Number),
+            fields = new { transactions = new[] { "nonceKeys" } },
+        }));
+
+        Assert.That(doc.RootElement.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.LimitExceeded));
+    }
+
+    private sealed class SingleSyntheticBlockFinder(IBlockFinder inner, Block block) : IBlockFinder
+    {
+        public Hash256? HeadHash => block.Hash;
+        public Hash256? GenesisHash => inner.GenesisHash;
+        public Hash256? PendingHash => inner.PendingHash;
+        public Hash256? FinalizedHash => inner.FinalizedHash;
+        public Hash256? SafeHash => inner.SafeHash;
+        public Block? Head => block;
+        public long CanonicalChainVersion => inner.CanonicalChainVersion;
+        public Block? FindBlock(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null) =>
+            blockHash == block.Hash ? block : inner.FindBlock(blockHash, options, blockNumber);
+        public Block? FindBlock(ulong blockNumber, BlockTreeLookupOptions options) =>
+            blockNumber == block.Number ? block : inner.FindBlock(blockNumber, options);
+        public bool HasBlock(ulong blockNumber, Hash256 blockHash) =>
+            (blockNumber == block.Number && blockHash == block.Hash) || inner.HasBlock(blockNumber, blockHash);
+        public (BlockInfo? Info, ChainLevelInfo? Level) GetInfo(ulong number, Hash256 blockHash) => inner.GetInfo(number, blockHash);
+        public UInt256? GetTotalDifficulty(BlockHeader header) => inner.GetTotalDifficulty(header);
+        public BlockHeader? FindHeader(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null) =>
+            blockHash == block.Hash ? block.Header : inner.FindHeader(blockHash, options, blockNumber);
+        public BlockHeader? FindHeader(ulong blockNumber, BlockTreeLookupOptions options) =>
+            blockNumber == block.Number ? block.Header : inner.FindHeader(blockNumber, options);
+        public void FindCanonicalHeadersIfBloomMatches(ulong firstBlockNumber, System.Func<System.ReadOnlySpan<byte>, bool> bloomMatches, System.Memory<BlockHeader?> headers, System.Memory<bool> found) =>
+            inner.FindCanonicalHeadersIfBloomMatches(firstBlockNumber, bloomMatches, headers, found);
+        public void FindCanonicalHeadersIfBloomMatches(System.ReadOnlyMemory<ulong> blockNumbers, System.Func<System.ReadOnlySpan<byte>, bool> bloomMatches, System.Memory<BlockHeader?> headers, System.Memory<bool> found) =>
+            inner.FindCanonicalHeadersIfBloomMatches(blockNumbers, bloomMatches, headers, found);
+        public Hash256? FindBlockHash(ulong blockNumber) => blockNumber == block.Number ? block.Hash : inner.FindBlockHash(blockNumber);
+        public bool IsMainChain(BlockHeader blockHeader) => blockHeader.Hash == block.Hash || inner.IsMainChain(blockHeader);
+        public bool IsMainChain(Hash256 blockHash, bool throwOnMissingHash = true) => blockHash == block.Hash || inner.IsMainChain(blockHash, throwOnMissingHash);
+        public BlockHeader? FindBestSuggestedHeader() => block.Header;
+        public ulong GetLowestBlock() => inner.GetLowestBlock();
+    }
+
+    [Test]
+    public async Task Query_ascending_logs_rejected_hit_after_empty_gap_releases_excluded_chunk()
+    {
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).WithConfig(new JsonRpcConfig { Timeout = -1 }).Build();
+        ulong nonce1 = chain.ReadOnlyState.GetNonce(TestItem.AddressA);
+        Transaction hit1 = Build.A.Transaction.WithCode(QueryLogsInitCode).WithNonce(nonce1).WithGasLimit(1_000_000).WithGasPrice(20.GWei).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        await chain.AddBlock(hit1);
+        ulong bHit1 = chain.BlockTree.Head!.Number;
+
+        await chain.AddBlock();
+        ulong bEmpty = chain.BlockTree.Head!.Number;
+
+        ulong nonce2 = chain.ReadOnlyState.GetNonce(TestItem.AddressA);
+        Transaction hit2 = Build.A.Transaction.WithCode(QueryLogsInitCode).WithNonce(nonce2).WithGasLimit(1_000_000).WithGasPrice(20.GWei).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        await chain.AddBlock(hit2);
+        ulong bHit2 = chain.BlockTree.Head!.Number;
+
+        // No target, MaxLogsPerResponse=1: window 1 commits bHit1 (1 log, 1 chunk); window 2 scans bEmpty..bHit2,
+        // commits bEmpty (0 logs), then rejects bHit2 (exceeds MaxLogsPerResponse) and MUST release bHit2's chunk.
+        QueryRpcModule impl = (QueryRpcModule)CreateQueryModule(chain, rpcConfig: new JsonRpcConfig { Timeout = -1, MaxLogsPerResponse = 1 });
+        using ResultWrapper<QueryResponse> wrapper = impl.eth_queryLogs(JsonSerializer.SerializeToElement(new
+        {
+            fromBlock = Hex(bHit1),
+            toBlock = Hex(bHit2),
+            filter = new { topics = new object?[] { QueryTopic.ToString() } },
+        }));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(wrapper.Result.ResultType, Is.EqualTo(ResultType.Success), wrapper.Result.Error);
+            Assert.That(wrapper.Data.CursorBlock.Number, Is.EqualTo(bEmpty));
+            Assert.That(wrapper.Data.Data["logs"], Has.Count.EqualTo(1));
+            Assert.That(wrapper.Data.Owned, Has.Count.EqualTo(1), "rejected hit block's pooled chunk must not remain in Owned");
+        }
     }
 
     private static IQueryRpcModule CreateQueryModule(TestRpcBlockchain chain, IStoredTraceSource? traces = null, ILogFinder? logFinder = null, IJsonRpcConfig? rpcConfig = null, ILogIndexStorage? logIndex = null, IReceiptFinder? receipts = null, IEthCapabilitiesProvider? caps = null, IReceiptConfig? receiptConfig = null, IBlockFinder? blockFinder = null, IReceiptStorage? receiptStorage = null, IBlockTimestampMsProvider? blockTimestampMsProvider = null) => new QueryRpcModule(

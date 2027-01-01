@@ -41,5 +41,8 @@ namespace Nethermind.State
         void RunTreeVisitor<TCtx>(INodeRecordVisitor<TCtx> visitor, BlockHeader? baseBlock, VisitingOptions? visitingOptions, VisitingStats? diagnostics) where TCtx : struct, INodeContext<TCtx>;
 
         bool HasStateForBlock(BlockHeader? baseBlock);
+
+        /// <summary>Checks whether unrestricted whole-block state is available at <paramref name="baseBlock"/> (excluding slice-only historical views).</summary>
+        bool HasFullStateForBlock(BlockHeader? baseBlock) => HasStateForBlock(baseBlock);
     }
 }
