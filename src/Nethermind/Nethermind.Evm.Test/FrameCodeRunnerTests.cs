@@ -465,6 +465,41 @@ public partial class FrameCodeRunnerTests : VirtualMachineTestsBase
     }
 
     [Test]
+    public void Historical_calls_preserve_the_block_processing_map([Values] bool prewarming)
+    {
+        CodeInfo code = new(Bytes.FromHexString("5f5f0100")); // PUSH0 is invalid on Paris.
+        code.StampCodeHash(ValueKeccak.Compute(code.CodeSpan));
+        Outcome current = Run(code, Spec, new(), bare: true);
+        Outcome historical = Run(code, Paris.Instance, new(), bare: true);
+        BasicBlockRunner worker = BasicBlockRunner.ForBlockProcessing(prewarming);
+        worker.ReportInterpreted(code, 2048, VirtualMachine<EthereumGasPolicy>.GetOpcodeBodySet(Spec));
+        _runner.Inner = new BlockRunnerProbe(worker);
+        Assert.That(Run(code, Spec, new()), Is.EqualTo(current));
+        BasicBlockProgram head = PublishedProgram(code);
+
+        BasicBlockRunner rpc = new(4);
+        BlockRunnerProbe historicalProbe = new(rpc);
+        _runner.Inner = historicalProbe;
+        // A historical call that started before the worker published its map can report late.
+        rpc.ReportInterpreted(code, 3, VirtualMachine<EthereumGasPolicy>.GetOpcodeBodySet(Paris.Instance));
+        using IDisposable assertions = Assert.EnterMultipleScope();
+        // One faulting PUSH0 reaches the four-opcode threshold on Paris.
+        Assert.That(Run(code, Paris.Instance, new()), Is.EqualTo(historical));
+        Assert.That(historicalProbe.Result, Is.EqualTo(FrameCodeRunner<EthereumGasPolicy>.DeclinedReportingOpcodes));
+        Assert.That(code.FrameCodeRunnerState, Is.SameAs(head));
+
+        Assert.That(Run(code, Paris.Instance, new()), Is.EqualTo(historical));
+        Assert.That(historicalProbe.Result, Is.EqualTo(EvmExceptionType.BadInstruction));
+        Assert.That(code.FrameCodeRunnerState, Is.SameAs(head));
+
+        _runner.Inner = new BlockRunnerProbe(worker);
+        Assert.That(Run(code, Spec, new()), Is.EqualTo(current));
+        Assert.That(code.FrameCodeRunnerState, Is.SameAs(head));
+        Assert.That(Run(code, Paris.Instance, new()), Is.EqualTo(historical));
+        Assert.That(PublishedProgram(code).BodySetId, Is.EqualTo(VirtualMachine<EthereumGasPolicy>.GetOpcodeBodySet(Paris.Instance).Id));
+    }
+
+    [Test]
     public void Basic_blocks_leave_another_runners_code_state_untouched()
     {
         CodeInfo code = new(Bytes.FromHexString("5f5f0100"));

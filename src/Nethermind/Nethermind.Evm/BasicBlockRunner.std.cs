@@ -19,6 +19,32 @@ public sealed class BasicBlockRunner : FrameCodeRunner<EthereumGasPolicy>
         public int Count;
     }
 
+    // RPC calls on another fork can retain up to 16 pairs of maps (1 MiB plus padding).
+    // A collision discards only historical work. The block worker keeps its decoded map.
+    private sealed class HistoricalMap(BasicBlockProgram head, int bodySetId)
+    {
+        private static readonly HistoricalMap?[] _entries = new HistoricalMap[16];
+        private readonly BasicBlockProgram _head = head;
+        private readonly int _bodySetId = bodySetId;
+        public int Count;
+        public volatile BasicBlockProgram? Program;
+
+        public static HistoricalMap Get(BasicBlockProgram head, int bodySetId)
+        {
+            uint index = (uint)(RuntimeHelpers.GetHashCode(head) ^ bodySetId) % (uint)_entries.Length;
+            ref HistoricalMap? slot = ref _entries[index];
+            HistoricalMap? entry = Volatile.Read(ref slot);
+            if (entry is null || entry._head != head || entry._bodySetId != bodySetId)
+            {
+                entry = new(head, bodySetId);
+                Volatile.Write(ref slot, entry);
+            }
+            return entry;
+        }
+    }
+
+    // A worker marks the map before publication. Only RPC-built maps count towards replacement.
+    private const int BlockProcessingMap = -1;
     private static readonly object _building = new();
     private static readonly BasicBlockRunner _processing = new() { IsBlockWorker = true };
     private static readonly BasicBlockRunner _prewarming = new() { IsBlockWorker = true, IsPrewarmer = true };
@@ -53,9 +79,22 @@ public sealed class BasicBlockRunner : FrameCodeRunner<EthereumGasPolicy>
             if (program.BodySetId == bodies.Id)
                 return program.Dispatch.Length == 0 ? Declined : vm.RunBasicBlocks(program, ref stack, ref gas, ref programCounter, flags);
 
-            // Keep the current map across occasional historical calls. Block workers switch at activation.
-            if (!IsBlockWorker && Volatile.Read(ref program.OtherForkOpCodes) < Threshold(codeInfo))
-                return DeclinedReportingOpcodes;
+            // Block workers switch at activation. Historical calls leave their decoded map in place.
+            if (!IsBlockWorker)
+            {
+                int count = Volatile.Read(ref program.OtherForkOpCodes);
+                if (count == BlockProcessingMap)
+                {
+                    HistoricalMap entry = HistoricalMap.Get(program, bodies.Id);
+                    if (entry.Program is not { } historical)
+                    {
+                        if (_threshold != 0) return DeclinedReportingOpcodes;
+                        entry.Program = historical = BasicBlockProgram.Build(codeInfo, bodies, (int)programCounter);
+                    }
+                    return historical.Dispatch.Length == 0 ? Declined : vm.RunBasicBlocks(historical, ref stack, ref gas, ref programCounter, flags);
+                }
+                if (count < Threshold(codeInfo)) return DeclinedReportingOpcodes;
+            }
         }
         else
         {
@@ -71,7 +110,7 @@ public sealed class BasicBlockRunner : FrameCodeRunner<EthereumGasPolicy>
 
     // Keep construction out of the warm frame's register allocation.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static EvmExceptionType BuildAndRun(
+    private EvmExceptionType BuildAndRun(
         VirtualMachine<EthereumGasPolicy> vm, CodeInfo codeInfo, OpcodeBodySet bodies,
         scoped ref EvmStack stack, scoped ref EthereumGasPolicy gas,
         ref nint programCounter, object? cached, FrameRunFlags flags)
@@ -81,13 +120,14 @@ public sealed class BasicBlockRunner : FrameCodeRunner<EthereumGasPolicy>
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static BasicBlockProgram? TryBuild(CodeInfo codeInfo, OpcodeBodySet bodies, int start, object? cached)
+    private BasicBlockProgram? TryBuild(CodeInfo codeInfo, OpcodeBodySet bodies, int start, object? cached)
     {
         ref object? slot = ref CodeState(codeInfo);
         if (Interlocked.CompareExchange(ref slot, _building, cached) != cached) return null;
         try
         {
             BasicBlockProgram program = BasicBlockProgram.Build(codeInfo, bodies, start);
+            if (IsBlockWorker) program.OtherForkOpCodes = BlockProcessingMap;
             cached = program;
             return program;
         }
@@ -127,7 +167,20 @@ public sealed class BasicBlockRunner : FrameCodeRunner<EthereumGasPolicy>
         }
         else if (!IsBlockWorker && cached is BasicBlockProgram program && program.BodySetId != bodies.Id)
         {
-            Interlocked.Add(ref program.OtherForkOpCodes, opCodes);
+            if (Volatile.Read(ref program.OtherForkOpCodes) == BlockProcessingMap)
+                ReportHistorical(codeInfo, program, bodies, opCodes);
+            else
+                Interlocked.Add(ref program.OtherForkOpCodes, opCodes);
         }
+    }
+
+    private void ReportHistorical(CodeInfo codeInfo, BasicBlockProgram head, OpcodeBodySet bodies, int opCodes)
+    {
+        HistoricalMap entry = HistoricalMap.Get(head, bodies.Id);
+        // Only the call crossing the threshold prepares the map. A racing eviction just loses heat.
+        int threshold = Threshold(codeInfo);
+        int count = Interlocked.Add(ref entry.Count, opCodes);
+        if (count >= threshold && count - opCodes < threshold)
+            entry.Program = BasicBlockProgram.Build(codeInfo, bodies, 0);
     }
 }
