@@ -582,44 +582,88 @@ public partial class EthRpcModuleTests
     [Test]
     public async Task Query_logs_ascending_found_logs_stops_at_target_without_scanning_remainder()
     {
-        using TestRpcBlockchain chain = await QueryChain();
-        ulong tip = chain.BlockTree.Head!.Number;
-        JsonArray allLogs = Result(await chain.TestEthRpc("eth_getLogs", new { fromBlock = "0x1", toBlock = Hex(tip) })).AsArray();
-        ulong firstLogBlock = Number(allLogs[0]!["blockNumber"]!);
-        ulong windowEnd = System.Math.Min(tip, firstLogBlock + 2);
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build();
+        // Start with an empty block followed by two consecutive matching blocks so ScanLogs's first 1-block window
+        // covers the empty block and its widened second window contains BOTH matching hits.
+        await chain.AddBlock();
+        ulong emptyBlock = chain.BlockTree.Head!.Number;
+        ulong nonce = chain.ReadOnlyState.GetNonce(TestItem.AddressA);
+        Transaction tx1 = Build.A.Transaction.WithCode(QueryLogsInitCode).WithNonce(nonce++).WithGasLimit(200_000).WithGasPrice(20.GWei).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        await chain.AddBlock(tx1);
+        ulong firstHitBlock = chain.BlockTree.Head!.Number;
+        Transaction tx2 = Build.A.Transaction.WithCode(QueryLogsInitCode).WithNonce(nonce++).WithGasLimit(200_000).WithGasPrice(20.GWei).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        await chain.AddBlock(tx2);
+        ulong secondHitBlock = chain.BlockTree.Head!.Number;
 
         IReceiptFinder innerReceipts = chain.Container.ResolveKeyed<IReceiptFinder>(IReceiptFinder.RegenerableKey);
-        IReceiptFinder slowNextBlockReceipts = new DelayingReceiptFinder(innerReceipts, slowFromBlock: firstLogBlock + 1, delayMs: 500);
+        HashSet<ulong> receiptReadBlocks = [];
+        IReceiptFinder trackingReceipts = new RecordingReceiptFinder(innerReceipts, bn => receiptReadBlocks.Add(bn));
 
         ILogFinder productionLogFinder = new LogFinder(
             chain.BlockFinder,
-            slowNextBlockReceipts,
+            trackingReceipts,
             chain.ReceiptStorage,
             Nethermind.Logging.LimboLogs.Instance,
             chain.Container.Resolve<IReceiptsRecovery>(),
             chain.SpecProvider,
             NullBlockTimestampMsProvider.Instance);
+        List<(ulong From, ulong To)> observedWindows = [];
+        ILogFinder windowRecordingLogFinder = new WindowRecordingLogFinder(productionLogFinder, (lo, hi) => observedWindows.Add((lo, hi)));
+
         ILogIndexStorage index = Substitute.For<ILogIndexStorage>();
-        index.MinBlockNumber.Returns((int)firstLogBlock);
-        index.MaxBlockNumber.Returns((int)windowEnd);
+        index.MinBlockNumber.Returns((int)emptyBlock);
+        index.MaxBlockNumber.Returns((int)secondHitBlock);
         IEthCapabilitiesProvider caps = Substitute.For<IEthCapabilitiesProvider>();
-        caps.GetCapabilities().Returns(new EthCapabilities(new ChainHead(tip, chain.BlockTree.Head.Hash!),
+        caps.GetCapabilities().Returns(new EthCapabilities(new ChainHead(secondHitBlock, chain.BlockTree.Head.Hash!),
             new(true), new(false, 0), new(false, 0), new(true)));
 
-        // Ascending window firstLogBlock..windowEnd (single indexed window, sequential InBatches in LogFinder), target=1, short budget (150ms => 75ms page budget).
-        // firstLogBlock emits logs immediately in its FoundLogs chunk; yielding per chunk must stop at firstLogBlock before slow block (firstLogBlock + 1) triggers -32005.
-        IQueryRpcModule module = CreateQueryModule(chain, logFinder: productionLogFinder, logIndex: index, rpcConfig: new JsonRpcConfig { Timeout = 150 }, caps: caps);
+        // Window 1 covers [emptyBlock..emptyBlock]; window 2 covers [firstHitBlock..secondHitBlock].
+        // Yielding per FoundLogs chunk must stop at firstHitBlock (target=1) without ever reading secondHitBlock's receipts.
+        IQueryRpcModule module = CreateQueryModule(chain, logFinder: windowRecordingLogFinder, logIndex: index, caps: caps);
         JsonNode page = Result(await RpcTest.TestSerializedRequest(module, "eth_queryLogs", new
         {
-            fromBlock = Hex(firstLogBlock),
-            toBlock = Hex(windowEnd),
+            fromBlock = Hex(emptyBlock),
+            toBlock = Hex(secondHitBlock),
             target = "0x1",
+            filter = new { topics = new object?[] { QueryTopic } },
         }));
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(Number(page["cursorBlock"]!["number"]!), Is.EqualTo(firstLogBlock));
+            Assert.That(observedWindows, Has.Some.Matches<(ulong From, ulong To)>(w => w.From <= firstHitBlock && w.To >= secondHitBlock),
+                "second window must contain both matching hits");
+            Assert.That(Number(page["cursorBlock"]!["number"]!), Is.EqualTo(firstHitBlock));
             Assert.That(page["data"]!["logs"]!.AsArray(), Is.Not.Empty);
+            Assert.That(receiptReadBlocks, Does.Contain(firstHitBlock));
+            Assert.That(receiptReadBlocks, Does.Not.Contain(secondHitBlock),
+                "receipt iterator must not read ahead into secondHitBlock once firstHitBlock satisfies target");
+        }
+    }
+
+    private sealed class RecordingReceiptFinder(IReceiptFinder inner, System.Action<ulong> onRead) : IReceiptFinder
+    {
+        public Hash256? FindBlockHash(Hash256 txHash) => inner.FindBlockHash(txHash);
+        public TxReceipt[] Get(Block block, bool recover = true, bool recoverSender = true)
+        {
+            onRead(block.Number);
+            return inner.Get(block, recover, recoverSender);
+        }
+        public TxReceipt[] Get(Hash256 blockHash, bool recover = true) => inner.Get(blockHash, recover);
+        public bool CanGetReceiptsByHash(ulong blockNumber) => inner.CanGetReceiptsByHash(blockNumber);
+        public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator)
+        {
+            onRead(blockNumber);
+            return inner.TryGetReceiptsIterator(blockNumber, blockHash, out iterator);
+        }
+    }
+
+    private sealed class WindowRecordingLogFinder(ILogFinder inner, System.Action<ulong, ulong> onWindow) : ILogFinder
+    {
+        public IEnumerable<FilterLog> FindLogs(LogFilter filter, CancellationToken cancellationToken = default) => inner.FindLogs(filter, cancellationToken);
+        public IEnumerable<FilterLog> FindLogs(LogFilter filter, BlockHeader fromBlock, BlockHeader toBlock, CancellationToken cancellationToken = default)
+        {
+            onWindow(fromBlock.Number, toBlock.Number);
+            return inner.FindLogs(filter, fromBlock, toBlock, cancellationToken);
         }
     }
 
