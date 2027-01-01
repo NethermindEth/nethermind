@@ -310,7 +310,7 @@ public class ReadOnlyQueryModuleTests
     public void Basic_block_runner_can_be_configured_independently_for_calls_and_blocks([Values] bool callsEnabled, [Values] bool blocksEnabled)
     {
         JsonRpcConfig config = new();
-        if (!callsEnabled) config.EnableBasicBlockRunner = false;
+        if (callsEnabled) config.EnableBasicBlockRunner = true;
         BlocksConfig blocks = new();
         if (!blocksEnabled) blocks.EnableBasicBlockRunner = false;
         using IContainer root = new ContainerBuilder()
