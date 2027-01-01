@@ -940,8 +940,6 @@ public class WireTests
             eviction.TrySetResult(node);
         };
         TaskCompletionSource<Node> refreshed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        // Holds the incumbent's answer until every confirmation of B has reached the table. A confirmation
-        // that lands after the eviction admits B to the freed slot, which is a different valid outcome.
         TaskCompletionSource answerIncumbent = new(TaskCreationOptions.RunContinuationsAsynchronously);
         IKademliaMessageSender<PublicKey, Node> sender = Substitute.For<IKademliaMessageSender<PublicKey, Node>>();
         sender.Ping(Arg.Any<Node>(), Arg.Any<CancellationToken>()).Returns(async call =>
@@ -952,14 +950,18 @@ public class WireTests
         });
         await using NodeHealthTracker<PublicKey, Node, ValueHash256> health = new(config, routing,
             new FromKeyNodeHashProvider<PublicKey, Node, ValueHash256>(new PublicKeyKeyOperator()), sender);
-        ValueHash256 nodeBHash = leaves[0][4].PublicKey.Hash.ValueHash256;
-        int nodeBConfirmations = 0;
+        // A confirmation of B that lands after the eviction admits B to the freed slot, which is a different valid
+        // outcome. The adapter confirms B from packet workers and continuations that cannot be awaited from here,
+        // and how many there are depends on their order, so the table stops taking them before the incumbent answers.
+        Lock confirmationGate = new();
+        bool incumbentAnswered = false;
         IKademlia<PublicKey, Node> table = Substitute.For<IKademlia<PublicKey, Node>>();
         table.When(t => t.AddOrRefresh(Arg.Any<Node>())).Do(call =>
         {
-            Node confirmed = call.Arg<Node>();
-            health.OnEndpointConfirmed(confirmed);
-            if (confirmed.Id.Hash.ValueHash256 == nodeBHash) Interlocked.Increment(ref nodeBConfirmations);
+            lock (confirmationGate)
+            {
+                if (!incumbentAnswered) health.OnEndpointConfirmed(call.Arg<Node>());
+            }
         });
         table.GetAllAtDistance(Arg.Any<int>()).Returns(call => routing.GetAllAtDistance(call.Arg<int>()));
         table.When(t => t.Remove(Arg.Any<Node>())).Do(call => routing.Remove(call.Arg<Node>().Id.Hash.ValueHash256));
@@ -979,9 +981,11 @@ public class WireTests
                 Assert.That(await ping, Is.True);
                 Assert.That(removed, Is.Zero);
             }
-            // B is confirmed by its PONG, by the completed ping, and by A answering B's endpoint check.
-            await PumpUntil(() => Volatile.Read(ref nodeBConfirmations) >= 3, peerA, peerB, cancellationSource.Token);
             Node refreshedNode = await refreshed.Task.WaitAsync(cancellationSource.Token);
+            lock (confirmationGate)
+            {
+                incumbentAnswered = true;
+            }
             answerIncumbent.SetResult();
             Assert.That(refreshedNode.Id, Is.EqualTo(incumbents[0].Id));
             if (!incumbentResponds)

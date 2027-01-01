@@ -2185,7 +2185,10 @@ public class FastHeadersSyncTests
         HeadersSyncBatch lower = (await feed.TryPrepareRequest())!;
         ulong lowerStart = lower.StartNumber;
 
-        Task<HeadersSyncBatch?> sizedRequest = feed.TryPrepareRequest();
+        // Not TryPrepareRequest: its deadline would keep running while this test hands in the responses, and would
+        // end the request before the feed inserts the dependency.
+        using CancellationTokenSource cancellation = new();
+        Task<HeadersSyncBatch?> sizedRequest = feed.PrepareRequest(cancellation.Token);
         Assert.That(sizedRequest.IsCompleted, Is.False);
         ReadOnlySpan<BlockHeader?> lowerResponse = headers.AsSpan((int)lower.StartNumber, lower.RequestSize);
         lower.Response = lowerResponse.ToPooledList();
@@ -2196,6 +2199,7 @@ public class FastHeadersSyncTests
         sizing.SetResult(2);
 
         Task finished = await Task.WhenAny(sizedRequest, Task.Delay(TimeSpan.FromSeconds(10)));
+        cancellation.Cancel(); // stops a request that did not return
         Assert.That(finished, Is.SameAs(sizedRequest), "the sized request must return while a dependency waits");
         using HeadersSyncBatch? sizedBatch = await sizedRequest;
         using (Assert.EnterMultipleScope())

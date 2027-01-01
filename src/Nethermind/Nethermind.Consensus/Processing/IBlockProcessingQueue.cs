@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
 using Nethermind.Core;
@@ -52,10 +53,17 @@ namespace Nethermind.Consensus.Processing
         /// <remarks>
         /// A copy that is executed and validated is answered at once, before its commit; <see cref="BlockVerdict.Removed"/>
         /// then tells whether the commit followed. Every other outcome is the copy's removal. Another copy of the same
-        /// block, queued by sync or by an earlier call, never answers this one. The block is not processed inline on the
-        /// caller's thread.
+        /// block, queued by sync or by an earlier call, never answers this one. The block is neither processed nor read
+        /// back from storage on the caller's thread. Once the call returns, <see cref="TryGetPendingVerdict"/> and
+        /// <see cref="WaitUntilRemovedAsync"/> see the copy.
         /// </remarks>
         Task<BlockVerdict> EnqueueAndWaitForVerdictAsync(Block block, ProcessingOptions processingOptions);
+
+        /// <summary>
+        /// Finds the verdict of a copy of the block that <see cref="EnqueueAndWaitForVerdictAsync"/> queued with the same
+        /// inclusion list and that has not had its verdict yet.
+        /// </summary>
+        bool TryGetPendingVerdict(Block block, [NotNullWhen(true)] out Task<BlockVerdict>? verdict);
 
         /// <summary>
         /// Fired when all blocks from the processing queue has been taken.
