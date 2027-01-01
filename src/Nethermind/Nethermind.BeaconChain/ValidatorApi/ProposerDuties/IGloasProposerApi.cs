@@ -27,7 +27,8 @@ public interface IGloasProposerApi
 
     /// <summary><c>POST /eth/v1/beacon/execution_payload_envelopes</c>: validates the envelope as gossip, publishes it with the data column sidecars of its blobs, and imports it.</summary>
     /// <param name="kzgProofs">The cell proofs of <paramref name="blobs"/> (EIP-7594), <c>CELLS_PER_EXT_BLOB</c> for each blob.</param>
-    /// <exception cref="BeaconNodeApiException"><see cref="BeaconNodeApiError.InvalidRequest"/> when the envelope or its blobs fail validation; nothing is published.</exception>
+    /// <exception cref="BeaconNodeApiException"><see cref="BeaconNodeApiError.InvalidRequest"/> when the envelope or its blobs fail validation; nothing is published. <see cref="BeaconNodeApiError.ColumnsUnpublished"/>
+    /// when the envelope was published without some of its sidecars; publishing it again publishes those.</exception>
     ValueTask PublishExecutionPayloadEnvelope(SignedExecutionPayloadEnvelope envelope, IReadOnlyList<byte[]> blobs, IReadOnlyList<byte[]> kzgProofs, CancellationToken cancellationToken);
 }
 

@@ -60,10 +60,12 @@ public sealed class GloasBlockProducer(
 
     /// <summary>Starts building the payload of <paramref name="slot"/> on the head when a prepared validator proposes it.</summary>
     /// <param name="headExecHash">The head of the forkchoice state last sent, which the execution layer answered VALID.</param>
-    /// <remarks>A build that cannot start is left to <see cref="ProduceAsync"/>; this never throws for the execution layer.</remarks>
+    /// <remarks>
+    /// A build that cannot start is left to <see cref="ProduceAsync"/>; this never throws for the execution layer. An earlier build is kept until
+    /// another starts, as the block may still be on its payload: <see cref="ProduceAsync"/> takes only one that fits the block.
+    /// </remarks>
     public async Task PreparePayloadAsync(BlockImporter importer, HeadView head, Hash256 headExecHash, Hash256 safeExecHash, Hash256 finalizedExecHash, ulong slot)
     {
-        _prepared = null;
         if (proposerLookaheads.Current?.TryGetProposer(slot, out ulong proposer) != true || preparations.GetFeeRecipient(proposer) is not { } feeRecipient) return;
 
         try
@@ -89,8 +91,6 @@ public sealed class GloasBlockProducer(
     public async Task<ProducedGloasBlock> ProduceAsync(BlockImporter importer, HeadView head, Hash256 headExecHash, Hash256 safeExecHash, Hash256 finalizedExecHash,
         ulong slot, BlsSignature randaoReveal, Hash256 graffiti)
     {
-        PreparedPayload? prepared = _prepared;
-        _prepared = null;
         BlockBase blockBase = CreateBase(importer, head, slot);
         BeaconStateGloas preState = blockBase.PreState;
         EpochCache cache = blockBase.Cache;
@@ -119,6 +119,9 @@ public sealed class GloasBlockProducer(
             throw new BeaconNodeApiException(BeaconNodeApiError.InvalidRequest, $"The randao reveal is not the signature of the proposer {proposerIndex} of slot {slot} over its epoch: {e.Message}");
         }
 
+        // Taken only now, so a refused request leaves the early build to the next one.
+        PreparedPayload? prepared = _prepared;
+        _prepared = null;
         byte[] payloadId = prepared is not null && prepared.ParentRoot == head.HeadRoot && prepared.ParentBlockHash == blockBase.ParentBlockHash && prepared.Slot == slot && prepared.FeeRecipient == feeRecipient
             ? prepared.PayloadId
             : await StartBuild(blockBase, head.HeadRoot, headExecHash, safeExecHash, finalizedExecHash, feeRecipient);

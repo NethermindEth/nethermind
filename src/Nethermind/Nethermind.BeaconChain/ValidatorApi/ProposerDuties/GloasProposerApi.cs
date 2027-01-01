@@ -20,7 +20,8 @@ namespace Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
 /// <remarks>
 /// A block is built on the import worker by <see cref="GloasBlockProducer"/>. A signed block or envelope goes through the checks one from
 /// gossip does: the stateless ones in <see cref="IGossipRouter"/> on the calling thread, then those against the state on the worker, which
-/// also imports it. It is published once accepted, whether or not the call still waits for the verdict.
+/// also imports it. It is published once accepted, whether or not the call still waits for the verdict. What failed to publish of the last such
+/// message is kept: the same message again skips the checks, which would refuse it as already seen, and publishes only that.
 /// </remarks>
 public sealed class GloasProposerApi(
     BeaconChainSpec spec,
@@ -36,6 +37,7 @@ public sealed class GloasProposerApi(
     ValidatorApiHead apiHead) : IGloasProposerApi
 {
     private ProducedGloasBlock? _lastProduced;
+    private PartialPublication? _partialPublication;
 
     /// <inheritdoc/>
     /// <remarks>As <see cref="ProposerApi.ProduceBlock"/>, with the same refusals.</remarks>
@@ -112,6 +114,13 @@ public sealed class GloasProposerApi(
     {
         if (!orchestrator.GossipStarted) throw ValidatorApiHead.NotReady("Gossip has not started yet; the node is still catching up.");
         byte[] compressed = Snappy.CompressToArray(ssz);
+        if (Volatile.Read(ref _partialPublication) is { } partial && compressed.AsSpan().SequenceEqual(partial.Accepted)
+            && ReferenceEquals(Interlocked.CompareExchange(ref _partialPublication, null, partial), partial))
+        {
+            PublishMessages(compressed, what, partial.Unpublished);
+            return;
+        }
+
         TaskCompletionSource<MessageValidity> verdictGiven = new(TaskCreationOptions.RunContinuationsAsynchronously);
         GossipVerdict verdict = new(verdictGiven.TrySetResult, null);
         MessageValidity checkedHere = gossip.Handle(topicName, gloasTopic: true, compressed, verdict, source: null);
@@ -137,16 +146,46 @@ public sealed class GloasProposerApi(
                 default: throw ValidatorApiHead.InvalidRequest($"The {what} is not one to publish now, such as one already seen or one whose slot or parent the node does not take.");
             }
 
+            PublishMessages(compressed, what, Messages());
+        }
+
+        IEnumerable<GossipMessage> Messages()
+        {
             ForkDigest digest = ForkDigest.Compute(spec, spec.GetEpoch(slot));
-            string? failure = apiHead.Publish(GossipTopics.Topic(digest, topicName), compressed, what);
+            yield return new GossipMessage(GossipTopics.Topic(digest, topicName), compressed, what);
             foreach (DataColumnSidecarGloas column in columns)
             {
                 string topic = GossipTopics.Topic(digest, GossipTopics.DataColumnSidecarTopicName(CustodyGroups.ComputeSubnetForDataColumnSidecar(column.Index)));
-                string? columnFailure = apiHead.Publish(topic, Snappy.CompressToArray(DataColumnSidecarGloas.Encode(column)), "data column sidecar");
-                failure ??= columnFailure;
+                yield return new GossipMessage(topic, Snappy.CompressToArray(DataColumnSidecarGloas.Encode(column)), "data column sidecar");
             }
-
-            if (failure is not null) throw ValidatorApiHead.NotReady(failure);
         }
     }
+
+    /// <summary>Publishes <paramref name="messages"/>: the <paramref name="accepted"/> block or envelope and its data column sidecars, or what is left of them.</summary>
+    /// <exception cref="BeaconNodeApiException">
+    /// <see cref="BeaconNodeApiError.NotReady"/> when <paramref name="accepted"/> was not published, <see cref="BeaconNodeApiError.ColumnsUnpublished"/>
+    /// when only sidecars were not; those not published are kept for a retry.
+    /// </exception>
+    private void PublishMessages(byte[] accepted, string what, IEnumerable<GossipMessage> messages)
+    {
+        List<GossipMessage> unpublished = [];
+        string? failure = null;
+        foreach (GossipMessage message in messages)
+        {
+            if (apiHead.Publish(message.Topic, message.Compressed, message.What) is not { } messageFailure) continue;
+            unpublished.Add(message);
+            failure ??= messageFailure;
+        }
+
+        if (failure is null) return;
+        Volatile.Write(ref _partialPublication, new PartialPublication(accepted, unpublished));
+        if (unpublished[0].What == what) throw ValidatorApiHead.NotReady(failure);
+        throw new BeaconNodeApiException(BeaconNodeApiError.ColumnsUnpublished, $"The {what} was published, but not {unpublished.Count} of its data column sidecars: {failure}");
+    }
+
+    private sealed record GossipMessage(string Topic, byte[] Compressed, string What);
+
+    /// <param name="Accepted">The compressed block or envelope the gossip checks accepted.</param>
+    /// <param name="Unpublished">What was not published of it and its data column sidecars.</param>
+    private sealed record PartialPublication(byte[] Accepted, IReadOnlyList<GossipMessage> Unpublished);
 }

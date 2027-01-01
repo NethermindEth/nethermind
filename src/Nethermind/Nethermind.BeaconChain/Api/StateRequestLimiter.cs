@@ -109,9 +109,9 @@ internal sealed class StateRequestLimiter : IDisposable
     public async Task InvokeAsync(HttpContext c, RequestDelegate next)
     {
         PathString path = c.Request.Path;
-        // The publication POST shares the reads' path, but a signed proposal must not wait behind them.
-        bool largeResponse = (!HttpMethods.IsPost(c.Request.Method) && path.StartsWithSegments("/eth/v2/beacon/blocks"))
-            || path.StartsWithSegments("/eth/v1/beacon/execution_payload_envelopes")
+        // The publication POSTs share the reads' paths, but a signed proposal must not wait behind them.
+        bool largeResponse = (!HttpMethods.IsPost(c.Request.Method)
+                && (path.StartsWithSegments("/eth/v2/beacon/blocks") || path.StartsWithSegments("/eth/v1/beacon/execution_payload_envelopes")))
             || path.StartsWithSegments("/eth/v1/beacon/headers")
             || path.StartsWithSegments("/eth/v1/beacon/blobs")
             || path.StartsWithSegments("/eth/v1/debug/fork_choice")

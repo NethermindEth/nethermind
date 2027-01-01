@@ -126,6 +126,29 @@ public class GloasBlockProductionTests
         Assert.That(node.IsHeldAsProduced(produced), Is.True);
     }
 
+    [Test]
+    public async Task A_payload_that_arrives_after_the_next_build_started_restarts_it_unless_voted_absent([Values] bool votedAbsent)
+    {
+        using GloasProposingNode node = new();
+        await node.Start(FirstSlot - 1);
+        ProducedGloasBlock late = await node.Produce(FirstSlot, builtEarly: false);
+        await node.PublishBlock(late);
+        await node.BuildEarly(FirstSlot + 1);
+        int buildsBefore = node.Builds;
+        if (votedAbsent)
+        {
+            foreach (ulong validator in node.State.GetPtc(FirstSlot, Spec).Indices!.Distinct()) await node.GossipVote(validator, FirstSlot, late.Envelope.BeaconBlockRoot!, payloadPresent: false);
+        }
+
+        await node.PublishEnvelope(late);
+        int buildsAfter = node.Builds;
+        ProducedGloasBlock produced = await node.Produce(FirstSlot + 1, builtEarly: false);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That((buildsBefore, buildsAfter, node.Builds), Is.EqualTo(votedAbsent ? (2, 2, 2) : (2, 3, 3)), "the proposal uses the early build");
+        Assert.That(Bid(produced).ParentBlockHash, Is.EqualTo(votedAbsent ? node.State.LatestBlockHash : late.Envelope.Payload!.BlockHash));
+    }
+
     public enum ProductionFlaw { RandaoOfAnotherValidator, NoFeeRecipient, PayloadOffParent, NoPayload, SlotBeforeGloas, SlotPastTheNext }
 
     [TestCase(ProductionFlaw.RandaoOfAnotherValidator, BeaconNodeApiError.InvalidRequest, "randao reveal is not the signature")]
@@ -146,8 +169,9 @@ public class GloasBlockProductionTests
             ProductionFlaw.SlotPastTheNext => FirstSlot + 2,
             _ => FirstSlot,
         };
-        await node.Tick(FirstSlot);
         if (flaw != ProductionFlaw.NoFeeRecipient) await node.PrepareProposers();
+        await node.BuildEarly(FirstSlot);
+        await node.Tick(FirstSlot);
         int signer = (int)node.ProposerOf(FirstSlot) + (flaw == ProductionFlaw.RandaoOfAnotherValidator ? 1 : 0);
 
         BeaconNodeApiException? refusal = await Assert.ThrowsAsync<BeaconNodeApiException>(async () => await node.Produce(slot, signer));
@@ -158,6 +182,7 @@ public class GloasBlockProductionTests
         Assert.That(refusal!.Error, Is.EqualTo(expected));
         Assert.That(refusal.Message, Does.Contain(reason));
         Assert.That(retried.Block.Slot, Is.EqualTo(FirstSlot));
+        Assert.That(node.Builds, Is.EqualTo(flaw is ProductionFlaw.PayloadOffParent or ProductionFlaw.NoPayload ? 2 : 1), "a request refused before it takes the early build leaves it to the retry");
         Assert.That(node.Published, Is.Empty);
     }
 
@@ -209,6 +234,34 @@ public class GloasBlockProductionTests
             changed.Payload!.SlotNumber = slot;
             return changed;
         }
+    }
+
+    [Test]
+    public async Task An_envelope_published_without_one_message_publishes_only_that_when_published_again([Values] bool envelopeUnpublished)
+    {
+        using GloasProposingNode node = new();
+        await node.Start(FirstSlot - 1);
+        ProducedGloasBlock produced = await node.Produce(FirstSlot, builtEarly: false);
+        await node.PublishBlock(produced);
+        int proposer = (int)produced.Block.ProposerIndex;
+        int publishedBefore = node.Published.Count;
+        string topic = GossipTopics.Topic(ForkDigest.Compute(Spec, Spec.GloasForkEpoch), envelopeUnpublished ? GossipTopics.ExecutionPayload : GossipTopics.DataColumnSidecarTopicName(3));
+        node.UnpublishableTopic = topic;
+
+        BeaconNodeApiException? partial = await Assert.ThrowsAsync<BeaconNodeApiException>(async () => await node.PublishEnvelope(produced));
+        int publishedFirst = node.Published.Count;
+        node.UnpublishableTopic = null;
+        BeaconNodeApiException? wrongSigner = await Assert.ThrowsAsync<BeaconNodeApiException>(async () => await node.PublishEnvelope(produced, proposer + 1));
+        int publishedByWrongSigner = node.Published.Count - publishedFirst;
+        await node.PublishEnvelope(produced);
+        BeaconNodeApiException? complete = await Assert.ThrowsAsync<BeaconNodeApiException>(async () => await node.PublishEnvelope(produced));
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(partial!.Error, Is.EqualTo(envelopeUnpublished ? BeaconNodeApiError.NotReady : BeaconNodeApiError.ColumnsUnpublished));
+        Assert.That(publishedFirst - publishedBefore, Is.EqualTo(Eip7594DasConstants.NumberOfColumns), "everything else of the envelope and its columns");
+        Assert.That((wrongSigner!.Error, publishedByWrongSigner), Is.EqualTo((BeaconNodeApiError.InvalidRequest, 0)));
+        Assert.That(node.Published.Skip(publishedFirst).Select(static published => published.Topic), Is.EqualTo(new[] { topic }));
+        Assert.That(complete!.Message, Does.Contain("already seen"), "nothing is left to publish");
     }
 
     private static ExecutionPayloadBid Bid(ProducedGloasBlock produced) => produced.Block.Body!.SignedExecutionPayloadBid!.Message!;
@@ -268,12 +321,18 @@ public class GloasBlockProductionTests
 
         public bool PayloadMissing { get; set; }
 
+        public string? UnpublishableTopic { get; set; }
+
         private IGloasProposerApi Api => _container.Resolve<IGloasProposerApi>();
 
         PeerId? IBeaconP2P.LocalPeerId => null;
         Task IBeaconP2P.StartAsync(CancellationToken token) => Task.CompletedTask;
         ITopic IBeaconP2P.GetTopic(string topicId) => new GossipDigestWindowTests.SilentTopic();
-        void IBeaconP2P.Publish(string topicId, byte[] data) => Published.Add((topicId, data));
+        void IBeaconP2P.Publish(string topicId, byte[] data)
+        {
+            if (topicId == UnpublishableTopic) throw new InvalidOperationException("no peer");
+            Published.Add((topicId, data));
+        }
 
         /// <summary>Imports the anchor on a wall clock in <paramref name="wallSlot"/> and has the execution layer confirm it VALID.</summary>
         public async Task Start(ulong wallSlot)
@@ -286,6 +345,13 @@ public class GloasBlockProductionTests
             Orchestrator.Initialize(importer, state, block, ForkCrossingChain.Instance.AnchorRoot);
             Orchestrator.GossipStarted = true;
             await Orchestrator.RunHeadStepAsync(CancellationToken.None);
+        }
+
+        /// <summary>Runs the worker's preparation of <paramref name="slot"/>, which the clock must be one slot before.</summary>
+        public async Task BuildEarly(ulong slot)
+        {
+            Orchestrator.WorkWriter.TryWrite(new BeaconSyncOrchestrator.PrepareSlotItem(slot));
+            await Orchestrator.ProcessQueuedAsync(CancellationToken.None);
         }
 
         /// <summary>Moves the clock to <paramref name="slot"/> and runs the worker's tick of it.</summary>
@@ -307,12 +373,7 @@ public class GloasBlockProductionTests
         public async Task<ProducedGloasBlock> Produce(ulong slot, bool builtEarly)
         {
             await PrepareProposers();
-            if (builtEarly)
-            {
-                Orchestrator.WorkWriter.TryWrite(new BeaconSyncOrchestrator.PrepareSlotItem(slot));
-                await Orchestrator.ProcessQueuedAsync(CancellationToken.None);
-            }
-
+            if (builtEarly) await BuildEarly(slot);
             await Tick(slot);
             return await Produce(slot, (int)ProposerOf(slot));
         }

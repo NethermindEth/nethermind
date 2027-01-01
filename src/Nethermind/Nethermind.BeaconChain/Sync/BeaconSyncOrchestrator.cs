@@ -2952,7 +2952,7 @@ public sealed class BeaconSyncOrchestrator(
             _logger.Info(GloasForkBanner.Render(head.HeadSlot, spec.GetEpoch(head.HeadSlot)));
         }
 
-        Hash256? previousHeadRoot = _lastHead?.HeadRoot;
+        (Hash256?, Hash256?) previousHead = (_lastHead?.HeadRoot, _lastHead?.HeadExecutionHash);
         _lastHead = head;
         Metrics.BeaconChainHeadSlot = head.HeadSlot;
         Volatile.Write(ref _publishedHeadSlot, head.HeadSlot);
@@ -2976,8 +2976,8 @@ public sealed class BeaconSyncOrchestrator(
             StartGossip();
         }
 
-        // A head that moves after the next slot's payload was prepared leaves that build on the old head, which the proposal discards.
-        if (head.HeadRoot != previousHeadRoot && _preparedSlot == slotClock.CurrentSlot + 1 && importer is BlockImporter blockImporter)
+        // A head that moves, or whose Gloas payload arrives, after the next slot's payload was prepared leaves that build on the old head, which the proposal discards.
+        if ((head.HeadRoot, head.HeadExecutionHash) != previousHead && _preparedSlot == slotClock.CurrentSlot + 1 && importer is BlockImporter blockImporter)
             await PreparePayloadAsync(blockImporter, head, _preparedSlot);
     }
 
