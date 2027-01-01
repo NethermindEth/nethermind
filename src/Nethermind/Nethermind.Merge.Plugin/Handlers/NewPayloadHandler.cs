@@ -702,7 +702,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         // But we don't want this to trigger when we are in beacon sync.
         // The last condition: !parentBlockInfo.IsBeaconInfo will be true for terminal blocks.
         // Checking _posSwitcher.IsTerminal might not be the best, because we're loading parentHeader with DoNotCalculateTotalDifficulty option
-        bool weHaveOnlyFewBlocksToProcess = (_blockTree.Head?.Number ?? 0) + 8 >= block.Number;
+        bool weHaveOnlyFewBlocksToProcess = (_blockTree.Head?.Number ?? 0) + NearHeadDistance >= block.Number;
         bool parentIsPoWBlock = parent.Difficulty != UInt256.Zero;
         bool processTerminalBlock = !_poSSwitcher.TransitionFinished // we haven't finished transition
                                     && weHaveOnlyFewBlocksToProcess // we won't try to process too much blocks (if we are behind the transition block and still processing blocks)
@@ -722,15 +722,15 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         return parentProcessed || processTerminalBlock;
     }
 
-    /// <summary>Slack above head within which early recovery is worthwhile, mirroring the
-    /// few-blocks-to-process window in <see cref="ShouldProcessBlock"/>.</summary>
-    private const ulong NearHeadRecoveryDistance = 8;
+    /// <summary>Slack above head within which early recovery is worthwhile and <see cref="ShouldProcessBlock"/>
+    /// has only a few blocks to process.</summary>
+    private const ulong NearHeadDistance = 8;
 
     internal void StartSenderRecovery(ExecutionPayload request, CancellationToken cancellationToken)
     {
         // Far-from-tip payloads (beacon/forward sync) take Syncing/insert paths that never use
         // the senders; they recover in the processing queue as before.
-        if (request.BlockNumber > (_blockTree.Head?.Number ?? 0) + NearHeadRecoveryDistance)
+        if (request.BlockNumber > (_blockTree.Head?.Number ?? 0) + NearHeadDistance)
             return;
 
         Result<Transaction[]> transactions = request.TryGetTransactions();
