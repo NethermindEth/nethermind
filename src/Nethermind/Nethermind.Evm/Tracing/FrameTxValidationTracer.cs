@@ -179,6 +179,10 @@ public sealed class FrameTxValidationTracer(
         {
             Violate($"deploy frame target {target} does not hold the EIP-7997 factory code");
         }
+        else if (frame.IsProof && ProtocolVerifiers.IsLeanPcs(target, spec))
+        {
+            Violate("leanPCS proof frame, whose statement the pool cannot check");
+        }
         else if (runsVerifierCode && IsForbiddenCallTarget(target))
         {
             Violate($"proof frame verifier {target} is neither a precompile nor an undelegated contract");

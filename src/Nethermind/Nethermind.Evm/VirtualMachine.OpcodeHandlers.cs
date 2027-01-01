@@ -184,8 +184,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         if (spec.CLZEnabled)
             lookup[(int)Instruction.CLZ] = OpcodeHandler<CountLeadingZerosOpcode<TBodyTracing>, TTracingInst, TCancelable>();
+        if (spec.IsMulFieldEnabled)
+            lookup[(int)Instruction.MULFIELD] = OpcodeHandler<Math2Opcode<EvmInstructions.OpMulField, TBodyTracing>, TTracingInst, TCancelable>();
 
         lookup[(int)Instruction.KECCAK256] = OpcodeHandler<KeccakOpcode<TBodyTracing>, TTracingInst, TCancelable>();
+        if (spec.IsEip8563Enabled)
+            lookup[(int)Instruction.KECCAKF1600] = OpcodeHandler<KeccakF1600Opcode<TBodyTracing>, TTracingInst, TCancelable>();
 
         lookup[(int)Instruction.ADDRESS] = OpcodeHandler<EnvAddressOpcode<EvmInstructions.OpAddress<TGasPolicy>, TBodyTracing>, TTracingInst, TCancelable>();
 
@@ -927,7 +931,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             get => typeof(TOpMath) == typeof(EvmInstructions.OpDiv) || typeof(TOpMath) == typeof(EvmInstructions.OpSDiv) ||
-                typeof(TOpMath) == typeof(EvmInstructions.OpMod) || typeof(TOpMath) == typeof(EvmInstructions.OpSMod);
+                typeof(TOpMath) == typeof(EvmInstructions.OpMod) || typeof(TOpMath) == typeof(EvmInstructions.OpSMod) ||
+                typeof(TOpMath) == typeof(EvmInstructions.OpMulField);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1149,6 +1154,16 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
             EvmInstructions.InstructionKeccak256<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
+    }
+
+    [SkipLocalsInit]
+    private readonly struct KeccakF1600Opcode<TTracingInst> : IOpcodeBody where TTracingInst : struct, IFlag
+    {
+        public static ulong? TraceGasCost => GasCostOf.KeccakF1600;
+        public static int? TraceStackInputs => 1;
+
+        public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
+            EvmInstructions.InstructionKeccakF1600<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
     }
 
     [SkipLocalsInit]

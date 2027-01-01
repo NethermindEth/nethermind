@@ -547,6 +547,8 @@ public partial class FrameTxProcessorTests
     {
         // Active, so its opcodes halt because the pure context does not admit them rather than because they are undefined.
         _spec.IsEip7979Enabled = true;
+        _spec.IsEip8563Enabled = true;
+        _spec.IsMulFieldEnabled = true;
         Address verifier = TestItem.AddressD;
         DeployContract(verifier, code);
         DeployContract(Observer, Prepare.EvmCode.Op(Instruction.STOP).Done);
@@ -586,7 +588,7 @@ public partial class FrameTxProcessorTests
             yield return new TestCaseData(OperandsThen(banned), false).SetName($"PureContext_{banned}_Halts");
         }
 
-        foreach (Instruction admitted in (Instruction[])[Instruction.CALLVALUE, Instruction.GAS, Instruction.CALLDATASIZE, Instruction.KECCAK256])
+        foreach (Instruction admitted in (Instruction[])[Instruction.CALLVALUE, Instruction.GAS, Instruction.CALLDATASIZE, Instruction.KECCAK256, Instruction.MULFIELD])
         {
             yield return new TestCaseData(OperandsThen(admitted), true).SetName($"PureContext_{admitted}_Runs");
         }

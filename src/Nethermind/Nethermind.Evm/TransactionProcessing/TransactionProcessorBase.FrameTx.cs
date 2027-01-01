@@ -295,8 +295,10 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             if (frame.IsProof && !frameSucceeded)
             {
                 // A simulation takes a claim it has no proof for as holding, as the transaction it stands in for must
-                // prove it, but not one its frame cannot afford, so a gas search still sizes the frame.
-                if (requireClaims || substate.EvmExceptionType == EvmExceptionType.OutOfGas)
+                // prove it, but not one its frame cannot afford, so a gas search still sizes the frame, nor a leanPCS
+                // claim whose key no proof can satisfy.
+                if (requireClaims || substate.EvmExceptionType == EvmExceptionType.OutOfGas
+                    || (ProtocolVerifiers.IsLeanPcs(resolvedTarget, spec) && !ProtocolVerifiers.TryGetPiop(frame, spec, out _)))
                 {
                     if (frameContext.SkipFeeReservation) frameReceiptTracer?.ReportFrameEnd(i, substate.EvmExceptionType);
                     WorldState.Restore(txSnapshot);
@@ -880,7 +882,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         // EIP-8141: a precompile dispatches in every mode and a protocol verifier halts in every mode, leaving default
         // code to a VERIFY frame's other codeless targets. The repository decides what is a precompile, being what dispatches the frame.
         if (frame.Mode == FrameMode.Verify
-            && !Eip8141Constants.IsProtocolVerifier(resolvedTarget)
+            && !ProtocolVerifiers.IsActive(resolvedTarget, spec)
             && _codeInfoRepository.GetPrecompile(resolvedTarget, spec) is null
             && !WorldState.IsContract(resolvedTarget))
         {
@@ -1018,7 +1020,8 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
     /// context, on the input <c>key || msg || proof</c>, the canonical signature hash standing in for a zero <c>msg</c>.</summary>
     /// <remarks>The claim holds iff the evaluation or the call succeeds. The frame runs under its own EIP-2929 access sets holding
     /// only the precompiles and the protocol verifiers, so a contract verifier is charged cold and warms nothing for later frames.
-    /// A precompile is no verifier: it does not take <c>key || msg || proof</c>, and some succeed on any input.</remarks>
+    /// A precompile is no verifier: it does not take <c>key || msg || proof</c>, and some succeed on any input.
+    /// The leanPCS verifier runs the PIOP contract its key names, whose claim holds iff the call returns the proof's statement.</remarks>
     /// <param name="gasUsed">Always the frame's full <see cref="TxFrame.ExecutionGasLimit"/>.</param>
     private TransactionSubstate ExecuteProofFrame<TTracing>(TxFrame frame, Address verifier, FrameTxContext frameContext, IReleaseSpec spec, ITxTracer tracer, out ulong gasUsed)
         where TTracing : struct, IFlag
@@ -1028,8 +1031,9 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
 
         bool isProtocolVerifier = Eip8141Constants.IsProtocolVerifier(verifier);
         bool isPrecompile = !isProtocolVerifier && spec.IsPrecompile(verifier);
+        bool isLeanPcs = ProtocolVerifiers.IsLeanPcs(verifier, spec);
         ulong entryExecution = spec.UseHotAndColdStorage
-            ? isProtocolVerifier || isPrecompile ? Eip8038Constants.WarmAccess : TGasPolicy.GetColdAccountAccessCost(spec)
+            ? isProtocolVerifier || isPrecompile || isLeanPcs ? Eip8038Constants.WarmAccess : TGasPolicy.GetColdAccountAccessCost(spec)
             : 0;
         TGasPolicy gas = TGasPolicy.FromFrameLimits(frame.ExecutionGasLimit, 0);
         if (!TGasPolicy.TryConsume(ref gas, entryExecution))
@@ -1045,6 +1049,28 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         if (isPrecompile)
         {
             return new TransactionSubstate(EvmExceptionType.PrecompileFailure, isTracingInstructions);
+        }
+
+        if (isLeanPcs)
+        {
+            // From here on the frame runs its PIOP contract, as it would a contract verifier.
+            if (!ProtocolVerifiers.TryGetPiop(frame, spec, out Address? piop))
+            {
+                return new TransactionSubstate(EvmExceptionType.PrecompileFailure, isTracingInstructions);
+            }
+
+            verifier = piop;
+
+            if (spec.UseHotAndColdStorage && !TGasPolicy.TryConsume(ref gas, TGasPolicy.GetColdAccountAccessCost(spec)))
+            {
+                return new TransactionSubstate(EvmExceptionType.OutOfGas, isTracingInstructions);
+            }
+
+            // Checked after the charge: a simulation excuses a missing statement, but not a frame that cannot pay the access.
+            if (frame.Proof.Length < LeanPcsConstants.StatementLength)
+            {
+                return new TransactionSubstate(EvmExceptionType.PrecompileFailure, isTracingInstructions);
+            }
         }
 
         WorldState.AddAccountRead(verifier);
@@ -1063,7 +1089,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         // prove a claim a node would reject.
         if (ZkEvmFlag.IsActive) ThrowContractVerifierUnsupportedInGuest();
 
-        ReadOnlyMemory<byte> inputData = ResolveClaimInput(frame, frameContext);
+        ReadOnlyMemory<byte> inputData = isLeanPcs ? ResolvePiopInput(frame, frameContext) : ResolveClaimInput(frame, frameContext);
         if (EvmPooledMemory.IsSwizzled) inputData = SwizzledMemory.FromNatural(inputData.Span);
 
         using ExecutionEnvironment env = ExecutionEnvironment.Rent(
@@ -1090,6 +1116,17 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         TransactionSubstate substate = !DispatchFlags.Tracing(isTracingInstructions)
             ? VirtualMachine.ExecuteTransaction(state, WorldState, tracer)
             : VirtualMachine.ExecuteTransaction<OnFlag>(state, WorldState, tracer);
+
+        // UNSAFE ALONE: this ties the statement to the PIOP but does not prove it, so a false statement passes.
+        // Only the block's aggregate proof (EIP-8288) can reject one, and nothing here checks that.
+        if (isLeanPcs && !substate.ShouldRevert && !substate.IsError
+            && !substate.Output.Span.SequenceEqual(frame.Proof.Span[..LeanPcsConstants.StatementLength]))
+        {
+            substate = new TransactionSubstate(EvmExceptionType.PrecompileFailure, isTracingInstructions)
+            {
+                ShouldRestoreRipemdTouch = substate.ShouldRestoreRipemdTouch
+            };
+        }
 
         if (substate.ShouldRevert || substate.IsError)
         {
@@ -1154,6 +1191,18 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
 
         byte[] input = frame.Data.ToArray();
         frameContext.ResolveClaim(frame.GetClaim(), input);
+        return input;
+    }
+
+    /// <summary>The calldata of a leanPCS frame's PIOP contract: the resolved claim and the transcript, without the statement
+    /// it has to return.</summary>
+    private static ReadOnlyMemory<byte> ResolvePiopInput(TxFrame frame, FrameTxContext frameContext)
+    {
+        ReadOnlySpan<byte> claim = frame.GetClaim();
+        ReadOnlySpan<byte> transcript = frame.Proof.Span[LeanPcsConstants.StatementLength..];
+        byte[] input = new byte[claim.Length + transcript.Length];
+        frameContext.ResolveClaim(claim, input);
+        transcript.CopyTo(input.AsSpan(claim.Length));
         return input;
     }
 
