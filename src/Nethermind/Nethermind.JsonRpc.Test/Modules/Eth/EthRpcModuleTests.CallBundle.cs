@@ -1,0 +1,160 @@
+// SPDX-FileCopyrightText: 2027 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using Autofac;
+using Nethermind.Blockchain.Find;
+using Nethermind.Config;
+using Nethermind.Core;
+using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
+using Nethermind.Core.Test.Builders;
+using Nethermind.Crypto;
+using Nethermind.Evm;
+using Nethermind.Int256;
+using Nethermind.JsonRpc.Modules.Eth;
+using Nethermind.Serialization.Rlp;
+using Newtonsoft.Json.Linq;
+using NUnit.Framework;
+
+namespace Nethermind.JsonRpc.Test.Modules.Eth;
+
+public partial class EthRpcModuleTests
+{
+    private static readonly Address BundleCoinbase = TestItem.AddressF;
+
+    [Test]
+    public async Task Eth_callBundle_reports_payments_in_the_relay_format()
+    {
+        using Context ctx = await Context.CreateWithLondonEnabled();
+        BlockHeader head = ctx.Test.BlockTree.Head!.Header;
+        Transaction toCoinbase = BundleTransaction(0, BundleCoinbase, value: 7);
+        Transaction toOther = BundleTransaction(1, TestItem.AddressB, value: 1);
+
+        string serialized = await ctx.Test.TestEthRpc("eth_callBundle", new
+        {
+            txs = new[] { Raw(toCoinbase), Raw(toOther) },
+            blockNumber = (head.Number + 1).ToHexString(true),
+            stateBlockNumber = "latest",
+            timestamp = head.Timestamp + 5,
+            coinbase = BundleCoinbase,
+            baseFee = "0x0"
+        });
+
+        // Gas price 2 and 21000 gas for each transfer.
+        JToken expected = JToken.Parse($$"""
+            {
+              "bundleHash": "{{Keccak.Compute(Bytes.Concat(toCoinbase.Hash!.Bytes, toOther.Hash!.Bytes))}}",
+              "bundleGasPrice": "2",
+              "coinbaseDiff": "84007",
+              "ethSentToCoinbase": "7",
+              "gasFees": "84000",
+              "results": [
+                { "coinbaseDiff": "42007", "ethSentToCoinbase": "7", "fromAddress": "{{TestItem.AddressA}}", "gasFees": "42000", "gasPrice": "2", "gasUsed": 21000, "toAddress": "{{BundleCoinbase}}", "txHash": "{{toCoinbase.Hash}}", "value": "0x" },
+                { "coinbaseDiff": "42000", "ethSentToCoinbase": "0", "fromAddress": "{{TestItem.AddressA}}", "gasFees": "42000", "gasPrice": "2", "gasUsed": 21000, "toAddress": "{{TestItem.AddressB}}", "txHash": "{{toOther.Hash}}", "value": "0x" }
+              ],
+              "stateBlockNumber": {{head.Number}},
+              "totalGasUsed": 42000
+            }
+            """);
+        Assert.That(JToken.Parse(serialized)["result"], Is.EqualTo(expected).Using(JToken.EqualityComparer), serialized);
+    }
+
+    [Test]
+    public async Task Eth_callBundle_reports_a_failed_transaction_and_goes_on([Values] bool reverts)
+    {
+        using Context ctx = await Context.CreateWithLondonEnabled();
+        byte[] initCode = reverts
+            ? Prepare.EvmCode.PushData(0x2a).PushData(0).Op(Instruction.MSTORE).PushData(32).PushData(0).Op(Instruction.REVERT).Done
+            : Prepare.EvmCode.Op(Instruction.INVALID).Done;
+
+        ResultWrapper<CallBundleResponse> result = ctx.Test.EthRpcModule.eth_callBundle(Bundle(ctx, BundleCreation(0, initCode), BundleTransaction(1, TestItem.AddressB)));
+
+        Assert.That(result.Result.ResultType, Is.EqualTo(ResultType.Success), result.Result.Error);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Data.Results[0].Value, Is.Null);
+            Assert.That(result.Data.Results[0].Revert, Is.EqualTo(reverts ? ((UInt256)0x2a).ToBigEndian() : []));
+            Assert.That(result.Data.Results[0].ToAddress, Is.Null);
+            Assert.That(result.Data.Results[1].Value, Is.Empty);
+        }
+    }
+
+    private static IEnumerable<TestCaseData> BundleBlockContexts()
+    {
+        yield return Case("Next block number", Instruction.NUMBER, 1, static (_, head) => head.Number + 1);
+        yield return Case("Later block number", Instruction.NUMBER, 3, static (_, head) => head.Number + 3);
+        yield return Case("Timestamp", Instruction.TIMESTAMP, 1, static (chain, head) => head.Timestamp + chain.Container.Resolve<IBlocksConfig>().SecondsPerSlot);
+        yield return Case("Gas limit", Instruction.GASLIMIT, 1, static (_, head) => head.GasLimit);
+        yield return Case("State block hash from the next block", Instruction.BLOCKHASH, 1, static (_, head) => new UInt256(head.Hash!.Bytes, isBigEndian: true));
+        yield return Case("State block parent hash from a later block", Instruction.BLOCKHASH, 3, static (_, head) => new UInt256(head.ParentHash!.Bytes, isBigEndian: true), blocksBelowHead: 1);
+
+        static TestCaseData Case(string name, Instruction instruction, int distance, Func<TestRpcBlockchain, BlockHeader, UInt256> expected, int blocksBelowHead = 0) =>
+            new TestCaseData(instruction, distance, expected, blocksBelowHead).SetName("Bundle block context: " + name);
+    }
+
+    [TestCaseSource(nameof(BundleBlockContexts))]
+    public async Task Eth_callBundle_runs_in_the_requested_block(Instruction instruction, int distance, Func<TestRpcBlockchain, BlockHeader, UInt256> expected, int blocksBelowHead)
+    {
+        using Context ctx = await Context.CreateWithLondonEnabled();
+        BlockHeader head = ctx.Test.BlockTree.Head!.Header;
+        Prepare code = Prepare.EvmCode;
+        if (instruction == Instruction.BLOCKHASH) code = code.PushData((byte)(head.Number - (ulong)blocksBelowHead));
+        CallBundleRequest request = Bundle(ctx, BundleCreation(0, code.Op(instruction).PushData(0).Op(Instruction.MSTORE).RETURN(0, 32).Done));
+        request.BlockNumber = head.Number + (ulong)distance;
+
+        ResultWrapper<CallBundleResponse> result = ctx.Test.EthRpcModule.eth_callBundle(request);
+
+        Assert.That(result.Data?.Results[0].Value, Is.EqualTo(expected(ctx.Test, head).ToBigEndian()), result.Result.Error);
+    }
+
+    private static IEnumerable<TestCaseData> RejectedBundles()
+    {
+        yield return Case("No transactions", ErrorCodes.InvalidParams, static request => request.Txs = []);
+        yield return Case("No block number", ErrorCodes.InvalidParams, static request => request.BlockNumber = null);
+        yield return Case("Unknown state block", ErrorCodes.ResourceNotFound, static request => request.StateBlockNumber = new BlockParameter(1000UL));
+        yield return Case("Invalid RLP", ErrorCodes.TransactionRejected, static request => request.Txs = [[1, 2, 3]]);
+        yield return Case("Used nonce", ErrorCodes.TransactionRejected, static request => request.Txs = [RawBytes(BundleTransaction(0, TestItem.AddressB)), RawBytes(BundleTransaction(0, TestItem.AddressC))]);
+        yield return Case("Nonce gap", ErrorCodes.TransactionRejected, static request => request.Txs = [RawBytes(BundleTransaction(0, TestItem.AddressB)), RawBytes(BundleTransaction(2, TestItem.AddressB))]);
+        yield return Case("Fee below the base fee", ErrorCodes.TransactionRejected, static request => request.BaseFee = 1000);
+        yield return Case("Gas limits above the block's", ErrorCodes.TransactionRejected, static request => request.GasLimit = 20_000);
+        yield return Case("Block gas limit above the gas cap", ErrorCodes.InvalidInput, static request => request.GasLimit = ulong.MaxValue);
+        yield return Case("Unfunded sender", ErrorCodes.TransactionRejected, static request =>
+            request.Txs = [RawBytes(Build.A.Transaction.WithGasPrice(2).WithGasLimit(21_000).SignedAndResolved(TestItem.PrivateKeyF).TestObject)]);
+        yield return Case("Signed for another chain", ErrorCodes.TransactionRejected, static request =>
+            request.Txs = [RawBytes(Build.A.Transaction.WithGasPrice(2).WithGasLimit(21_000).SignedAndResolved(new EthereumEcdsa(99), TestItem.PrivateKeyA).TestObject)]);
+
+        static TestCaseData Case(string name, int errorCode, Action<CallBundleRequest> change) => new TestCaseData(errorCode, change).SetName("Rejected bundle: " + name);
+    }
+
+    [TestCaseSource(nameof(RejectedBundles))]
+    public async Task Eth_callBundle_rejects(int errorCode, Action<CallBundleRequest> change)
+    {
+        using Context ctx = await Context.CreateWithLondonEnabled();
+        CallBundleRequest request = Bundle(ctx, BundleTransaction(0, TestItem.AddressB));
+        change(request);
+
+        ResultWrapper<CallBundleResponse> result = ctx.Test.EthRpcModule.eth_callBundle(request);
+
+        Assert.That(result.ErrorCode, Is.EqualTo(errorCode), result.Result.Error);
+    }
+
+    private static CallBundleRequest Bundle(Context ctx, params Transaction[] transactions) => new()
+    {
+        Txs = Array.ConvertAll(transactions, RawBytes),
+        BlockNumber = ctx.Test.BlockTree.Head!.Number + 1,
+        BaseFee = 0
+    };
+
+    private static Transaction BundleTransaction(ulong nonce, Address to, uint value = 0) =>
+        Build.A.Transaction.WithNonce(nonce).To(to).WithValue(value).WithGasPrice(2).WithGasLimit(21_000).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+
+    private static Transaction BundleCreation(ulong nonce, byte[] initCode) =>
+        Build.A.Transaction.WithNonce(nonce).WithCode(initCode).WithGasPrice(2).WithGasLimit(200_000).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+
+    private static byte[] RawBytes(Transaction transaction) => TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping);
+
+    private static string Raw(Transaction transaction) => RawBytes(transaction).ToHexString(true);
+}

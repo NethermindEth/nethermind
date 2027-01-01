@@ -67,6 +67,7 @@ namespace Nethermind.Facade
         IBlocksConfig blocksConfig,
         IBlockTimestampMsProvider blockTimestampMsProvider,
         ICallTransactionProcessorDecorator callProcessorDecorator,
+        ITxValidator txValidator,
         IBlockExecutionContextFactory? blockExecutionContextFactory = null)
         : IBlockchainBridge
     {
@@ -237,6 +238,76 @@ namespace Nethermind.Facade
             return HasOverrides(stateOverride, blobBaseFeeOverride, blockOverride)
                 ? CallExclusive(header, tx, stateOverride, blobBaseFeeOverride, blockOverride, cancellationToken, frameRequest)
                 : CallShareable(header, tx, cancellationToken, frameRequest);
+        }
+
+        public Result<BundleSimulation> CallBundle(BlockHeader parent, IReadOnlyList<Transaction> transactions, BlockOverride blockOverride, ulong gasCap, CancellationToken cancellationToken)
+        {
+            (BlockHeader header, IReleaseSpec spec) = CreateBundleBlock(parent, blockOverride);
+            if (!processingEnv.TryBuildAndOverride(parent.Clone(), stateOverride: null, blockOverride: null, out Scope<BlockProcessingComponents>? scope))
+                return Result<BundleSimulation>.Fail(StateUnavailable(parent).Error!);
+            using IDisposable _ = scope;
+            IWorldState worldState = scope.Component.WorldState;
+            ITransactionProcessor processor = scope.Component.TransactionProcessor;
+            scope.Component.RequestState.BlobBaseFeeOverride = null;
+            processor.SetBlockExecutionContext(blockExecutionContextFactory?.Create(header, spec) ?? new BlockExecutionContext(header, spec));
+
+            Address coinbase = header.GasBeneficiary ?? Address.Zero;
+            UInt256 initialBalance = worldState.GetBalance(coinbase);
+            UInt256 balanceBefore = initialBalance;
+            ulong gasLimit = Math.Min(header.GasLimit, gasCap);
+            ulong gasUsed = 0;
+            ulong blobGas = 0;
+            BundledTransactionResult[] results = new BundledTransactionResult[transactions.Count];
+            for (int i = 0; i < results.Length; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                Transaction tx = transactions[i];
+                tx.Hash ??= tx.CalculateHash();
+                blobGas += BlobGasCalculator.CalculateBlobGas(tx);
+                if (GetBundledTransactionError(tx, header, spec, gasLimit - Math.Min(gasLimit, gasUsed), blobGas) is { } error)
+                    return Result<BundleSimulation>.Fail($"transaction {i} ({tx.Hash}): {error}");
+
+                CallOutputTracer tracer = new();
+                TransactionResult result = processor.Execute(tx, tracer.WithCancellation(cancellationToken));
+                if (!result.TransactionExecuted)
+                    return Result<BundleSimulation>.Fail($"transaction {i} ({tx.Hash}): {result.ErrorDescription}");
+
+                gasUsed += tracer.GasSpent;
+                UInt256 balance = worldState.GetBalance(coinbase);
+                tx.TryCalculatePremiumPerGas(header.BaseFeePerGas, out UInt256 gasPrice);
+                results[i] = new BundledTransactionResult(tx, tracer.GasSpent, gasPrice, balance.SaturatingSub(balanceBefore),
+                    tracer.ReturnValue ?? [], tracer.StatusCode == StatusCode.Success);
+                balanceBefore = balance;
+            }
+
+            return Result<BundleSimulation>.Success(new BundleSimulation(balanceBefore.SaturatingSub(initialBalance), results));
+        }
+
+        private string? GetBundledTransactionError(Transaction tx, BlockHeader header, IReleaseSpec spec, ulong gasLeft, ulong blobGas)
+        {
+            tx.SenderAddress = RecoverTxSender(tx, useSignatureChainId: !spec.ValidateChainId);
+            return tx.SenderAddress is null ? "the sender cannot be recovered"
+                : tx.GasLimit > gasLeft ? $"gas limit {tx.GasLimit} exceeds the gas left for the bundle, {gasLeft}"
+                : blobGas > spec.GasCosts.MaxBlobGasPerBlock ? $"the bundle exceeds the blob gas limit of a block, {spec.GasCosts.MaxBlobGasPerBlock}"
+                : txValidator.IsWellFormed(tx, spec, header.GasLimit).Error;
+        }
+
+        /// <summary>Creates the header of the block after <paramref name="parent"/> that a bundle runs in, and its spec.</summary>
+        private (BlockHeader Header, IReleaseSpec Spec) CreateBundleBlock(BlockHeader parent, BlockOverride blockOverride)
+        {
+            BlockHeader source = CloneWithPostMergeFlag(parent);
+            BlockHeader header = source.CreateSimulatedChild(parent.Timestamp + blocksConfig.SecondsPerSlot);
+            IReleaseSpec spec = specProvider.GetSpec(blockOverride.Number ?? header.Number, blockOverride.Time ?? header.Timestamp);
+            header.IsPostMerge = source.IsPostMerge;
+            header.Difficulty = parent.Difficulty;
+            header.MixHash = parent.MixHash;
+            header.Beneficiary = parent.GasBeneficiary;
+            header.BaseFeePerGas = BaseFeeCalculator.Calculate(parent, spec);
+            header.ExcessBlobGas = spec.IsEip4844Enabled ? BlobGasCalculator.CalculateExcessBlobGas(parent, spec) : null;
+            // BLOCKHASH takes the ancestry of a block that does not follow its state block from the hash of the latter.
+            if (blockOverride.Number is { } number && number != header.Number) header.Hash = parent.Hash;
+            blockOverride.ApplyOverrides(header);
+            return (header, spec);
         }
 
         private CallOutput CallShareable(BlockHeader header, Transaction tx, CancellationToken cancellationToken, FrameTransactionForRpc? frameRequest)

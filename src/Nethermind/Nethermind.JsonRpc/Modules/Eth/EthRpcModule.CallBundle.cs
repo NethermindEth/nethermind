@@ -1,0 +1,107 @@
+// SPDX-FileCopyrightText: 2027 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using Nethermind.Blockchain.Find;
+using Nethermind.Core;
+using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
+using Nethermind.Evm;
+using Nethermind.Facade;
+using Nethermind.Facade.Eth.RpcTransaction;
+using Nethermind.Int256;
+using Nethermind.Synchronization.ParallelSync;
+
+namespace Nethermind.JsonRpc.Modules.Eth;
+
+public partial class EthRpcModule
+{
+    public ResultWrapper<CallBundleResponse> eth_callBundle(CallBundleRequest bundle, CancellationToken cancellationToken = default)
+    {
+        if (bundle.Txs is null or []) return ResultWrapper<CallBundleResponse>.Fail("bundle missing txs", ErrorCodes.InvalidParams);
+        if (bundle.BlockNumber is null or 0) return ResultWrapper<CallBundleResponse>.Fail("bundle missing blockNumber", ErrorCodes.InvalidParams);
+
+        ulong gasCap = _rpcConfig.GasCap.EffectiveGasCap();
+        if (bundle.GasLimit > gasCap)
+            return ResultWrapper<CallBundleResponse>.Fail($"GasLimit value is too large, max value {gasCap}", ErrorCodes.InvalidInput);
+
+        SearchResult<BlockHeader> searchResult = _blockFinder.SearchForHeader(bundle.StateBlockNumber);
+        if (searchResult.IsError)
+        {
+            return GetFailureResult<CallBundleResponse, BlockHeader>(searchResult, _ethSyncingInfo.SyncMode.HaveNotSyncedHeadersYet());
+        }
+
+        BlockHeader stateBlock = searchResult.Object!;
+        if (!_blockchainBridge.HasStateForBlock(stateBlock)) return GetStateFailureResult<CallBundleResponse>(stateBlock);
+
+        Transaction[] transactions = new Transaction[bundle.Txs.Length];
+        for (int i = 0; i < transactions.Length; i++)
+        {
+            if (bundle.Txs[i] is not { } rlp || DecodeRawTransaction(rlp) is not { } decoded)
+                return ResultWrapper<CallBundleResponse>.Fail($"transaction {i}: Invalid RLP.", ErrorCodes.TransactionRejected);
+            transactions[i] = decoded.Transaction;
+        }
+
+        BlockOverride block = new()
+        {
+            Number = bundle.BlockNumber,
+            Time = bundle.Timestamp,
+            GasLimit = bundle.GasLimit,
+            FeeRecipient = bundle.Coinbase,
+            BaseFeePerGas = bundle.BaseFee
+        };
+
+        using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        if (bundle.Timeout is { } milliseconds and > 0 and <= int.MaxValue) timeout.CancelAfter((int)milliseconds);
+
+        Result<BundleSimulation> result = _blockchainBridge.CallBundle(stateBlock, transactions, block, gasCap, timeout.Token);
+        return result.Success(out BundleSimulation? simulation, out string? error)
+            ? ResultWrapper<CallBundleResponse>.Success(CreateCallBundleResponse(simulation, stateBlock.Number))
+            : ResultWrapper<CallBundleResponse>.Fail(error, ErrorCodes.TransactionRejected);
+    }
+
+    private static CallBundleResponse CreateCallBundleResponse(BundleSimulation simulation, ulong stateBlockNumber)
+    {
+        IReadOnlyList<BundledTransactionResult> results = simulation.Results;
+        CallBundleTransactionResult[] transactions = new CallBundleTransactionResult[results.Count];
+        byte[] hashes = new byte[results.Count * Hash256.Size];
+        UInt256 totalFees = UInt256.Zero;
+        ulong totalGasUsed = 0;
+        for (int i = 0; i < transactions.Length; i++)
+        {
+            BundledTransactionResult result = results[i];
+            Transaction transaction = result.Transaction;
+            UInt256 fees = result.GasPrice * result.GasUsed;
+            totalFees += fees;
+            totalGasUsed += result.GasUsed;
+            transaction.Hash!.Bytes.CopyTo(hashes.AsSpan(i * Hash256.Size));
+            transactions[i] = new CallBundleTransactionResult
+            {
+                CoinbaseDiff = result.CoinbaseDiff.ToString(),
+                EthSentToCoinbase = result.CoinbaseDiff.SaturatingSub(fees).ToString(),
+                FromAddress = transaction.SenderAddress!,
+                GasFees = fees.ToString(),
+                GasPrice = result.GasPrice.ToString(),
+                GasUsed = result.GasUsed,
+                ToAddress = transaction.To,
+                TxHash = transaction.Hash!,
+                Value = result.IsSuccess ? result.Output : null,
+                Revert = result.IsSuccess ? null : result.Output
+            };
+        }
+
+        return new CallBundleResponse
+        {
+            BundleHash = Keccak.Compute(hashes),
+            BundleGasPrice = (simulation.CoinbaseDiff / totalGasUsed).ToString(),
+            CoinbaseDiff = simulation.CoinbaseDiff.ToString(),
+            EthSentToCoinbase = simulation.CoinbaseDiff.SaturatingSub(totalFees).ToString(),
+            GasFees = totalFees.ToString(),
+            Results = transactions,
+            StateBlockNumber = stateBlockNumber,
+            TotalGasUsed = totalGasUsed
+        };
+    }
+}

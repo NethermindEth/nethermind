@@ -42,6 +42,16 @@ namespace Nethermind.Facade
         bool TryGetStoredTransaction(BlockHeader header, int index, out Transaction? transaction, out int transactionCount);
 
         CallOutput Call(BlockHeader header, Transaction tx, Dictionary<Address, AccountOverride>? stateOverride = null, UInt256? blobBaseFeeOverride = null, BlockOverride? blockOverride = null, bool noBaseFee = false, CancellationToken cancellationToken = default, FrameTransactionForRpc? frameRequest = null);
+
+        /// <summary>Runs signed transactions in order on the state of <paramref name="parent"/>, in the context of the block after it.</summary>
+        /// <param name="parent">The block whose state the transactions run on.</param>
+        /// <param name="transactions">The transactions, which are validated as in a block; their senders are recovered.</param>
+        /// <param name="blockOverride">Replaces what the block would take from <paramref name="parent"/>.</param>
+        /// <param name="gasCap">The most the gas limits of the transactions may require, besides the gas limit of the block.</param>
+        /// <param name="cancellationToken">Cancels the simulation.</param>
+        /// <returns>The result of each transaction, failed ones included, or the error of the first one a block could not include.</returns>
+        Result<BundleSimulation> CallBundle(BlockHeader parent, IReadOnlyList<Transaction> transactions, BlockOverride blockOverride, ulong gasCap, CancellationToken cancellationToken);
+
         CallOutput EstimateGas(BlockHeader header, Transaction tx, int errorMarginBasisPoints, Dictionary<Address, AccountOverride>? stateOverride = null, UInt256? blobBaseFeeOverride = null, BlockOverride? blockOverride = null, ulong gasCap = 0, bool noBaseFee = false, CancellationToken cancellationToken = default);
 
         /// <summary>Fills the omitted execution and state limits of a frame transaction's frames by replaying it.</summary>

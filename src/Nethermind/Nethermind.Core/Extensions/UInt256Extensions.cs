@@ -88,4 +88,7 @@ public static class UInt256Extensions
         // All four limbs were zero
         return 256;
     }
+
+    /// <summary>Subtracts <paramref name="b"/> from <paramref name="a"/>, clamping the result at zero.</summary>
+    public static UInt256 SaturatingSub(this in UInt256 a, in UInt256 b) => a > b ? a - b : UInt256.Zero;
 }

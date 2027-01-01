@@ -35,7 +35,7 @@ namespace Nethermind.JsonRpc.Modules
             "eth_call", "eth_getBlockByNumber", "eth_chainId"
         ];
 
-        private static readonly FrozenSet<string> EthCallMethodNames = FrozenSet.Create(StringComparer.Ordinal, "eth_call", "eth_estimateGas", "eth_createAccessList");
+        private static readonly FrozenSet<string> EthCallMethodNames = FrozenSet.Create(StringComparer.Ordinal, "eth_call", "eth_callBundle", "eth_estimateGas", "eth_createAccessList");
 
         private readonly MethodConcurrencyLimit? _ethCallLimit;
 
