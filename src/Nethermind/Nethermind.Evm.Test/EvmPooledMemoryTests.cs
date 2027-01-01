@@ -179,6 +179,12 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
             .SetName("ExpandedCopy_crosses_zero_chunk_boundary");
         yield return new TestCaseData(160, 64, 32, 100UL, 4096)
             .SetName("ExpandedCopy_overwrites_existing_and_new_memory_with_zeroes");
+        yield return new TestCaseData(64, 52, 9, 5UL, 481)
+            .SetName("ExpandedCopy_partial_source_overwrites_dirty_prefix_and_zero_tail");
+        yield return new TestCaseData(512, 17, 37, 5UL, 289)
+            .SetName("ExpandedCopy_long_padding_preserves_following_active_bytes");
+        yield return new TestCaseData(0, 993, 0, 0UL, 71)
+            .SetName("ExpandedCopy_empty_source_spills_into_dirty_array");
     }
 
     private static IEnumerable<TestCaseData> MCopyReferenceCases()
@@ -217,6 +223,12 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
         yield return new TestCaseData(256, 32, 192, 128).SetName("InlineMCopy_source_crosses_initialized_prefix");
         yield return new TestCaseData(256, 0, 512, 64).SetName("InlineMCopy_source_beyond_initialized_prefix");
         yield return new TestCaseData(256, 960, 0, 128).SetName("InlineMCopy_destination_spills_past_inline_capacity");
+        yield return new TestCaseData(77, 41, 57, 67).SetName("InlineMCopy_partial_source_overlaps_left_and_clears_old_tail");
+        yield return new TestCaseData(77, 66, 50, 67).SetName("InlineMCopy_partial_source_overlaps_right_and_leaves_zero_tail");
+        yield return new TestCaseData(77, 66, 50, 284).SetName("InlineMCopy_long_padding_after_overlap_right");
+        yield return new TestCaseData(80, 112, 53, 284).SetName("InlineMCopy_gap_before_partial_source_with_long_padding");
+        yield return new TestCaseData(512, 17, 480, 289).SetName("InlineMCopy_long_padding_preserves_following_active_bytes");
+        yield return new TestCaseData(77, 993, 77, 71).SetName("InlineMCopy_zero_source_spills_past_inline_capacity");
     }
 
     [TestCase(32UL, 1UL)]
@@ -224,11 +236,25 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
     [TestCase(33UL, 2UL)]
     [TestCase(64UL, 2UL)]
     [TestCase((ulong)int.MaxValue, (ulong)(int.MaxValue / 32 + 1))]
+    [TestCase(32UL * uint.MaxValue - 1, (ulong)uint.MaxValue)]
+    [TestCase(32UL * uint.MaxValue, (ulong)uint.MaxValue)]
     public void Div32Ceiling(ulong input, ulong expectedResult)
     {
         ulong result = EvmCalculations.Div32Ceiling(input);
         TestContext.Out.WriteLine($"Memory cost (gas): {result}");
         Assert.That(result, Is.EqualTo(expectedResult));
+    }
+
+    [Test]
+    public void Div32Ceiling_rejects_more_than_uint_max_words([Values(32UL * uint.MaxValue + 1, ulong.MaxValue)] ulong input)
+    {
+        ulong result = EvmCalculations.Div32Ceiling(input, out bool outOfGas);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(outOfGas, Is.True);
+            Assert.That(result, Is.Zero);
+        }
     }
 
     private const ulong MaxCodeSize = CodeSizeConstants.MaxCodeSizeEip170;
@@ -256,6 +282,8 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
     [TestCase(1UL, 32UL, 3UL)]
     [TestCase(33UL, 64UL, 6UL)]
     [TestCase(512UL, 512UL, 48UL)]
+    [TestCase(704UL, 704UL, 66UL)]
+    [TestCase(705UL, 736UL, 70UL)]
     [TestCase(1024UL, 1024UL, 98UL)]
     public void CalculateMemoryCost_aligns_size_and_charges_expected_cost(
         ulong requestedSize,
@@ -301,6 +329,51 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
         {
             Assert.That(outOfGas, Is.EqualTo(true));
             Assert.That(result, Is.EqualTo(0UL));
+        }
+    }
+
+    [TestCase(4, 16, 1, true)]
+    [TestCase(4, 64, 3, true)]
+    [TestCase(32, 8, 1, true)]
+    [TestCase(64, 8, 1, false)]
+    [TestCase(128, 8, 1, false)]
+    public void Full_cache_accepts_larger_plain_buffers_above_the_mean(
+        int firstKiB, int offeredKiB, int depth, bool expectReuse)
+    {
+        using ThreadCacheReservation previous = new();
+        const int slots = 16;
+        EvmPooledMemory[] frames = new EvmPooledMemory[slots + depth];
+        try
+        {
+            // Hold all rentals until disposal so the first 16 returns fill the cache.
+            for (int i = 0; i < frames.Length; i++)
+            {
+                int size = i switch { 0 => firstKiB, 1 => 8, < slots => 4, _ => offeredKiB };
+                UInt256 end = (UInt256)(size * 1024 - 1);
+                Assert.That(frames[i].TrySaveByte(in end, 0xa7), Is.True);
+            }
+
+            HashSet<byte[]?> offered = [];
+            for (int i = 0; i < frames.Length; i++)
+            {
+                if (i >= slots) offered.Add(GetBackingMemory(ref frames[i]));
+                frames[i].Dispose();
+            }
+
+            UInt256 offeredSize = (UInt256)(offeredKiB * 1024);
+            for (int i = 0; i < depth; i++)
+            {
+                Assert.That(frames[i].TryLoadSpan(UInt256.Zero, in offeredSize, out Span<byte> bytes), Is.True);
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(offered.Remove(GetBackingMemory(ref frames[i])), Is.EqualTo(expectReuse));
+                    Assert.That(bytes.IndexOfAnyExcept((byte)0), Is.EqualTo(-1));
+                }
+            }
+        }
+        finally
+        {
+            for (int i = 0; i < frames.Length; i++) frames[i].Dispose();
         }
     }
 
@@ -1000,6 +1073,7 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(backingMemory is not null, Is.EqualTo(pin));
+                Assert.That(Unsafe.AreSame(ref memory.GetActiveInitializedWord(start.u0), ref MemoryMarshal.GetReference(view.Span)), Is.True);
                 Assert.That(actual, Is.EqualTo(expected));
                 Assert.That(view, Is.SequenceEqualTo(expected));
             }
@@ -1398,6 +1472,10 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
         }
     }
 
+    [TestCase(0, 1)]
+    [TestCase(30, 31)]
+    [TestCase(31, 32)]
+    [TestCase(EvmPooledMemory.InlineCapacity - 2, EvmPooledMemory.InlineCapacity - 1)]
     [TestCase(0, 5)]
     [TestCase(0, 31)]
     [TestCase(40, 50)]
@@ -1429,6 +1507,8 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
             {
                 Assert.That(Unsafe.IsNullRef(ref firstByte), Is.False);
                 Assert.That(Unsafe.IsNullRef(ref secondByte), Is.False);
+                if (second == first + 1)
+                    Assert.That(Unsafe.IsNullRef(ref memory.GetActiveInitializedByte((ulong)(expected.Length - 1))), Is.False);
                 Assert.That(ReadVisibleMemory(ref memory), Is.EqualTo(expected));
             }
         }
@@ -1559,7 +1639,11 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
 
             memory.CopyFromZeroExtendedAfterGas(in destination, source, in uint256SourceOffset, length);
 
-            Assert.That(ReadVisibleMemory(ref memory), Is.EqualTo(expected));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(memory.Inspect(destination, (UInt256)length).Length, Is.EqualTo(length));
+                Assert.That(ReadVisibleMemory(ref memory), Is.EqualTo(expected));
+            }
         }
         finally
         {
@@ -1590,6 +1674,51 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
 #pragma warning restore NUnit2045
 
             Assert.That(ReadVisibleMemory(ref memory), Is.EqualTo(expected));
+        }
+        finally
+        {
+            memory.Dispose();
+        }
+    }
+
+    [Test]
+    public void Padded_copy_clears_retained_bytes_and_defers_only_long_extensions(
+        [Values] bool copyWithinMemory, [Values(256, 257, 1024)] int padding)
+    {
+        const int destinationOffset = 48;
+        const int sourceOffset = 64;
+        using ThreadCacheReservation cacheReservation = PrimeDirtyBuffer();
+        using EvmFrameMemory owner = new();
+        owner.GetSpan().Fill(0xa7);
+        EvmPooledMemory memory = new(owner);
+        byte[] initial = CreatePattern(96, 0x31);
+        int retainedLength = initial.Length - destinationOffset;
+        byte[] expected = new byte[initial.Length - sourceOffset + padding];
+        initial.AsSpan(sourceOffset).CopyTo(expected);
+
+        try
+        {
+            Assert.That(memory.TrySave(UInt256.Zero, initial), Is.True);
+            TraceMemory trace = memory.GetTrace();
+            UInt256 destination = destinationOffset;
+            UInt256 source = sourceOffset;
+            memory.CalculateMemoryCost(copyWithinMemory ? source : destination, (ulong)expected.Length, out _);
+
+            if (copyWithinMemory)
+                memory.CopyAfterGas(in destination, in source, (ulong)expected.Length);
+            else
+                memory.CopyFromZeroExtendedAfterGas(in destination, initial, in source, expected.Length);
+
+            using (Assert.EnterMultipleScope())
+            {
+                if (!EvmPooledMemory.IsSwizzled)
+                {
+                    Assert.That(trace.Slice(destinationOffset, retainedLength), Is.SequenceEqualTo(expected[..retainedLength]));
+                    Assert.That(owner.GetSpan()[initial.Length], Is.EqualTo(padding == 256 ? (byte)0 : (byte)0xa7));
+                }
+
+                Assert.That(memory.Inspect(destination, (UInt256)expected.Length).Span, Is.SequenceEqualTo(expected));
+            }
         }
         finally
         {

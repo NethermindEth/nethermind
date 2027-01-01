@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.CodeAnalysis;
@@ -19,6 +20,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 {
     /// <summary>What the dispatch table of the running transaction's spec runs, resolved while a runner is attached.</summary>
     private OpcodeBodySet? _frameCodeBodies;
+
+    /// <summary>Whether a runner outside the interpreter may inspect the stack or needs to observe child frames.</summary>
+    internal bool HasExternalFrameCodeRunner => _frameCodeRunner is not (null or BasicBlockRunner);
 
     /// <summary>Runs the frame on the attached runner when there is one and no instruction tracer, otherwise on the dispatch loop.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -35,9 +39,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         if (TCancelable.IsActive && (nuint)programCounter < (nuint)stack.CodeLength && _txTracer.IsCancelled)
             ThrowOperationCanceledException();
 
-        // A runner executes bytecode without the dispatch table, which is what enforces the EIP-8141 pure context.
+        // Runners can bypass the dispatch table that enforces the EIP-8141 pure context.
         if (TTracingInst.IsActive || _frameCodeRunner is null || _txExecutionContext.IsPureContext)
-            return RunDispatchLoop<TTracingInst, TCancelable>(ref stack, ref gas, ref programCounter);
+            return RunDispatchLoop<TTracingInst, TCancelable>(ref stack, ref gas, ref programCounter, _opcodeHandlers);
 
         // The out-of-line call takes a copy by reference, so the caller's own counter stays in a register on the
         // dispatch-loop path instead of living in its frame.
@@ -57,22 +61,31 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     {
         // A frame resumed at the end of its code stops in the loop's entry check, which took no poll, so it is not offered.
         if ((nuint)programCounter >= (nuint)stack.CodeLength)
-            return RunDispatchLoop<OffFlag, TCancelable>(ref stack, ref gas, ref programCounter);
+            return RunDispatchLoop<OffFlag, TCancelable>(ref stack, ref gas, ref programCounter, _opcodeHandlers);
 
         FrameCodeRunner<TGasPolicy> runner = _frameCodeRunner!;
         CodeInfo codeInfo = VmState.Env.CodeInfo;
+        OpcodeBodySet bodies = _frameCodeBodies ??= GetFrameCodeBodies(Spec);
+        if (runner is BasicBlockRunner && CanRunBasicBlocks && !bodies.UsesCallDestinations
+            && BasicBlockRunner.CanMapLength(codeInfo.CodeLength)
+            && Volatile.Read(ref codeInfo.FrameCodeRunnerState) is BasicBlockProgram { Dispatch.Length: > 0 } warm
+            && warm.BodySetId == bodies.Id)
+        {
+            return RunBasicBlocks<TCancelable>(warm, ref stack, ref gas, ref programCounter);
+        }
+
         // The machine polled just before the offer, so the runner starts with none of the interval spent.
         int opCodesSincePoll = 0;
-        EvmExceptionType result = runner.Run(this, codeInfo, _frameCodeBodies ??= GetFrameCodeBodies(Spec), ref stack, ref gas,
+        EvmExceptionType result = runner.Run(this, codeInfo, bodies, ref stack, ref gas,
             ref programCounter, ref opCodesSincePoll, TCancelable.IsActive ? FrameRunFlags.Cancelable : FrameRunFlags.None);
         if (result == FrameCodeRunner<TGasPolicy>.Declined)
-            return RunDispatchLoop<OffFlag, TCancelable>(ref stack, ref gas, ref programCounter, HandedBackSincePoll<TCancelable>(opCodesSincePoll));
+            return RunDispatchLoop<OffFlag, TCancelable>(ref stack, ref gas, ref programCounter, _opcodeHandlers, HandedBackSincePoll<TCancelable>(opCodesSincePoll));
         if (result != FrameCodeRunner<TGasPolicy>.DeclinedReportingOpcodes)
             return result;
 
         int before = OpCodeCount;
-        result = RunDispatchLoop<OffFlag, TCancelable>(ref stack, ref gas, ref programCounter, HandedBackSincePoll<TCancelable>(opCodesSincePoll));
-        runner.OnInterpreted(codeInfo, OpCodeCount - before);
+        result = RunDispatchLoop<OffFlag, TCancelable>(ref stack, ref gas, ref programCounter, _opcodeHandlers, HandedBackSincePoll<TCancelable>(opCodesSincePoll));
+        runner.ReportInterpreted(codeInfo, OpCodeCount - before, _frameCodeBodies);
         return result;
     }
 
@@ -90,6 +103,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
     partial void PrepareFrameCodeRunner<TTracingInst>(IReleaseSpec spec) where TTracingInst : struct, IFlag
     {
+        _blockHandlers = null;
         if (!TTracingInst.IsActive && _frameCodeRunner is not null)
             _frameCodeBodies ??= GetFrameCodeBodies(spec);
     }

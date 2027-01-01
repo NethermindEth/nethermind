@@ -248,4 +248,46 @@ public class AssociativeCacheTests : AssociativeCacheTestsBase
         _cache.Delete(in presentKey);
         Assert.That(_cache.TryGet(in presentKey, out _), Is.False);
     }
+
+    [Test]
+    public void TryGet_resolves_all_eight_ways_with_identical_hash_tags()
+    {
+        AssociativeCache<CollidingKey, string> cache = new(8);
+        AssociativeKeyCache<CollidingKey> keyCache = new(8);
+
+        for (int i = 0; i < 8; i++)
+        {
+            CollidingKey k = new(i);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(cache.Set(in k, $"v{i}"), Is.True);
+                Assert.That(keyCache.Set(in k), Is.True);
+            }
+        }
+
+        for (int i = 0; i < 8; i++)
+        {
+            CollidingKey k = new(i);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(cache.TryGet(in k, out string? v), Is.True);
+                Assert.That(v, Is.EqualTo($"v{i}"));
+                Assert.That(keyCache.Get(in k), Is.True);
+            }
+        }
+
+        CollidingKey missing = new(99);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(cache.TryGet(in missing, out _), Is.False);
+            Assert.That(keyCache.Get(in missing), Is.False);
+        }
+    }
+
+    private readonly struct CollidingKey(int id) : Core.Collections.IHash64bit<CollidingKey>
+    {
+        private readonly int _id = id;
+        public long GetHashCode64() => 0x1234_5678_9ABC_DEF0L;
+        public bool Equals(in CollidingKey other) => _id == other._id;
+    }
 }

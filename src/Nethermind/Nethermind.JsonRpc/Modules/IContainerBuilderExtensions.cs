@@ -8,8 +8,17 @@ using Nethermind.Core.Container;
 
 namespace Nethermind.JsonRpc.Modules;
 
-public static class IContainerBuilderExtensions
+public static partial class IContainerBuilderExtensions
 {
+    /// <summary>Offers the built-in runner to read-only call environments when enabled and no plugin supplies one.</summary>
+    public static ContainerBuilder RegisterBasicBlockRunner(this ContainerBuilder builder, IJsonRpcConfig config)
+    {
+        RegisterCallRunner(builder, config);
+        return builder;
+    }
+
+    static partial void RegisterCallRunner(ContainerBuilder builder, IJsonRpcConfig config);
+
     public static ContainerBuilder RegisterSingletonJsonRpcModule<T, TImpl>(this ContainerBuilder builder) where T : IRpcModule where TImpl : T => builder
             .AddSingleton<T, TImpl>()
             .RegisterSingletonJsonRpcModule<T>();

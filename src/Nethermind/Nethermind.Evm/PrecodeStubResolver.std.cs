@@ -95,6 +95,9 @@ internal static unsafe class PrecodeStubResolver
         public readonly int Version = version;
         private int _remainingRetries = remainingRetries;
 
+        internal static bool IsCurrent(ResolvedSlot? slot, int version) =>
+            slot is not null && slot.Version == version && Volatile.Read(ref slot._remainingRetries) == 0;
+
         internal bool TryConsumeRetry()
         {
             while (true)
@@ -495,20 +498,27 @@ internal static unsafe class PrecodeStubResolver
         delegate*<ref EvmStack, ref TGasPolicy, ref VirtualMachine<TGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] handlers)
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
     {
+        if (!CanResolveHandlers()) return false;
+        ref nint entries = ref Unsafe.As<byte, nint>(ref MemoryMarshal.GetArrayDataReference(handlers));
+        return ResolveHandlers(MemoryMarshal.CreateSpan(ref entries, handlers.Length));
+    }
+
+    private static bool CanResolveHandlers()
+    {
         // An address verified just before a collectible load was noticed may belong to collectible code.
         if (!IsSupported || Volatile.Read(ref _verificationDisabled))
             return false;
 
         EnsureInitialized();
-        if (_verifiedFinalTierAddresses.IsEmpty)
-            return false;
+        return !_verifiedFinalTierAddresses.IsEmpty;
+    }
 
+    private static bool ResolveHandlers(Span<nint> handlers)
+    {
         Architecture architecture = RuntimeInformation.ProcessArchitecture;
-        ref nint entries = ref Unsafe.As<byte, nint>(ref MemoryMarshal.GetArrayDataReference(handlers));
         bool updated = false;
-        for (int i = 0; i < handlers.Length; i++)
+        foreach (ref nint slot in handlers)
         {
-            ref nint slot = ref Unsafe.Add(ref entries, i);
             nint entry = Volatile.Read(ref slot);
             nint resolved = ResolveEntry(entry, architecture, static addr => _verifiedFinalTierAddresses.ContainsKey(addr));
             if (resolved != entry)

@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics.Arm;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Extensions;
@@ -181,10 +182,18 @@ public partial struct EvmPooledMemory
 
         Debug.Assert(destination.IsUint64);
         Debug.Assert(destination.u0 + (ulong)length <= Size);
-        ulong preparedInitializedSize = PrepareOverwriteAfterGas(destination.u0, (ulong)length, destination.u0);
-        Span<byte> target = GetBackingSpan(TruncateToInt32(destination.u0), length);
+        bool hasSource = sourceOffset < source.Length;
+        if (!IsSwizzled && !hasSource)
+        {
+            ZeroAfterGas(destination.u0, (ulong)length);
+            return;
+        }
+
+        ulong offset = destination.u0;
+        ulong preparedInitializedSize = PrepareOverwriteAfterGas(offset, (ulong)length, offset);
+        Span<byte> target = GetBackingSpan(TruncateToInt32(offset), length);
         int copiedLength = 0;
-        if (sourceOffset < source.Length)
+        if (hasSource)
         {
             int intSourceOffset = TruncateToInt32(sourceOffset.u0);
             copiedLength = Math.Min(source.Length - intSourceOffset, length);
@@ -197,15 +206,7 @@ public partial struct EvmPooledMemory
                 Bytes.Copy(source.Slice(intSourceOffset, copiedLength), target);
         }
 
-        if (copiedLength != length)
-        {
-            if (IsSwizzled)
-                SwizzledMemory.Clear(ref Unsafe.Add(ref MemoryMarshal.GetReference(target), copiedLength), length - copiedLength);
-            else
-                target[copiedLength..].Clear();
-        }
-
-        CommitOverwrite(preparedInitializedSize);
+        FinishCopy(offset, target, copiedLength, preparedInitializedSize);
     }
 
     public bool TryLoadSpan(scoped in UInt256 location, out Span<byte> data)
@@ -431,18 +432,25 @@ public partial struct EvmPooledMemory
         if (memory is null && _inlineMemoryManager is not null && overwriteEnd <= InlineCapacity)
         {
             ulong initializedSize = _initializedSize;
-            if (location.u0 > initializedSize)
-            {
-                GetInlineSpan().Slice((int)initializedSize, offset - (int)initializedSize).Clear();
-            }
+            ref byte destination = ref PrepareInlineStore(offset, initializedSize);
 
             EvmWord inlineValue = Unsafe.As<byte, EvmWord>(ref MemoryMarshal.GetReference(word));
-            Unsafe.WriteUnaligned(ref GetInlineSpan()[offset], inlineValue);
+            Unsafe.WriteUnaligned(ref destination, inlineValue);
             _initializedSize = Math.Max(initializedSize, overwriteEnd);
             return;
         }
 
         StoreWordSlow(overwriteEnd, offset, word);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref byte PrepareInlineStore(int offset, ulong initializedSize)
+    {
+        Span<byte> inline = GetInlineSpan();
+        ref byte destination = ref inline[offset];
+        if ((ulong)offset > initializedSize)
+            inline.Slice((int)initializedSize, offset - (int)initializedSize).Clear();
+        return ref destination;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -484,12 +492,15 @@ public partial struct EvmPooledMemory
         if (memory is null && _inlineMemoryManager is not null && overwriteEnd <= InlineCapacity)
         {
             ulong initializedSize = _initializedSize;
-            if (location.u0 > initializedSize)
+            ref byte destination = ref PrepareInlineStore(offset, initializedSize);
+            // On a contiguous append, initialize the rest of the paid word for subsequent byte stores.
+            if ((ulong)offset == initializedSize && initializedSize != 0)
             {
-                GetInlineSpan().Slice((int)initializedSize, offset - (int)initializedSize).Clear();
+                overwriteEnd = ((ulong)offset | (WordSize - 1)) + 1;
+                Unsafe.InitBlockUnaligned(ref destination, 0, (uint)(overwriteEnd - initializedSize));
             }
 
-            GetInlineSpan()[offset] = value;
+            destination = value;
             _initializedSize = Math.Max(initializedSize, overwriteEnd);
             return;
         }
@@ -568,7 +579,11 @@ public partial struct EvmPooledMemory
     {
         Debug.Assert(offset <= uint.MaxValue);
         ulong end = offset + length;
-        if (end > Size || end > _initializedSize) return ref Unsafe.NullRef<byte>();
+        // Arm64 folds the two comparisons into CMP and CCMP with a single branch.
+        bool outside = ArmBase.Arm64.IsSupported
+            ? (end > Size) | (end > _initializedSize)
+            : end > Size || end > _initializedSize;
+        if (outside) return ref Unsafe.NullRef<byte>();
         return ref Unsafe.Add(ref GetBackingReference(), (nint)offset);
     }
 
@@ -587,10 +602,14 @@ public partial struct EvmPooledMemory
     /// </remarks>
     [Experimental("NMEVM0001")]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public ulong GetWordOverwriteCost(ulong offset)
+    public ulong GetWordOverwriteCost(ulong offset) => GetRangeOverwriteCost(offset, WordSize);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ulong GetRangeOverwriteCost(ulong offset, ulong length)
     {
-        Debug.Assert(offset <= uint.MaxValue);
-        ulong end = offset + WordSize;
+        Debug.Assert(offset <= uint.MaxValue && length is > 0 and <= uint.MaxValue);
+        Debug.Assert(!IsSwizzled || (length & GroupMask) == 0);
+        ulong end = offset + length;
         ulong initializedSize = _initializedSize;
         if ((end > initializedSize && (offset > initializedSize || end > GetBackingCapacity())) ||
             (IsSwizzled && (offset & GroupMask) != 0))
@@ -598,7 +617,7 @@ public partial struct EvmPooledMemory
 
         Debug.Assert(end <= MaxMemorySize, "The backing never reaches past the largest addressable size.");
         ulong size = Size;
-        return end > size ? ExpansionCost(size >> 5, (end + (WordSize - 1UL)) >> 5) : 0;
+        return end > size ? ExpansionCostInBytes(size, (end + (WordSize - 1UL)) & ~(WordSize - 1UL)) : 0;
     }
 
     /// <summary>
@@ -612,13 +631,58 @@ public partial struct EvmPooledMemory
     /// </remarks>
     [Experimental("NMEVM0001")]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public ref byte CommitWordOverwrite(ulong offset)
+    public ref byte CommitWordOverwrite(ulong offset) => ref CommitRangeOverwrite(offset, WordSize);
+
+    /// <summary>Marks exactly the bytes to be written as initialized after charging <see cref="GetRangeOverwriteCost"/>.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ref byte CommitRangeOverwrite(ulong offset, ulong length)
     {
-        ulong end = offset + WordSize;
+        ulong end = offset + length;
         if (end > Size) Size = (end + (WordSize - 1UL)) & ~(WordSize - 1UL);
         if (end > _initializedSize) _initializedSize = end;
         // The offset rederived rather than held through the updates, where it would take a callee-saved register.
-        return ref Unsafe.Add(ref GetBackingReference(), (nint)(end - WordSize));
+        return ref Unsafe.Add(ref GetBackingReference(), (nint)(end - length));
+    }
+
+    /// <summary>Charges MSTORE and returns the word to overwrite, or a null ref to run the plain handler.</summary>
+    /// <remarks>The caller checks the base cost and the 32-bit offset, and overwrites the full word on success.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ref byte TryReserveStoreWord(ulong offset, ref ulong gas)
+    {
+        Debug.Assert(offset <= uint.MaxValue && gas >= GasCostOf.VeryLow);
+        ulong end = offset + WordSize;
+        ulong initialized = _initializedSize;
+        if (IsSwizzled && (offset & GroupMask) != 0)
+            return ref Unsafe.NullRef<byte>();
+        if (end > initialized && (end > GetBackingCapacity() || offset > initialized + (IsSwizzled ? 0UL : InlineZeroChunk)))
+            return ref Unsafe.NullRef<byte>();
+
+        ulong remaining = gas - GasCostOf.VeryLow;
+        if (end > Size)
+        {
+            ulong newSize = (end + WordSize - 1) & ~(WordSize - 1UL);
+            ulong expansion = ExpansionCostInBytes(Size, newSize);
+            if (remaining < expansion) return ref Unsafe.NullRef<byte>();
+            remaining -= expansion;
+            Size = newSize;
+        }
+
+        gas = remaining;
+        ref byte data = ref GetBackingReference();
+        if (end > initialized)
+        {
+            if (!IsSwizzled && offset > initialized)
+            {
+                // Any excess clear lands in the word the caller is about to overwrite.
+                do
+                {
+                    Unsafe.InitBlockUnaligned(ref Unsafe.Add(ref data, (nint)initialized), 0, WordSize);
+                    initialized += WordSize;
+                } while (initialized < offset);
+            }
+            _initializedSize = end;
+        }
+        return ref Unsafe.Add(ref data, (nint)offset);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -753,100 +817,97 @@ public partial struct EvmPooledMemory
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void CopyAfterGasSlow(in UInt256 destination, in UInt256 source, ulong length, ulong sourceEnd)
     {
-        if (sourceEnd > _initializedSize)
+        if (source.u0 >= _initializedSize)
         {
-            if (length == WordSize)
-            {
-                CopyPartiallyInitializedWordAfterGas(in destination, in source);
-            }
-            else
-            {
-                CopyPartiallyInitializedAfterGas(in destination, in source, length);
-            }
-
+            ZeroAfterGas(destination.u0, length);
             return;
         }
 
-        int intLength = TruncateToInt32(length);
-        ulong preparedInitializedSize = PrepareOverwriteAfterGas(
-            destination.u0,
-            length,
-            sourceEnd);
-        Span<byte> target = GetBackingSpan(TruncateToInt32(destination.u0), intLength);
-        Bytes.Copy(GetBackingSpan(TruncateToInt32(source.u0), intLength), target);
-        CommitOverwrite(preparedInitializedSize);
+        ulong preservedEnd = Math.Min(sourceEnd, _initializedSize);
+        int copied = TruncateToInt32(preservedEnd - source.u0);
+        ulong offset = destination.u0;
+        ulong preparedInitializedSize = PrepareOverwriteAfterGas(offset, length, preservedEnd);
+        Span<byte> target = GetBackingSpan(TruncateToInt32(offset), TruncateToInt32(length));
+        GetBackingSpan(TruncateToInt32(source.u0), copied).CopyTo(target);
+        FinishCopy(offset, target, copied, preparedInitializedSize);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void CopyPartiallyInitializedWordAfterGas(in UInt256 destination, in UInt256 source)
+    private void FinishCopy(ulong offset, Span<byte> target, int copied, ulong preparedInitializedSize)
     {
-        ulong sourceAvailable = source.u0 < _initializedSize ? _initializedSize - source.u0 : 0;
-        ulong preparedInitializedSize = PrepareOverwriteAfterGas(
-            destination.u0,
-            WordSize,
-            sourceAvailable == 0 ? 0 : _initializedSize);
-        Span<byte> target = GetBackingSpan(TruncateToInt32(destination.u0), WordSize);
-
-        if (sourceAvailable != 0)
+        int padding = target.Length - copied;
+        if (padding != 0)
         {
-            GetBackingSpan(TruncateToInt32(source.u0), TruncateToInt32(sourceAvailable)).CopyTo(target);
+            if (IsSwizzled)
+                SwizzledMemory.Clear(ref Unsafe.Add(ref MemoryMarshal.GetReference(target), copied), padding);
+            // A large extension can stay lazy. For successive appends, clearing now avoids a gap on the next write.
+            else if (padding > InlineZeroChunk && preparedInitializedSize != 0 && offset < (ulong)padding)
+            {
+                CommitPaddedCopy(offset + (uint)copied);
+                return;
+            }
+            else
+                target[copied..].Clear();
         }
 
-        target[TruncateToInt32(sourceAvailable)..].Clear();
         CommitOverwrite(preparedInitializedSize);
     }
 
+    // The overwrite extends past the old prefix. Retained views still need to see zeroes within it.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void CopyPartiallyInitializedAfterGas(in UInt256 destination, in UInt256 source, ulong length)
+    private void CommitPaddedCopy(ulong paddingStart)
     {
-        int intLength = TruncateToInt32(length);
-        ulong sourceAvailable = source.u0 < _initializedSize
-            ? Math.Min(length, _initializedSize - source.u0)
-            : 0;
-        ulong preparedInitializedSize = PrepareOverwriteAfterGas(
-            destination.u0,
-            length,
-            sourceAvailable == 0 ? 0 : _initializedSize);
-        Span<byte> target = GetBackingSpan(TruncateToInt32(destination.u0), intLength);
+        ulong initialized = _initializedSize;
+        if (paddingStart >= initialized)
+            _initializedSize = paddingStart;
+        else
+            GetBackingSpan(TruncateToInt32(paddingStart), TruncateToInt32(initialized - paddingStart)).Clear();
+    }
 
-        if (sourceAvailable != 0)
-        {
-            GetBackingSpan(TruncateToInt32(source.u0), TruncateToInt32(sourceAvailable)).CopyTo(target);
-        }
-
-        if (sourceAvailable != length)
-        {
-            target[TruncateToInt32(sourceAvailable)..].Clear();
-        }
-
-        CommitOverwrite(preparedInitializedSize);
+    /// <summary>Ensures <see cref="Inspect"/> can address the destination and clears only its initialized bytes.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ZeroAfterGas(ulong offset, ulong length)
+    {
+        ulong initialized = _initializedSize;
+        ulong end = offset + length;
+        if (end > GetBackingCapacity())
+            EnsureCapacity(end, initialized, ref _initializedSize);
+        if (offset < initialized)
+            GetBackingSpan(TruncateToInt32(offset), TruncateToInt32(Math.Min(length, initialized - offset))).Clear();
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private ulong ComputeMemoryExpansionCost(ulong newSize)
     {
-        // CheckMemoryAccessViolation has already capped newSize at MaxMemorySize (< 2^31), so the
-        // ceiling division cannot overflow uint and the squared terms stay below 2^52. Size is
-        // maintained as a word-aligned invariant by UpdateSize, so no ceiling is required there.
+        // CheckMemoryAccessViolation caps newSize below 2^31, so the square of the biased
+        // byte length fits in 63 bits. The previous size is already word-aligned.
         Debug.Assert(newSize <= MaxMemorySize);
         Debug.Assert(Size % WordSize == 0);
 
-        ulong newActiveWords = (newSize + (WordSize - 1UL)) >> 5;
-        ulong activeWords = Size >> 5;
-        Size = newActiveWords << 5;
+        ulong previousSize = Size;
+        Size = (newSize + (WordSize - 1UL)) & ~(WordSize - 1UL);
 
         // Full Yellow Paper memory cost is bounded above by ~8.8e12 gas, which fits comfortably
         // in ulong -- so the outOfGas propagation that older revisions carried is unreachable.
-        // newActiveWords >= activeWords by the caller's gating condition, so the subtractions are safe.
-        return ExpansionCost(activeWords, newActiveWords);
+        // The caller only expands memory, so the subtraction cannot underflow.
+        return ExpansionCostInBytes(previousSize, Size);
     }
 
-    /// <summary>The Yellow Paper memory cost of growing from <paramref name="activeWords"/> to <paramref name="newActiveWords"/> words.</summary>
+    /// <summary>The Yellow Paper memory expansion cost between two word-aligned byte lengths.</summary>
+    /// <remarks>
+    /// For w = size / 32, floor((w + 256 * Gmemory)^2 / 512) equals C(w) + 128 * Gmemory^2.
+    /// The constant cancels in the difference. Each endpoint must round separately.
+    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ulong ExpansionCost(ulong activeWords, ulong newActiveWords) =>
-        (newActiveWords - activeWords) * GasCostOf.Memory +
-        ((newActiveWords * newActiveWords) >> 9) -
-        ((activeWords * activeWords) >> 9);
+    private static ulong ExpansionCostInBytes(ulong previousSize, ulong newSize) =>
+        BiasedMemoryCost(newSize) - BiasedMemoryCost(previousSize);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong BiasedMemoryCost(ulong size)
+    {
+        ulong biased = size + 256UL * WordSize * GasCostOf.Memory;
+        return (biased * biased) >> 19;
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     public TraceMemory GetTrace()
@@ -1008,9 +1069,15 @@ public partial struct EvmPooledMemory
     private const int MaxThreadCachedBytes = 1 << 21;
     private const int CacheSlots = 16;
 
+    [InlineArray(CacheSlots)]
+    private struct CachedArrays
+    {
+        private byte[]? _first;
+    }
+
     private struct ThreadCache
     {
-        public byte[]?[]? Arrays;
+        public CachedArrays Arrays;
         public int Count;
         public int Bytes;
     }
@@ -1022,18 +1089,16 @@ public partial struct EvmPooledMemory
     private static byte[] Rent(int minLength, out ulong initializedSize)
     {
         ref ThreadCache threadCache = ref _threadCache;
-        byte[]?[]? cache = threadCache.Arrays;
         int cachedArrayCount = threadCache.Count - 1;
         for (int i = cachedArrayCount; i >= 0; i--)
         {
-            byte[] candidate = cache![i]!;
-            if (candidate.Length >= minLength)
+            if (threadCache.Arrays[i] is { } candidate && candidate.Length >= minLength)
             {
                 initializedSize = 0;
                 threadCache.Count = cachedArrayCount;
                 threadCache.Bytes -= candidate.Length;
-                Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(cache), i) = cache[cachedArrayCount]; // cache[i] = array, but avoiding stelemref
-                cache[cachedArrayCount] = null;
+                if (i != cachedArrayCount) threadCache.Arrays[i] = threadCache.Arrays[cachedArrayCount];
+                threadCache.Arrays[cachedArrayCount] = null;
                 return candidate;
             }
         }
@@ -1056,22 +1121,42 @@ public partial struct EvmPooledMemory
             if (threadCache.Count < CacheSlots
                 && threadCache.Bytes + array.Length <= MaxThreadCachedBytes)
             {
-                byte[]?[] cache = threadCache.Arrays ??= new byte[CacheSlots][];
-                Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(cache), threadCache.Count++) = array; // cache[i] = array, but avoiding stelemref
+                threadCache.Arrays[threadCache.Count++] = array;
                 threadCache.Bytes += array.Length;
+                return;
+            }
+
+            if (array.Length <= MaxNewAllocLength && threadCache.Bytes < CacheSlots * array.Length)
+            {
+                ReplaceSmallerBuffer(ref threadCache, array);
                 return;
             }
         }
 
-        // Provenance: arrays <= MaxNewAllocLength are plain allocations, larger ones came from
-        // RentLarge — an array must never reach a pool it was not rented from, so sub-threshold
-        // arrays that miss the thread cache are dropped for the GC rather than pooled.
         if (array.Length > MaxNewAllocLength)
         {
             ReturnLarge(array);
         }
     }
 
+    // A full cache of small buffers would otherwise allocate on every larger spill.
+    // Both the new buffer and its smaller victim are plain allocations, so neither belongs to a pool.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ReplaceSmallerBuffer(ref ThreadCache cache, byte[] array)
+    {
+        for (int i = cache.Count - 1; i >= 0; i--)
+        {
+            ref byte[]? entry = ref cache.Arrays[i];
+            Debug.Assert(entry is not null);
+            int length = entry.Length;
+            if (length < array.Length && cache.Bytes + array.Length - length <= MaxThreadCachedBytes)
+            {
+                entry = array;
+                cache.Bytes += array.Length - length;
+                return;
+            }
+        }
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void RentSlow(ulong requiredEnd)
@@ -1202,10 +1287,11 @@ public partial struct EvmPooledMemory
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ref byte GetBackingReference()
     {
-        byte[]? memory = _memory;
-        return ref memory is null
-            ? ref MemoryMarshal.GetReference(GetInlineSpan())
-            : ref MemoryMarshal.GetArrayDataReference(memory);
+        if (_memory is { } memory)
+            return ref MemoryMarshal.GetArrayDataReference(memory);
+
+        Debug.Assert(_inlineMemoryManager is not null);
+        return ref _inlineMemoryManager.GetReference();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
