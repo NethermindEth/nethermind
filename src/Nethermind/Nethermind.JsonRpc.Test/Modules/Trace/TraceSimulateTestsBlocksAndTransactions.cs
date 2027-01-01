@@ -61,7 +61,7 @@ public class TraceSimulateTestsBlocksAndTransactions : TracedSimulateTestsBase<P
         using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain();
         Console.WriteLine("current test: simulateTransferOverBlockStateCalls");
         ResultWrapper<IReadOnlyList<SimulateBlockResult<ParityLikeTxTrace>>> result = chain.TraceRpcModule.trace_simulateV1(payload!, BlockParameter.Latest);
-        Assert.That(result.Data.First().Traces.First().BlockHash, Is.EqualTo(new Core.Crypto.Hash256("0x899d78f0d7cbc0a6e384edf93ceea71ee9ae96612b3ddb1d99e2a1c1d2ef129f")));
+        Assert.That(result.Data.First().Traces.First().BlockHash, Is.Not.Null.And.EqualTo(result.Data.First().Hash));
     }
 
     [Test]
@@ -71,7 +71,55 @@ public class TraceSimulateTestsBlocksAndTransactions : TracedSimulateTestsBase<P
         using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain();
         JsonRpcResponse response = await RpcTest.TestRequest(chain.TraceRpcModule, "trace_simulateV1", payload!, "latest");
         IReadOnlyList<SimulateBlockResult<ParityLikeTxTrace>> data = RpcTest.AssertSuccess<IReadOnlyList<SimulateBlockResult<ParityLikeTxTrace>>>(response);
-        Assert.That(data.First().Traces.First().BlockHash, Is.EqualTo(new Core.Crypto.Hash256("0x899d78f0d7cbc0a6e384edf93ceea71ee9ae96612b3ddb1d99e2a1c1d2ef129f")));
+        Assert.That(data.First().Traces.First().BlockHash, Is.Not.Null.And.EqualTo(data.First().Hash));
+    }
+
+    /// <summary>
+    /// Two blocks, with one transfer and with two. Only the first block overrides the base fee, so the second has the
+    /// zero base fee whose header is hashed once more after the block is processed. No call gives a nonce or a gas
+    /// limit: the simulation fills them in and hashes the transaction again.
+    /// </summary>
+    [Test]
+    public async Task Trace_hashes_are_those_of_the_simulated_block_and_its_transactions()
+    {
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain();
+        SimulatePayload<TransactionForRpc> payload = new EthereumJsonSerializer().Deserialize<SimulatePayload<TransactionForRpc>>(
+            """
+            {
+              "blockStateCalls": [
+                {
+                  "blockOverrides": { "baseFeePerGas": "0xa" },
+                  "stateOverrides": { "0xc000000000000000000000000000000000000000": { "balance": "0x35a4ece8" } },
+                  "calls": [ { "from": "0xc000000000000000000000000000000000000000", "to": "0xc100000000000000000000000000000000000000", "maxFeePerGas": "0x14", "value": "0x65" } ]
+                },
+                {
+                  "calls": [
+                    { "from": "0xc000000000000000000000000000000000000000", "to": "0xc100000000000000000000000000000000000000", "value": "0x1" },
+                    { "from": "0xc000000000000000000000000000000000000000", "to": "0xc100000000000000000000000000000000000000", "value": "0x2" }
+                  ]
+                }
+              ]
+            }
+            """)!;
+
+        string response = await RpcTest.TestSerializedRequest(chain.TraceRpcModule, "trace_simulateV1", payload, "latest");
+
+        using JsonDocument document = JsonDocument.Parse(response);
+        Assert.That(document.RootElement.TryGetProperty("result", out JsonElement blocks) ? blocks.GetArrayLength() : 0, Is.EqualTo(2), response);
+        using (Assert.EnterMultipleScope())
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                JsonElement block = blocks[i];
+                JsonElement[] traces = [.. block.GetProperty("traces").EnumerateArray()];
+                string?[] transactions = [.. block.GetProperty("transactions").EnumerateArray().Select(static transaction => transaction.GetString())];
+
+                Assert.That(transactions, Has.Length.EqualTo(i + 1), response);
+                Assert.That(traces.Select(static trace => trace.GetProperty("blockHash").GetString()),
+                    Is.EqualTo(Enumerable.Repeat(block.GetProperty("hash").GetString(), transactions.Length)), response);
+                Assert.That(traces.Select(static trace => trace.GetProperty("transactionHash").GetString()), Is.EqualTo(transactions), response);
+            }
+        }
     }
 
     [Test]

@@ -78,6 +78,21 @@ public class ParityLikeBlockTracer : BlockTracerBase<ParityLikeTxTrace, ParityLi
 
     protected override ParityLikeTxTrace OnEnd(ParityLikeTxTracer txTracer) => txTracer.BuildResult();
 
+    /// <summary>
+    /// Sets the block hash and the transaction hash of every trace this tracer holds to the ones <paramref name="block"/>
+    /// has now. For a block whose hashes change while it is processed, such as a simulated one: each trace reads both
+    /// when its transaction starts.
+    /// </summary>
+    /// <param name="block">The block these traces were taken from.</param>
+    public void ReapplyHashes(Block block)
+    {
+        foreach (ParityLikeTxTrace trace in TxTraces)
+        {
+            trace.BlockHash = block.Hash;
+            if (trace.TransactionPosition is { } position) trace.TransactionHash = block.Transactions[position].Hash;
+        }
+    }
+
     public override bool IsTracingRewards { get; }
 
     public override void ReportReward(Address author, string rewardType, UInt256 rewardValue)
