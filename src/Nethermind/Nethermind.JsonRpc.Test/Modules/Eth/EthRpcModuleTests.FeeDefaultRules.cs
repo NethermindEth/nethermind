@@ -155,7 +155,7 @@ public partial class EthRpcModuleTests
     }
 
     [TestCase("""{"type":"0x2","maxFeePerGas":"0xa","maxPriorityFeePerGas":"0x3b9aca00"}""", "maxFeePerGas (0xa) < maxPriorityFeePerGas (0x3b9aca00)", TestName = "Fee rule broken before signing")]
-    [TestCase("""{"gasPrice":"0x9184e72a000"}""", "insufficient funds for gas * price + value, Balance is zero, cannot pay gas", TestName = "Rejected by the pool after signing")]
+    [TestCase("""{"gasPrice":"0x9184e72a000"}""", "insufficient funds for gas * price + value, Balance is 63000 less than sending value + gas 304000000000000000", TestName = "Rejected by the pool after signing")]
     public async Task Send_from_a_key_the_account_list_misses_keeps_the_real_error(string feeFields, string expected)
     {
         using UnlistedKeyWallet unlisted = new(unlocked: true);

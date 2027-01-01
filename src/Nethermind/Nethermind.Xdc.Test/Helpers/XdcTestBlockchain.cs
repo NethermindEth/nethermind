@@ -454,7 +454,7 @@ public class XdcTestBlockchain : TestBlockchain
         for (ulong i = 0; i < count; i++)
         {
             if (withTransaction)
-                await AddBlock(CreateTransactionBuilder().WithNonce(nonce++).TestObject);
+                await AddBlock(CreateTransactionBuilder().WithNonce(nonce++).SignedAndResolved(TestItem.PrivateKeyA).TestObject);
             else
                 await AddBlock();
         }

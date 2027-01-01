@@ -149,10 +149,10 @@ new object[] {"multicall-transaction-too-low-nonce-38010", true, "{\"blockStateC
                 .AddSingleton<ISpecProvider>(new TestSpecProvider(London.Instance)));
 
         await chain.AddBlock();
-        await chain.AddBlock(BuildSimpleTransaction.WithNonce(0).TestObject);
-        await chain.AddBlock(BuildSimpleTransaction.WithNonce(1).TestObject, BuildSimpleTransaction.WithNonce(2).TestObject);
-        await chain.AddBlock(BuildSimpleTransaction.WithNonce(3).TestObject);
-        await chain.AddBlock(BuildSimpleTransaction.WithNonce(4).TestObject, BuildSimpleTransaction.WithNonce(5).TestObject);
+        await chain.AddBlock(BuildSimpleTransaction.WithNonce(0).SignedAndResolved(TestItem.PrivateKeyA).TestObject);
+        await chain.AddBlock(BuildSimpleTransaction.WithNonce(1).SignedAndResolved(TestItem.PrivateKeyA).TestObject, BuildSimpleTransaction.WithNonce(2).SignedAndResolved(TestItem.PrivateKeyA).TestObject);
+        await chain.AddBlock(BuildSimpleTransaction.WithNonce(3).SignedAndResolved(TestItem.PrivateKeyA).TestObject);
+        await chain.AddBlock(BuildSimpleTransaction.WithNonce(4).SignedAndResolved(TestItem.PrivateKeyA).TestObject, BuildSimpleTransaction.WithNonce(5).SignedAndResolved(TestItem.PrivateKeyA).TestObject);
 
         BlockForRpc parent = chain.EthRpcModule.eth_getBlockByNumber(new BlockParameter(blockNumber)).Data
             ?? throw new InvalidOperationException("Parent block lookup returned null.");
