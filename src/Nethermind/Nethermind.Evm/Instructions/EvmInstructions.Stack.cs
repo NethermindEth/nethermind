@@ -116,7 +116,7 @@ public static partial class EvmInstructions
     }
 
     /// <typeparam name="TCallSub">Whether an untraced EIP-7979 <c>CALLSUB</c> after the push runs fused with it.</typeparam>
-    /// <typeparam name="TCarriedGas">Whether <paramref name="gas"/> holds only dispatch's carried gas; see <see cref="ChargeFixedGas"/>.</typeparam>
+    /// <typeparam name="TCarriedGas">Whether <paramref name="gas"/> holds only dispatch's carried gas; see <c>ChargeFixedGas</c>.</typeparam>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     [SkipLocalsInit]
     internal static EvmExceptionType InstructionPush2Core<TGasPolicy, TTracingInst, TUseVmCounter, TCallSub, TCarriedGas>(ref EvmStack stack, ref TGasPolicy gas, ref VirtualMachine<TGasPolicy> vm, ref nint programCounter, ref nint fusedOpCodeCount)
@@ -125,24 +125,27 @@ public static partial class EvmInstructions
         where TUseVmCounter : struct, IFlag
         where TCallSub : struct, IFlag
         where TCarriedGas : struct, IFlag =>
-        InstructionPush2Core<TGasPolicy, TTracingInst, TUseVmCounter, TCallSub, TCarriedGas>(ref stack, ref gas, ref vm, ref programCounter, ref fusedOpCodeCount, out _);
+        InstructionPush2Core<TGasPolicy, TTracingInst, TUseVmCounter, TCallSub, TCarriedGas, OffFlag>(ref stack, ref gas, ref vm, ref programCounter, ref fusedOpCodeCount, out _);
 
+    /// <summary>Runs PUSH2 and any eligible fused successor, returning whether it transferred control.</summary>
     /// <typeparam name="TCallSub">Whether an untraced EIP-7979 <c>CALLSUB</c> after the push runs fused with it.</typeparam>
-    /// <typeparam name="TCarriedGas">Whether <paramref name="gas"/> holds only dispatch's carried gas; see <see cref="ChargeFixedGas"/>.</typeparam>
+    /// <typeparam name="TCarriedGas">Whether <paramref name="gas"/> holds only dispatch's carried gas; see <c>ChargeFixedGas</c>.</typeparam>
+    /// <typeparam name="TGasPrechecked">Whether the caller proved the maximum fused fixed-gas charge is affordable.</typeparam>
     /// <param name="tookJump">When the call returns <see cref="EvmExceptionType.None"/>, <see langword="true"/> if a fused jump or <c>CALLSUB</c> transferred control; <see langword="false"/> for an unfused push or untaken <c>JUMPI</c>.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     [SkipLocalsInit]
-    internal static EvmExceptionType InstructionPush2Core<TGasPolicy, TTracingInst, TUseVmCounter, TCallSub, TCarriedGas>(ref EvmStack stack, ref TGasPolicy gas, ref VirtualMachine<TGasPolicy> vm, ref nint programCounter, ref nint fusedOpCodeCount, out bool tookJump)
+    internal static EvmExceptionType InstructionPush2Core<TGasPolicy, TTracingInst, TUseVmCounter, TCallSub, TCarriedGas, TGasPrechecked>(ref EvmStack stack, ref TGasPolicy gas, ref VirtualMachine<TGasPolicy> vm, ref nint programCounter, ref nint fusedOpCodeCount, out bool tookJump)
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
         where TTracingInst : struct, IFlag
         where TUseVmCounter : struct, IFlag
         where TCallSub : struct, IFlag
         where TCarriedGas : struct, IFlag
+        where TGasPrechecked : struct, IFlag
     {
         const int Size = sizeof(ushort);
         tookJump = false;
         // Deduct a very low gas cost for the push operation.
-        if (!ChargeFixedGas<TGasPolicy, VeryLowGasCost, TCarriedGas>(ref gas)) return EvmExceptionType.OutOfGas;
+        if (!ChargePrecheckedFixedGas<TGasPolicy, VeryLowGasCost, TCarriedGas, TGasPrechecked>(ref gas)) return EvmExceptionType.OutOfGas;
         // Retrieve the code segment containing immediate data. Untraced code is padded, so the immediate and
         // the next opcode are readable even past the end: a truncated immediate reads zeros and is followed by STOP.
         ref byte bytes = ref stack.Code;
@@ -176,12 +179,12 @@ public static partial class EvmInstructions
             if (nextInstruction == Instruction.JUMP)
             {
                 IncrementFusedOpCodeCount<TGasPolicy, TUseVmCounter>(ref vm, ref fusedOpCodeCount);
-                if (!ChargeFixedGas<TGasPolicy, JumpGasCost, TCarriedGas>(ref gas)) return EvmExceptionType.OutOfGas;
+                if (!ChargePrecheckedFixedGas<TGasPolicy, JumpGasCost, TCarriedGas, TGasPrechecked>(ref gas)) return EvmExceptionType.OutOfGas;
             }
             else if (TCallSub.IsActive && nextInstruction == Instruction.CALLSUB)
             {
                 IncrementFusedOpCodeCount<TGasPolicy, TUseVmCounter>(ref vm, ref fusedOpCodeCount);
-                if (!ChargeFixedGas<TGasPolicy, CallSubGasCost, TCarriedGas>(ref gas)) return EvmExceptionType.OutOfGas;
+                if (!ChargePrecheckedFixedGas<TGasPolicy, CallSubGasCost, TCarriedGas, TGasPrechecked>(ref gas)) return EvmExceptionType.OutOfGas;
                 // The return address is the instruction after CALLSUB.
                 programCounter += Size + 1;
                 tookJump = true;
@@ -191,7 +194,7 @@ public static partial class EvmInstructions
             else
             {
                 IncrementFusedOpCodeCount<TGasPolicy, TUseVmCounter>(ref vm, ref fusedOpCodeCount);
-                if (!ChargeFixedGas<TGasPolicy, JumpIGasCost, TCarriedGas>(ref gas)) return EvmExceptionType.OutOfGas;
+                if (!ChargePrecheckedFixedGas<TGasPolicy, JumpIGasCost, TCarriedGas, TGasPrechecked>(ref gas)) return EvmExceptionType.OutOfGas;
                 if (!stack.EnsureDepth(1)) goto StackUnderflow;
                 if (EvmStack.IsSlotZero(ref stack.PopBytesByRefUnchecked()))
                 {
@@ -209,7 +212,7 @@ public static partial class EvmInstructions
             // Skip the JUMPDEST byte we just validated, charging its gas and count here.
             programCounter = jumpTarget + 1;
             IncrementFusedOpCodeCount<TGasPolicy, TUseVmCounter>(ref vm, ref fusedOpCodeCount);
-            if (!ChargeFixedGas<TGasPolicy, JumpDestGasCost, TCarriedGas>(ref gas)) return EvmExceptionType.OutOfGas;
+            if (!ChargePrecheckedFixedGas<TGasPolicy, JumpDestGasCost, TCarriedGas, TGasPrechecked>(ref gas)) return EvmExceptionType.OutOfGas;
 
             tookJump = true;
             goto Success;

@@ -271,6 +271,28 @@ public static partial class EvmInstructions
         where TCarriedGas : struct, IFlag =>
         TCarriedGas.IsActive ? TGasPolicy.TryConsume(ref gas, TCost.GasCost) : TGasPolicy.UpdateGas<TCost>(ref gas);
 
+    /// <summary>Charges a fixed cost after a fused body proved that its complete maximum charge is affordable.</summary>
+    /// <typeparam name="TGasPrechecked">Whether the body may subtract the cost without another affordability check.</typeparam>
+    /// <remarks>
+    /// The prechecked specialization is selected only for carried Ethereum execution gas. Its caller proves the maximum
+    /// possible charge before entering the body, while each operation still subtracts only when that operation executes.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool ChargePrecheckedFixedGas<TGasPolicy, TCost, TCarriedGas, TGasPrechecked>(ref TGasPolicy gas)
+        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+        where TCost : struct, IGasCost
+        where TCarriedGas : struct, IFlag
+        where TGasPrechecked : struct, IFlag
+    {
+        if (TGasPrechecked.IsActive && TCarriedGas.IsActive && typeof(TGasPolicy) == typeof(EthereumGasPolicy))
+        {
+            Unsafe.As<TGasPolicy, EthereumGasPolicy>(ref gas).Value -= TCost.GasCost;
+            return true;
+        }
+
+        return ChargeFixedGas<TGasPolicy, TCost, TCarriedGas>(ref gas);
+    }
+
     /// <summary>
     /// EIP-7979 <c>CALLSUB</c>: pops a destination, which must be a <c>CALLDEST</c>, pushes the position of the
     /// next instruction onto the frame's return stack and jumps to the destination.
