@@ -74,6 +74,8 @@ namespace Nethermind.Facade
         IBlockExecutionContextFactory? blockExecutionContextFactory = null)
         : IBlockchainBridge
     {
+        private const string SharedGasCapExceeded = "the calls exceed the gas cap they share (JsonRpc.GasCap)";
+
         private readonly SimulateBridgeHelper _simulateBridgeHelper = new(blocksConfig, specProvider);
 
         public Block? HeadBlock
@@ -244,14 +246,22 @@ namespace Nethermind.Facade
         }
 
         public Result<CallOutput[][]> CallMany(BlockHeader header, IReadOnlyList<CallBundle> bundles, Block? replayedBlock, int transactionIndex,
-            Dictionary<Address, AccountOverride>? stateOverride, ulong gasBudget, CancellationToken cancellationToken)
+            Dictionary<Address, AccountOverride>? stateOverride, ulong gasBudget, int frameGasErrorMargin, CancellationToken cancellationToken)
         {
             if (replayedBlock is null)
             {
+                if (!HasOverrides(stateOverride, bundles))
+                {
+                    if (!shareableTxProcessorSource.TryBuild(header, out IReadOnlyTxProcessingScope? shared))
+                        return Result<CallOutput[][]>.Fail(StateUnavailable(header).Error!);
+                    using IDisposable ___ = shared;
+                    return RunBundles(new(shared.TransactionProcessor, shared.WorldState, new SingleCallRequestState()), header, bundles, gasBudget, frameGasErrorMargin, cancellationToken);
+                }
+
                 if (!processingEnv.TryBuildAndOverride(header.Clone(), stateOverride, blockOverride: null, out Scope<BlockProcessingComponents>? scope))
                     return Result<CallOutput[][]>.Fail(StateUnavailable(header).Error!);
                 using IDisposable _ = scope;
-                return RunBundles(scope.Component, header, bundles, gasBudget, cancellationToken);
+                return RunBundles(scope.Component, header, bundles, gasBudget, frameGasErrorMargin, cancellationToken);
             }
 
             if (!replayEnv.TryBuildAndOverrideAtTarget(replayedBlock.Header, stateOverride: null, out Scope<BlockReplayComponents>? replayScope))
@@ -261,13 +271,18 @@ namespace Nethermind.Facade
             if (!components.Replay.IsSupported)
                 return Result<CallOutput[][]>.Fail("Replaying a block up to a transaction is not supported on this chain.");
 
+            // The environment is pooled, so it still holds the override of the request it served last.
+            components.Calls.RequestState.BlobBaseFeeOverride = null;
             components.Replay.ReplayBefore(replayedBlock, transactionIndex, cancellationToken);
             components.Calls.WorldState.ApplyStateOverrides(components.CodeInfoRepository, stateOverride, specProvider.GetSpec(header), header.Number, merkleize: false);
-            return RunBundles(components.Calls, header, bundles, gasBudget, cancellationToken);
+            return RunBundles(components.Calls, header, bundles, gasBudget, frameGasErrorMargin, cancellationToken);
         }
 
-        private Result<CallOutput[][]> RunBundles(BlockProcessingComponents components, BlockHeader header, IReadOnlyList<CallBundle> bundles, ulong gasBudget, CancellationToken cancellationToken)
+        private Result<CallOutput[][]> RunBundles(BlockProcessingComponents components, BlockHeader header, IReadOnlyList<CallBundle> bundles, ulong gasBudget, int frameGasErrorMargin, CancellationToken cancellationToken)
         {
+            ITransactionProcessor txProcessor = callProcessorDecorator.DecorateFor(components.TransactionProcessor, RpcCallKind.Call);
+            CallOutputTracer tracer = new();
+            ITxTracer cancellableTracer = tracer.WithCancellation(cancellationToken);
             CallOutput[][] outputs = new CallOutput[bundles.Count][];
             for (int i = 0; i < outputs.Length; i++)
             {
@@ -278,24 +293,72 @@ namespace Nethermind.Facade
                     cancellationToken.ThrowIfCancellationRequested();
                     BundledCall call = bundle.Calls[j];
                     Transaction tx = call.Transaction;
-                    // The gas of a frame transaction is the sum of its frame limits, so it cannot be lowered to fit.
-                    if (gasBudget == 0 || (tx.SupportsFrames && tx.GasLimit > gasBudget))
-                        return Result<CallOutput[][]>.Fail($"bundle {i}, transaction {j}: the calls exceed the gas cap they share");
-                    tx.GasLimit = Math.Min(tx.GasLimit, gasBudget);
-
                     BlockHeader callHeader = CreateBundleHeader(header, bundle.BlockOverride, call.NoBaseFee);
                     UInt256? blobBaseFeeOverride = GetBlobBaseFeeOverride(tx, bundle.BlockOverride?.BlobBaseFee);
                     components.RequestState.BlobBaseFeeOverride = blobBaseFeeOverride;
-                    CallOutput output = RunCall(components.WorldState, components.TransactionProcessor, callHeader, tx, blobBaseFeeOverride, cancellationToken, call.FrameRequest, keepsFailedCall: true);
+                    BlockExecutionContext blockContext = PrepareCall(components.WorldState, callHeader, tx, blobBaseFeeOverride, call.FrameRequest);
+                    if (GetGasError(components, call, in blockContext, gasBudget, frameGasErrorMargin, cancellationToken) is { } gasError)
+                    {
+                        outputs[i][j] = new CallOutput { Error = gasError };
+                        continue;
+                    }
+
+                    tx.GasLimit = Math.Min(tx.GasLimit, gasBudget);
+                    tracer.Reset();
+                    TransactionResult result = TipAboveFeeCap(tx, blockContext.Spec) is { } tipAboveFeeCap
+                        ? tipAboveFeeCap
+                        : TryCall(txProcessor, tx, in blockContext, cancellableTracer);
+                    CallOutput output = CreateCallOutput(in result, tracer, result.GetErrorMessage(tracer.Error));
                     if (output.InputError) return Result<CallOutput[][]>.Fail($"bundle {i}, transaction {j}: {output.Error}");
 
-                    components.WorldState.Commit(specProvider.GetSpec(callHeader), commitRoots: false);
+                    // A failed call keeps its changes too, such as its sender's nonce.
+                    components.WorldState.Commit(blockContext.Spec, commitRoots: false);
                     gasBudget -= Math.Min(gasBudget, output.GasSpent);
+                    if (output.ExecutionReverted)
+                    {
+                        // Revert data can be large, and every output is held until the last call completes.
+                        output.Error = TransactionSubstate.BuildRevertMessage(output.OutputData, output.Error);
+                        output.OutputData = null;
+                    }
+
                     outputs[i][j] = output;
                 }
             }
 
             return Result<CallOutput[][]>.Success(outputs);
+        }
+
+        /// <summary>Fills the omitted frame limits of <paramref name="call"/> and returns why it cannot run within <paramref name="gasBudget"/>, if so.</summary>
+        private static string? GetGasError(BlockProcessingComponents components, BundledCall call, in BlockExecutionContext blockContext, ulong gasBudget, int frameGasErrorMargin, CancellationToken cancellationToken)
+        {
+            Transaction tx = call.Transaction;
+            IReleaseSpec spec = blockContext.Spec;
+            if (call.FrameRequest is not { } request)
+            {
+                return tx.GasLimit > gasBudget && IntrinsicGasCalculator.Calculate(tx, spec, blockContext.Header.GasLimit).MinimalGas > gasBudget
+                    ? SharedGasCapExceeded
+                    : null;
+            }
+
+            // The processor reports what is wrong with a malformed transaction.
+            if (!FrameTxValidation.IsWellFormed(tx, spec.IsEip7906Enabled, out _)) return null;
+
+            // Frame limits are fixed by the transaction, so unlike a gas limit they cannot be lowered to fit.
+            if (FrameTxValidation.TryCalculateGasBudget(tx, spec, out _, out _, out ulong maxGas) && maxGas > gasBudget) return SharedGasCapExceeded;
+            if (!request.NeedsFrameGas()) return null;
+
+            (bool[] fillExecution, bool[] fillState) = request.PrepareFrameGasEstimation(tx, spec);
+            Func<ulong, UInt256>? maxFeeAt = request.MaxFee is null ? gas => request.PerGasBudget(tx, gas)!.Value : null;
+            Result<TxFrame[]> estimate = new GasEstimator(components.TransactionProcessor, components.WorldState).EstimateFrameGas(
+                tx, blockContext, fillExecution, fillState, gasBudget, frameGasErrorMargin, maxFeeAt, cancellationToken, out _);
+            if (!estimate.Success(out TxFrame[]? frames, out string? error)) return error;
+
+            tx.Frames = frames;
+            tx.GasLimit = FrameTxValidation.TotalGasLimit(frames);
+            // The memo is not keyed on the frame limits.
+            tx.IntrinsicGasMemo = null;
+            request.ApplyFeeBudget(tx, spec);
+            return null;
         }
 
         private BlockHeader CreateBundleHeader(BlockHeader header, BlockOverride? blockOverride, bool noBaseFee)
@@ -368,9 +431,7 @@ namespace Nethermind.Facade
         private static CallOutput StateUnavailable(BlockHeader header) =>
             new() { Error = $"No state available for block {header.ToString(BlockHeader.Format.FullHashAndNumber)}" };
 
-        /// <param name="keepsFailedCall">Whether the changes of a failed call, such as its sender's nonce, are kept for the
-        /// next call. The failure is then not described by a rerun, which would drop them.</param>
-        private CallOutput RunCall(IWorldState nonceSource, ITransactionProcessor txProcessor, BlockHeader header, Transaction tx, UInt256? blobBaseFeeOverride, CancellationToken cancellationToken, FrameTransactionForRpc? frameRequest, bool keepsFailedCall = false)
+        private CallOutput RunCall(IWorldState nonceSource, ITransactionProcessor txProcessor, BlockHeader header, Transaction tx, UInt256? blobBaseFeeOverride, CancellationToken cancellationToken, FrameTransactionForRpc? frameRequest)
         {
             txProcessor = callProcessorDecorator.DecorateFor(txProcessor, RpcCallKind.Call);
             CallOutputTracer tracer = new();
@@ -380,7 +441,7 @@ namespace Nethermind.Facade
                 : TryCall(txProcessor, tx, in blockContext, tracer.WithCancellation(cancellationToken));
 
             string? error = result.GetErrorMessage(tracer.Error);
-            if (!keepsFailedCall && result.TransactionExecuted && error is not null && result.EvmExceptionType is not EvmExceptionType.Revert)
+            if (result.TransactionExecuted && error is not null && result.EvmExceptionType is not EvmExceptionType.Revert)
             {
                 // The call keeps its changes, so the rerun that names the failure must start from the state the call started from.
                 nonceSource.Reset(resetBlockChanges: false);
@@ -390,20 +451,35 @@ namespace Nethermind.Facade
                 }
             }
 
-            return new CallOutput
-            {
-                Error = error,
-                GasSpent = tracer.GasSpent,
-                OutputData = tracer.ReturnValue,
-                InputError = !result.TransactionExecuted,
-                ExecutionReverted = result.EvmExceptionType == EvmExceptionType.Revert,
-            };
+            return CreateCallOutput(in result, tracer, error);
         }
+
+        private static CallOutput CreateCallOutput(in TransactionResult result, CallOutputTracer tracer, string? error) => new()
+        {
+            Error = error,
+            GasSpent = tracer.GasSpent,
+            OutputData = tracer.ReturnValue,
+            InputError = !result.TransactionExecuted,
+            ExecutionReverted = result.EvmExceptionType == EvmExceptionType.Revert,
+        };
 
         // Empty dict coalesces to no override: the exclusive env path is a free DoS vector for a no-op overlay.
         private static bool HasOverrides(Dictionary<Address, AccountOverride>? stateOverride, UInt256? blobBaseFeeOverride, BlockOverride? blockOverride) =>
             stateOverride is { Count: > 0 } || blobBaseFeeOverride is not null ||
             blockOverride is not null && HasBlockOverrides(blockOverride);
+
+        private static bool HasOverrides(Dictionary<Address, AccountOverride>? stateOverride, IReadOnlyList<CallBundle> bundles)
+        {
+            foreach (CallBundle bundle in bundles)
+            {
+                foreach (BundledCall call in bundle.Calls)
+                {
+                    if (HasOverrides(stateOverride, GetBlobBaseFeeOverride(call.Transaction, null), bundle.BlockOverride)) return true;
+                }
+            }
+
+            return false;
+        }
 
         internal static string? GetUnsupportedBlockOverrideError(BlockOverride? blockOverride) =>
             blockOverride?.BeaconRoot is not null ? BlockOverride.BeaconRootNotSupported

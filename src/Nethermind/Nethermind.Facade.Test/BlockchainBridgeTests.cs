@@ -539,6 +539,7 @@ public class BlockchainBridgeTests
         {
             OverrideCall.Call => bridge.Call(header, tx, stateOverride, blobBaseFeeOverride, blockOverride, cancellationToken: CancellationToken.None).Error,
             OverrideCall.EstimateGas => bridge.EstimateGas(header, tx, 1, stateOverride, blobBaseFeeOverride, blockOverride, 0, cancellationToken: CancellationToken.None).Error,
+            OverrideCall.CallMany => bridge.CallMany(header, [new CallBundle([new BundledCall(tx, NoBaseFee: false, FrameRequest: null)], blockOverride)], null, 0, stateOverride, 50_000, 0, CancellationToken.None).Error,
             OverrideCall.EstimateFrameGas => bridge.EstimateFrameGas(header, tx, [], [], 0, 1, null, stateOverride, blockOverride, CancellationToken.None, out _).Error,
             _ => throw new ArgumentOutOfRangeException(nameof(call))
         };
@@ -554,7 +555,7 @@ public class BlockchainBridgeTests
             bool hasAppliedOverrides = !unsupported && input is not (OverrideInput.None or OverrideInput.Empty);
             shared.Received(hasAppliedOverrides || unsupported ? 0 : 1).TryBuild(Arg.Any<BlockHeader?>(), out Arg.Any<IReadOnlyTxProcessingScope?>());
             exclusive.Received(hasAppliedOverrides ? 1 : 0).TryBuildAndOverride(
-                Arg.Any<BlockHeader?>(), stateOverride, blockOverride, out Arg.Any<Scope<BlockchainBridge.BlockProcessingComponents>?>());
+                Arg.Any<BlockHeader?>(), stateOverride, call == OverrideCall.CallMany ? null : blockOverride, out Arg.Any<Scope<BlockchainBridge.BlockProcessingComponents>?>());
         }
     }
 
@@ -1988,12 +1989,19 @@ public class BlockchainBridgeTests
         {
             foreach (OverrideInput input in Enum.GetValues<OverrideInput>())
             {
-                if (call != OverrideCall.EstimateFrameGas || input != OverrideInput.BlobFeeArgument)
+                // The RPC method rejects the block overrides eth_callMany does not support.
+                bool applies = call switch
+                {
+                    OverrideCall.EstimateFrameGas => input is not OverrideInput.BlobFeeArgument,
+                    OverrideCall.CallMany => input is not (OverrideInput.BlobFeeArgument or OverrideInput.BeaconRoot or OverrideInput.Withdrawals),
+                    _ => true
+                };
+                if (applies)
                     yield return new TestCaseData(call, input);
             }
         }
     }
 
-    public enum OverrideCall { Call, EstimateGas, EstimateFrameGas }
+    public enum OverrideCall { Call, CallMany, EstimateGas, EstimateFrameGas }
     public enum OverrideInput { None, Empty, Number, PrevRandao, Time, GasLimit, FeeRecipient, BaseFeePerGas, BlobBaseFee, BeaconRoot, Withdrawals, State, BlobFeeArgument }
 }

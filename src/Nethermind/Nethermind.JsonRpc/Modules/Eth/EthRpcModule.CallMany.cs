@@ -38,13 +38,13 @@ public partial class EthRpcModule
         BlockHeader? stateHeader = replayedBlock is null ? header : _blockFinder.FindParentHeader(header, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
         if (stateHeader is null || !_blockchainBridge.HasStateForBlock(stateHeader)) return GetStateFailureResult<CallManyResult[][]>(stateHeader ?? header);
 
-        if (StateOverrideValidation.GetError(stateOverride, GetCallSpec(_specProvider, header, bundles[0].BlockOverride)) is { } overrideError)
+        if (StateOverrideValidation.GetError(stateOverride, _specProvider.GetSpec(header)) is { } overrideError)
             return ResultWrapper<CallManyResult[][]>.Fail(overrideError.Message, overrideError.Code);
 
         if (PrepareBundles(bundles, header, out CallBundle[] prepared) is { } prepareError) return prepareError;
 
         Result<CallOutput[][]> result = _blockchainBridge.CallMany(
-            header, prepared, replayedBlock, (int)(stateContext?.TransactionIndex ?? 0), stateOverride, _rpcConfig.GasCap.EffectiveGasCap(), cancellationToken);
+            header, prepared, replayedBlock, (int)(stateContext?.TransactionIndex ?? 0), stateOverride, _rpcConfig.GasCap.EffectiveGasCap(), _rpcConfig.EstimateErrorMargin, cancellationToken);
         return result.Success(out CallOutput[][]? outputs, out string? error)
             ? ResultWrapper<CallManyResult[][]>.Success(Array.ConvertAll(outputs, static bundle => Array.ConvertAll(bundle, ToCallManyResult)))
             : ResultWrapper<CallManyResult[][]>.Fail(error, ErrorCodes.ExecutionError);
@@ -54,7 +54,8 @@ public partial class EthRpcModule
     {
         if (bundles is null or []) return ResultWrapper<CallManyResult[][]>.Fail("bundles are empty", ErrorCodes.InvalidParams);
 
-        ulong gasCap = _rpcConfig.GasCap.EffectiveGasCap();
+        // A header holds no larger gas limit, even with an uncapped RPC gas limit.
+        ulong gasCap = Math.Min(_rpcConfig.GasCap.EffectiveGasCap(), (ulong)long.MaxValue);
         long calls = 0;
         for (int i = 0; i < bundles.Length; i++)
         {
@@ -106,6 +107,9 @@ public partial class EthRpcModule
                 bool noBaseFee = !transactions[j].ShouldSetBaseFee();
                 if (!preparer.PrepareCall(transactions[j], spec).Success(out Transaction? transaction, out string? error))
                     return ResultWrapper<CallManyResult[][]>.Fail($"bundle {i}, transaction {j}: {error}", ErrorCodes.InvalidInput);
+                // The gas cap is shared, so a call that names no gas must not be able to burn all of it where a block could not.
+                if (transactions[j].Gas is null && !transaction.SupportsFrames)
+                    transaction.GasLimit = Math.Min(transaction.GasLimit, bundles[i].BlockOverride?.GasLimit ?? header.GasLimit);
                 calls[j] = new BundledCall(transaction, noBaseFee, transactions[j] as FrameTransactionForRpc);
             }
 
@@ -118,7 +122,7 @@ public partial class EthRpcModule
     private static CallManyResult ToCallManyResult(CallOutput output) =>
         output.Error is null
             ? new CallManyResult { Value = output.OutputData ?? [] }
-            : new CallManyResult { Error = output.ExecutionReverted ? TransactionSubstate.BuildRevertMessage(output.OutputData, output.Error) : output.Error };
+            : new CallManyResult { Error = output.Error };
 
     private sealed class CallManyTxPreparer(IBlockchainBridge blockchainBridge, IBlockFinder blockFinder, IJsonRpcConfig rpcConfig, ISpecProvider specProvider)
         : CallTxExecutor(blockchainBridge, blockFinder, rpcConfig, specProvider)

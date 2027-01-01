@@ -209,8 +209,10 @@ public interface IJsonRpcConfig : IConfig
             This limits the load on the CPU and I/O to reasonable levels. If the limit is exceeded,
             HTTP 503 is returned along with the JSON-RPC error. Also acts as the hard active
             concurrency cap on the override-path env pool used by sharable `eth_call` /
-            `eth_estimateGas` / `eth_createAccessList` when called with state or blob-base-fee
-            overrides: calls beyond this cap fail with a `LimitExceeded` JSON-RPC error. Defaults
+            `eth_estimateGas` / `eth_createAccessList` / `eth_callMany` when called with state, block
+            or blob-base-fee overrides, and on the separate env pool of `eth_callMany` requests that
+            run before a transaction of a block: calls beyond this cap fail with a `LimitExceeded`
+            JSON-RPC error, even while `JsonRpc.EthCallMaxConcurrentRequests` has free slots. Defaults
             to the number of logical processors.
             """)]
     int? EthModuleConcurrentInstances { get; set; }

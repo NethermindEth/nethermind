@@ -50,11 +50,13 @@ namespace Nethermind.Facade
         /// <paramref name="transactionIndex"/>; null when they run on the state after the block.</param>
         /// <param name="transactionIndex">The number of transactions of <paramref name="replayedBlock"/> to replay first.</param>
         /// <param name="stateOverride">Account overrides applied before the first call.</param>
-        /// <param name="gasBudget">The gas all the calls may spend together.</param>
+        /// <param name="gasBudget">The gas all the calls may spend together. A call that needs more than is left does not run and has an error output.</param>
+        /// <param name="frameGasErrorMargin">The error margin, in basis points, of the estimate that fills omitted frame gas limits.</param>
         /// <param name="cancellationToken">Cancels the replay and the calls.</param>
-        /// <returns>The output of each call, reverted and failed ones included, or the error of a call that could not run at all.</returns>
+        /// <returns>The output of each call, reverted and failed ones included, or the error of an invalid call.
+        /// A reverted call is described by its error and carries no revert data.</returns>
         Result<CallOutput[][]> CallMany(BlockHeader header, IReadOnlyList<CallBundle> bundles, Block? replayedBlock, int transactionIndex,
-            Dictionary<Address, AccountOverride>? stateOverride, ulong gasBudget, CancellationToken cancellationToken);
+            Dictionary<Address, AccountOverride>? stateOverride, ulong gasBudget, int frameGasErrorMargin, CancellationToken cancellationToken);
 
         CallOutput EstimateGas(BlockHeader header, Transaction tx, int errorMarginBasisPoints, Dictionary<Address, AccountOverride>? stateOverride = null, UInt256? blobBaseFeeOverride = null, BlockOverride? blockOverride = null, ulong gasCap = 0, bool noBaseFee = false, CancellationToken cancellationToken = default);
 
