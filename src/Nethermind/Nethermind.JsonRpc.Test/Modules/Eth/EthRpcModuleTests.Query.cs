@@ -2213,9 +2213,15 @@ public partial class EthRpcModuleTests
         using TestRpcBlockchain chain = await QueryChain();
         ulong head = chain.BlockTree.Head!.Number;
         Block logBlock = chain.BlockTree.FindBlock(4UL)!;
-        // Start with receipts omitted for block 4 (regenerated from state) and body present;
-        // after LogFinder.FindLogs returns its lazy FoundLogs, prune block 4's body (including lookup by hash) and receipts.
+        // Capture block 4's logs before removing its stored receipts (simulating DeriveFromState regeneration).
+        // Leave RemovalVersion unchanged throughout the request; prune block 4's body and advance
+        // Blocks.OldestBlock ONLY AFTER the scan finishes yielding block 4's logs so the rejection
+        // isolates QueryRpcModule's post-scan body-floor recheck rather than RegeneratingReceiptFinder.
+        ILogFinder realLogFinder = chain.Container.Resolve<ILogFinder>();
+        BlockHeader headHeader = chain.BlockTree.Head!.Header;
+        FilterLog[] preCapturedLogs = [.. realLogFinder.FindLogs(new LogFilter(0, new BlockParameter(4UL), new BlockParameter(head), AddressFilter.AnyAddress, Nethermind.Facade.Filters.Topics.SequenceTopicsFilter.AnyTopic), logBlock.Header, headHeader)];
         chain.ReceiptStorage.RemoveReceipts(logBlock);
+        long removalVersionBefore = chain.ReceiptStorage.RemovalVersion;
 
         ulong bodyFloor = 0;
         PrunableBodyBlockFinder prunableFinder = new(chain.BlockFinder, () => bodyFloor);
@@ -2248,32 +2254,27 @@ public partial class EthRpcModuleTests
             new ResourceAvailability(false, bodyFloor),
             new ResourceAvailability(false, head)));
 
-        LogFinder realLogFinder = new(
-            prunableFinder,
-            regeneratingFinder,
-            chain.ReceiptStorage,
-            Nethermind.Logging.LimboLogs.Instance,
-            new ReceiptsRecovery(chain.Container.Resolve<Nethermind.Crypto.IEthereumEcdsa>(), chain.SpecProvider),
-            chain.SpecProvider,
-            NullBlockTimestampMsProvider.Instance,
-            new ReceiptConfig { StoreReceipts = true, DeriveFromState = true });
-
         bool pruned = false;
-        ILogFinder pruningLogFinder = new PruningDuringScanLogFinder(realLogFinder, () =>
-        {
-            if (!pruned)
+        ILogFinder postScanPruningLogFinder = Substitute.For<ILogFinder>();
+        postScanPruningLogFinder.FindLogs(Arg.Any<LogFilter>(), Arg.Any<BlockHeader>(), Arg.Any<BlockHeader>(), Arg.Any<CancellationToken>())
+            .Returns(ci =>
             {
-                pruned = true;
-                bodyFloor = 5; // removes block 4 body (by number and by hash) and advances Blocks.OldestBlock
-                chain.ReceiptStorage.RemoveReceipts(logBlock);
-            }
-        });
+                ulong lo = ci.ArgAt<BlockHeader>(1).Number;
+                ulong hi = ci.ArgAt<BlockHeader>(2).Number;
+                List<FilterLog> slice = [.. preCapturedLogs.Where(l => (ulong)l.BlockNumber >= lo && (ulong)l.BlockNumber <= hi)];
+                if (!pruned && lo <= 4UL && hi >= 4UL)
+                {
+                    pruned = true;
+                    bodyFloor = 5; // removes block 4 body and advances Blocks.OldestBlock without changing RemovalVersion
+                }
+                return slice;
+            });
 
         IQueryRpcModule module = new QueryRpcModule(
             prunableFinder,
             bridge,
             regeneratingFinder,
-            pruningLogFinder,
+            postScanPruningLogFinder,
             chain.Container.Resolve<FilterStore>(),
             new BlockForRpcFactory(prunableFinder, NullBlockTimestampMsProvider.Instance),
             chain.SpecProvider,
@@ -2290,7 +2291,13 @@ public partial class EthRpcModuleTests
             filter = new { topics = new object?[] { QueryTopic } },
         }));
 
-        Assert.That(resp.RootElement.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.StandardResourceNotFound));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(pruned, Is.True);
+            Assert.That(chain.ReceiptStorage.RemovalVersion, Is.EqualTo(removalVersionBefore));
+            Assert.That(resp.RootElement.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.StandardResourceNotFound));
+            Assert.That(resp.RootElement.GetProperty("error").GetProperty("message").GetString(), Does.Contain("receipts of block 4 are not available"));
+        }
     }
 
     private sealed class PruningDuringScanLogFinder(ILogFinder inner, System.Action onFindLogs) : ILogFinder
@@ -2722,6 +2729,52 @@ public partial class EthRpcModuleTests
             Assert.That(chain.BlockTree.IsMainChain(deeperReplacement.Header), Is.True);
             Assert.That(chain.BlockTree.CanonicalChainVersion, Is.GreaterThan(versionBeforeInRangeReorg));
             Assert.That(inRangeResp.RootElement.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.StandardResourceNotFound));
+        }
+
+        // 2b. Switch-and-restore (ABA) reorg inside 1..4 where a temporary branch at block 3 fails the miner filter
+        //     and the original chain is restored before block 4. Endpoints (1, 4) and every returned row remain
+        //     canonical at final validation, so only IsCanonicalUnchangedThrough's minLevel <= maxBlockNumber rejects it.
+        Block orig2 = chain.BlockTree.FindBlock(2UL)!;
+        Block orig3 = chain.BlockTree.FindBlock(3UL)!;
+        Block orig4 = chain.BlockTree.FindBlock(4UL)!;
+        Address altMiner = orig3.Beneficiary == TestItem.AddressF ? TestItem.AddressE : TestItem.AddressF;
+        Block alt3 = Build.A.Block.WithParent(orig2).WithBeneficiary(altMiner).WithNonce(999).WithBloom(Bloom.Empty).WithExtraData([9, 9, 9]).TestObject;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chain.BlockTree.SuggestBlock(alt3, BlockTreeSuggestOptions.ForceDontSetAsMain), Is.EqualTo(AddBlockResult.Added));
+            Assert.That(chain.BlockTree.IsMainChain(alt3.Header), Is.False);
+        }
+
+        bool abaSwitched = false;
+        bool abaRestored = false;
+        IBlockFinder abaFinder = new CallbackHeaderBlockFinder(chain.BlockTree, bn =>
+        {
+            if (!abaSwitched && bn == 3)
+            {
+                abaSwitched = true;
+                Assert.That(chain.BlockTree.TryUpdateMainChain(alt3.Header, true, forceUpdateHeadBlock: true, alt3), Is.True);
+            }
+            else if (abaSwitched && !abaRestored && bn == 4)
+            {
+                abaRestored = true;
+                Assert.That(chain.BlockTree.TryUpdateMainChain(orig4.Header, true, forceUpdateHeadBlock: true, orig3, orig4), Is.True);
+            }
+        });
+        IQueryRpcModule abaModule = CreateQueryModule(chain, blockFinder: abaFinder);
+        using JsonDocument abaResp = JsonDocument.Parse(await RpcTest.TestSerializedRequest(abaModule, "eth_queryBlocks", new
+        {
+            fromBlock = "0x1",
+            toBlock = "0x4",
+            filter = new { miner = orig3.Beneficiary!.ToString(true, false) },
+            fields = new { blocks = new[] { "number", "hash" } },
+        }));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(abaSwitched, Is.True);
+            Assert.That(abaRestored, Is.True);
+            Assert.That(chain.BlockTree.IsMainChain(orig3.Header), Is.True);
+            Assert.That(chain.BlockTree.IsMainChain(orig4.Header), Is.True);
+            Assert.That(abaResp.RootElement.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.StandardResourceNotFound));
         }
 
         // 3. Momentary in-flight canonical mutation at entry (-2) waits briefly for a stable version instead of failing.

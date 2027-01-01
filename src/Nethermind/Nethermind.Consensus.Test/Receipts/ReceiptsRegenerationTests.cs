@@ -292,6 +292,34 @@ public class ReceiptsRegenerationTests
     }
 
     [Test]
+    public async Task TryGetReceiptsIterator_throws_when_header_has_non_empty_receipts_root_and_body_is_pruned()
+    {
+        Block nonempty = await AddBlock(BuildTransactions(Scenario.LegacyTransfer));
+        Block empty = await AddBlock([]);
+
+        IReceiptFinder inner = new PrefetchRecordingReceiptFinder();
+        IReceiptStorage storage = Substitute.For<IReceiptStorage>();
+        storage.HasBlock(Arg.Any<ulong>(), Arg.Any<Hash256>()).Returns(false);
+
+        // Header-only view: headers are retained, bodies are pruned (FindBlock returns null).
+        IBlockFinder headerOnlyFinder = Substitute.For<IBlockFinder>();
+        headerOnlyFinder.FindBlock(Arg.Any<Hash256>(), Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>()).Returns((Block?)null);
+        headerOnlyFinder.FindBlock(Arg.Any<ulong>(), Arg.Any<BlockTreeLookupOptions>()).Returns((Block?)null);
+        headerOnlyFinder.FindHeader(nonempty.Hash!, Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>()).Returns(nonempty.Header);
+        headerOnlyFinder.FindHeader(empty.Hash!, Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>()).Returns(empty.Header);
+
+        RegeneratingReceiptFinder finder = new(inner, storage, headerOnlyFinder, _regenerator);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(nonempty.Header.ReceiptsRoot, Is.Not.EqualTo(Keccak.EmptyTreeHash));
+            Assert.Throws<ResourceNotFoundException>(() => finder.TryGetReceiptsIterator(nonempty.Number, nonempty.Hash!, out _));
+            Assert.That(empty.Header.ReceiptsRoot, Is.EqualTo(Keccak.EmptyTreeHash));
+            Assert.That(finder.TryGetReceiptsIterator(empty.Number, empty.Hash!, out _), Is.False);
+        }
+    }
+
+    [Test]
     public void Prefetch_forwards_to_inner_receipt_finder([Values(null, true, false)] bool? prefetchBodies)
     {
         PrefetchRecordingReceiptFinder inner = new();
