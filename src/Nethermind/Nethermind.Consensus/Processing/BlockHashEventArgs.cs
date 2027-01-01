@@ -43,5 +43,10 @@ public enum ProcessingResult
     /// <summary>
     /// Invalid inclusion list
     /// </summary>
-    InclusionListUnsatisfied
+    InclusionListUnsatisfied,
+
+    /// <summary>
+    /// The block was not processed, as it is not better than the head or its parent is unknown, so nothing is known about its validity
+    /// </summary>
+    Skipped
 }
