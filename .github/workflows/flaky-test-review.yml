@@ -287,6 +287,7 @@ jobs:
       CHANGED: ${{ needs.fix.outputs.changed }}
       RUNS: ${{ needs.verify.outputs.runs }}
       AFTER: ${{ needs.verify.outputs.after }}
+      TESTS: ${{ needs.verify.outputs.tests }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -341,6 +342,7 @@ jobs:
           open=$(jq -r '.[].id' "$RUNNER_TEMP/review/threads.json")
           if [ "$CHANGED" = true ]; then
             verification="Build and tests passed for the touched and originally failing test projects."
+            [ -n "$TESTS" ] || verification="Build passed. No test project applies."
             if [ "$MASTER_RED" != true ]; then
               verification="Failed runs out of $RUNS with the change: $AFTER."
               git fetch --depth=1 origin "$SHA"

@@ -26,6 +26,9 @@ on:
       after:
         description: Failed runs after the patch.
         value: ${{ jobs.verify.outputs.after }}
+      tests:
+        description: Test projects that ran when master_red is set, empty when only builds were verified.
+        value: ${{ jobs.verify.outputs.tests }}
 
 permissions:
   contents: read
@@ -48,6 +51,7 @@ jobs:
       runs: ${{ env.RUNS }}
       before: ${{ steps.run.outputs.before }}
       after: ${{ steps.run.outputs.after }}
+      tests: ${{ steps.projects.outputs.tests }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -97,6 +101,7 @@ jobs:
             fi
           done < "$RUNNER_TEMP/projects"
           [ "${#tests[@]}" -gt 0 ] || [ -s "$RUNNER_TEMP/fix/failed-builds.txt" ] || fail "find an originally failing project to verify"
+          echo "tests=${!tests[*]}" >> "$GITHUB_OUTPUT"
           for project in "${!builds[@]}"; do
             dotnet build "$project/$project.csproj" -c release || fail "build $project"
           done

@@ -237,6 +237,7 @@ jobs:
       BASE: ${{ needs.classify.outputs.base }}
       SIGNATURE: ${{ needs.classify.outputs.signature }}
       BRANCH: master-red-fix/${{ github.run_id }}
+      TESTS: ${{ needs.verify.outputs.tests }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -288,7 +289,6 @@ jobs:
           title=$(git log -1 --format=%s)
           url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
           touched=$(paste -sd' ' "$RUNNER_TEMP/projects")
-          failing=$(paste -sd' ' "$RUNNER_TEMP/fix/failed-projects.txt")
           rebuilt=$(paste -sd' ' "$RUNNER_TEMP/fix/failed-builds.txt")
           {
             echo '## Changes'
@@ -297,9 +297,14 @@ jobs:
             echo '## Remarks'
             echo "[Failing run]($url/actions/runs/$RUN_ID) · [Suspect commits since the last green run]($url/compare/$BASE...$SHA)"
             echo
+            if [ -n "$TESTS" ]; then
+              ran=" and \`dotnet test\` for their test projects and for the originally failing test projects ($TESTS),"
+            else
+              ran=", but no \`dotnet test\` (no test project applies)"
+            fi
             echo "On \`ubuntu-latest\` only, a job without publishing credentials applied this patch to \`$SHA\`, ran" \
-              "\`dotnet build\` for the projects it touches (${touched:-none}) and \`dotnet test\` for their test" \
-              "projects and for the originally failing test projects (${failing:-none}), and built the originally failing projects (${rebuilt:-none})."
+              "\`dotnet build\` for the projects it touches (${touched:-none})$ran" \
+              "and built the originally failing projects (${rebuilt:-none})."
             echo 'No other platform, test project or CI check was rerun.'
             echo "<!-- master-red-fix: $SIGNATURE -->"
           } > "$RUNNER_TEMP/body.md"
