@@ -1007,18 +1007,23 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             }
         }
 
+        private static Transaction InvalidFrame()
+        {
+            Transaction frame = FrameTxTestFrames.FrameTx(FrameTxTestFrames.Execution());
+            frame.MaxFee = UInt256.One << 128;
+            return frame;
+        }
+
         [Test]
         public async Task Frame_hash_failure_rejects_the_entire_broadcast([Values] bool trusted)
         {
             (DeferredBackgroundTaskScheduler scheduler, CapturingSerializer<TransactionsMessage> serializer) = DeferBroadcasts();
             _session.Node.IsTrusted = trusted;
-            Transaction invalid = FrameTxTestFrames.FrameTx(FrameTxTestFrames.Execution());
-            invalid.MaxFee = UInt256.One << 128;
             using TransactionsMessage message = new(new ArrayPoolList<MempoolTransaction>(3)
             {
                 Build.A.Transaction.WithType(TxType.EIP1559).SignedAndResolved().TestObject,
                 FrameTxTestFrames.FrameTx(FrameTxTestFrames.SelfVerify()),
-                invalid
+                InvalidFrame()
             });
 
             if (trusted)
@@ -1033,6 +1038,25 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             Assert.That(serializer.Decoded.Transactions, Is.Empty);
             _session.Received(1).InitiateDisconnect(DisconnectReason.BreachOfProtocol, Arg.Any<string>());
             _transactionPool.DidNotReceive().SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
+        }
+
+        [Test]
+        public async Task Invalid_frame_broadcast_is_dropped_without_disconnect_when_hashing_does_not_run([Values] bool reject)
+        {
+            (DeferredBackgroundTaskScheduler scheduler, CapturingSerializer<TransactionsMessage> serializer) = DeferBroadcasts();
+            scheduler.Reject = reject;
+            using TransactionsMessage message = new(new ArrayPoolList<MempoolTransaction>(1) { InvalidFrame() });
+
+            HandleZeroMessage(message, Eth62MessageCode.Transactions);
+            if (!reject) await scheduler.RunNext(new CancellationToken(true));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(scheduler.SchedulingAttempts, Is.EqualTo(1));
+                Assert.That(serializer.Decoded.Transactions, Is.Empty);
+                _session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
+                _transactionPool.DidNotReceive().SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
+            }
         }
 
         [Test]

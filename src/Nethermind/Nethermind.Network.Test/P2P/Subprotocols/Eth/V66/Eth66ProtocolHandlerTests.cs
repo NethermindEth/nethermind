@@ -860,19 +860,19 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
 
         [Test]
         public async Task Pooled_frame_response_owns_the_request_until_processed(
-            [Values("match", "mismatch", "cancel", "closing", "reject")] string outcome)
+            [Values("match", "mismatch", "cancel", "closing", "reject", "mismatch-cancel", "mismatch-reject")] string outcome)
         {
             Eth62ProtocolHandlerTests.CapturingSerializer<PooledTransactionsMessage66> serializer =
                 new(new Network.P2P.Subprotocols.Eth.V66.Messages.PooledTransactionsMessageSerializer());
             _svc = Build.A.SerializationService().WithEth66().With(serializer).TestObject;
-            RecordingBackgroundTaskScheduler scheduler = new() { Defer = true, Reject = outcome == "reject", QueueCapacity = 48 };
+            RecordingBackgroundTaskScheduler scheduler = new() { Defer = true, Reject = outcome is "reject" or "mismatch-reject", QueueCapacity = 48 };
             _handler.Dispose();
             _handler = CreateHandler(scheduler);
             _handler.Init();
             HandleIncomingStatusMessage();
             Transaction frame = FrameTxTestFrames.FrameTx(FrameTxTestFrames.SelfVerify(), FrameTxTestFrames.Execution());
             FrameTxHash.SetHashes(frame);
-            Hash256 requested = outcome == "mismatch" ? TestItem.KeccakA : FrameTxHash.GetFullHash(frame);
+            Hash256 requested = outcome is "mismatch" or "mismatch-cancel" or "mismatch-reject" ? TestItem.KeccakA : FrameTxHash.GetFullHash(frame);
             HandleTrackedMessages(requested.ValueHash256);
             Assert.That(_handler.RequestedPooledTransactionHashes, Is.EqualTo(1));
             IEnumerable<GetPooledTransactionsMessage66> Requests() => _session.ReceivedCalls()
@@ -883,11 +883,11 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
             HandleZeroMessage(response, Eth66MessageCode.PooledTransactions);
             IOwnedReadOnlyList<MempoolTransaction> pending = serializer.Decoded.EthMessage.Transactions;
             HandleZeroMessage(response, Eth66MessageCode.PooledTransactions);
-            if (outcome != "reject")
+            if (!scheduler.Reject)
             {
                 Eth62ProtocolHandlerTests.AssertPendingFrame(pending);
                 _session.IsClosing.Returns(outcome == "closing");
-                await scheduler.RunNext(new CancellationToken(outcome == "cancel"));
+                await scheduler.RunNext(new CancellationToken(outcome is "cancel" or "mismatch-cancel"));
             }
 
             using (Assert.EnterMultipleScope())
