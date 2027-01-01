@@ -332,6 +332,9 @@ namespace Nethermind.Init.Steps.Migrations
             Hash256 blockHash = block.Hash
                 ?? throw new InvalidDataException($"Cannot migrate receipts for block {block.Number} without a block hash.");
             TxReceipt?[] receipts = _migrationStore.GetForMigration(block.Number, blockHash);
+            // A reorg during the read may have moved these transactions. Neither overwrite nor delete their new entries.
+            if (!_blockTree.IsMainChain(block.Header)) return MigrationResult.Incomplete;
+
             if (receipts.Length == 0)
             {
                 // Receipts in the flat file store are already in their final form, but the index policy still applies to them.

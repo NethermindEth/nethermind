@@ -284,6 +284,46 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
             }
         }
 
+        [Test]
+        public async Task Migration_keeps_a_transaction_moved_to_a_new_block_during_the_receipt_read([Values(0UL, 1UL)] ulong limit)
+        {
+            PersistentReceiptStorage source = TestPersistentReceiptStorage.Create();
+            BlockTreeBuilder builder = Core.Test.Builders.Build.A.BlockTree().WithTransactions(source).OfChainLength(2);
+            IBlockTree tree = builder.TestObject;
+            Block original = tree.FindBlock(1)!;
+            Block sibling = Core.Test.Builders.Build.A.Block.WithParent(tree.FindBlock(0)!).WithExtraData([0xBB]).TestObject;
+            Transaction moved = original.Transactions[0];
+            Block replacement = Core.Test.Builders.Build.A.Block.WithParent(sibling).WithTransactions(moved).TestObject;
+            TestMemColumnsDb<ReceiptsColumns> db = new();
+            ReceiptConfig config = new() { ReceiptsMigration = true, TxLookupLimit = limit, CompactTxIndex = false };
+            PersistentReceiptStorage storage = CreateMigrationStorage(db, tree, config);
+            TxReceipt[] receipts = source.Get(original);
+            IReceiptMigrationStore legacy = Substitute.For<IReceiptMigrationStore>();
+            Hash256? beforeResume = null;
+            legacy.GetForMigration(original.Number, original.Hash!).Returns(_ =>
+            {
+                tree.SuggestBlock(sibling);
+                tree.SuggestBlock(replacement);
+                tree.TryUpdateMainChain(replacement.Header, wereProcessed: true, forceUpdateHeadBlock: true, preloadedBlocks: [sibling, replacement]);
+                beforeResume = storage.FindBlockHash(moved.Hash!);
+                return receipts;
+            });
+            ISyncModeSelector selector = Substitute.For<ISyncModeSelector>();
+            selector.Current.Returns(SyncMode.WaitingForBlock);
+            ReceiptMigration migration = new(new TestReceiptStorage(legacy, storage), tree, selector, builder.ChainLevelInfoRepository,
+                config, db, Substitute.For<IReceiptsRecovery>(), LimboLogs.Instance);
+
+            await migration.Run(1, 1);
+            await migration._migrationTask!;
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(beforeResume, Is.EqualTo(replacement.Hash), "reorg indexed the transaction");
+                Assert.That(storage.FindBlockHash(moved.Hash!), Is.EqualTo(replacement.Hash), "after migration");
+                Assert.That(CreateMigrationStorage(db, tree, config).FindBlockHash(moved.Hash!), Is.EqualTo(replacement.Hash), "after restart");
+            }
+        }
+
         private static PersistentReceiptStorage CreateMigrationStorage(IColumnsDb<ReceiptsColumns> db, IBlockTree tree, ReceiptConfig config) =>
             new(db, TestTieredBlockDataStore.DatabaseOnly(db.GetColumnDb(ReceiptsColumns.Blocks)), MainnetSpecProvider.Instance,
                 Substitute.For<IReceiptsRecovery>(), tree, Substitute.For<IBlockStore>(), config);
