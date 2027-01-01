@@ -17,8 +17,13 @@ jobs:
   update-docs:
     name: Update docs
     runs-on: ubuntu-latest
-    # Component releases (e.g. the zkVM guests and Bootnode) ship no docs
-    if: github.event_name != 'release' || (!startsWith(github.event.release.tag_name, 'zkvm-guests-') && !startsWith(github.event.release.tag_name, 'bootnode-'))
+    # Patch releases don't update the docs, and component releases (e.g. the zkVM guests and Bootnode) ship none
+    if: >-
+      github.event_name != 'release' || (
+        (endsWith(github.event.release.tag_name, '.0') || contains(github.event.release.tag_name, '.0-')) &&
+        !startsWith(github.event.release.tag_name, 'zkvm-guests-') &&
+        !startsWith(github.event.release.tag_name, 'bootnode-')
+      )
     steps:
       - name: Create GitHub app token
         id: gh-app
@@ -60,9 +65,17 @@ jobs:
         working-directory: d
         env:
           TAG: ${{ github.event.release.tag_name }}
+          MAX_VERSIONS: 5
         run: |
           npm ci
           npm run docusaurus docs:version "$TAG"
+
+          # Docusaurus lists versions newest first
+          for version in $(jq -r '.[env.MAX_VERSIONS | tonumber:][]' versions.json); do
+            rm -r "versioned_docs/version-$version" "versioned_sidebars/version-$version-sidebars.json"
+          done
+          jq '.[:(env.MAX_VERSIONS | tonumber)]' versions.json > versions.tmp
+          mv versions.tmp versions.json
 
       - name: Create a pull request
         working-directory: d

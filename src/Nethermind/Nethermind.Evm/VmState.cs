@@ -251,6 +251,7 @@ public partial class VmState<TGasPolicy> : IDisposable
     }
 
     [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Initialize(
         TGasPolicy gas,
         long outputDestination,

@@ -49,4 +49,44 @@ public class AccountOverrideConverterTests
             Assert.That(property.GetValue(roundTripped), Is.EqualTo(sample));
         }
     }
+
+    [Test]
+    public void Editing_one_override_leaves_other_requests_unchanged()
+    {
+        byte[] code = new byte[4096];
+        new Random(42).NextBytes(code);
+        string lowerJson = $"{{\"code\":\"0x{Convert.ToHexStringLower(code)}\"}}";
+        string upperJson = $"{{\"code\":\"0x{Convert.ToHexString(code)}\"}}";
+        EthereumJsonSerializer serializer = new();
+
+        AccountOverride first = serializer.Deserialize<AccountOverride>(lowerJson)!;
+        AccountOverride second = serializer.Deserialize<AccountOverride>(lowerJson)!;
+        AccountOverride third = serializer.Deserialize<AccountOverride>(upperJson)!;
+
+        byte[] edited = first.Code!;
+        edited[0] ^= 0xff;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(first.Code, Is.SameAs(edited));
+            Assert.That(second.Code, Is.EqualTo(code));
+            Assert.That(third.Code, Is.EqualTo(code));
+            Assert.That(serializer.Deserialize<AccountOverride>(lowerJson)?.Code, Is.EqualTo(code));
+            Assert.That(serializer.Deserialize<AccountOverride>(serializer.Serialize(first))?.Code, Is.EqualTo(edited));
+        }
+    }
+
+    [Test]
+    public void Invalid_or_boundary_code_overrides_preserve_converter_semantics()
+    {
+        EthereumJsonSerializer serializer = new();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(serializer.Deserialize<AccountOverride>("{\"code\":\"0x\"}")?.Code, Is.Empty);
+            Assert.That(serializer.Deserialize<AccountOverride>("{\"code\":\"\"}")?.Code, Is.Null);
+            Assert.That(serializer.Deserialize<AccountOverride>("{\"code\":\"0x123\"}")?.Code, Is.EqualTo(new byte[] { 0x01, 0x23 }));
+            Assert.That(() => serializer.Deserialize<AccountOverride>("{\"code\":\"0x6080zz\"}"), Throws.InstanceOf<Exception>());
+        }
+    }
 }

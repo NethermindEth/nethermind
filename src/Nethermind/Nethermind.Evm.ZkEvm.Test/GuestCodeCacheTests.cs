@@ -72,6 +72,16 @@ public class GuestCodeCacheTests
     private static readonly ValueHash256 Absent = new("0x2c4a6a8d24f1b3c5e7091b2d4f6a8c0e2a4c6e8f0b2d4f6a8c0e2a4c6e8f0b2d");
 
     [Test]
+    public void The_guest_block_cache_reserves_no_basic_block_map()
+    {
+        const int length = 1_024;
+        BlockCodeCache cache = new(NoopCodeCache.Instance);
+        cache.Set(in Stored, new CodeInfo(new byte[length]));
+
+        Assert.That(cache.Bytes, Is.EqualTo(length + (length >> 3) + BlockCodeCache.EntryOverheadBytes));
+    }
+
+    [Test]
     public void Serves_what_was_set_under_its_hash_and_stamps_it()
     {
         GuestCodeCache cache = new(4);

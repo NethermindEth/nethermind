@@ -419,6 +419,26 @@ public class LeanSigTests
             Assert.That(LeanSigSecretKey.FromBytes(Test, skBytes.AsSpan(0, skBytes.Length - 1)) is null, Is.True, "truncated secret key");
             Assert.That(LeanSigSecretKey.FromBytes(Prod, skBytes) is null, Is.True, "secret key of another configuration");
         }
+        // Bottom trees so far beyond the lifetime that their first epochs are the same 64-bit numbers again. The
+        // index of a tree is in the key on its own (the left one) and as the position of the root, which is the
+        // last 44 bytes of a tree: position, offset, node.
+        ulong beyond = sk.LeftBottomTreeIndex + (1UL << (64 - Test.LogLifetime / 2));
+        byte[] badSk = (byte[])skBytes.Clone();
+        BitConverter.GetBytes(beyond).CopyTo(badSk, 72);
+        BitConverter.GetBytes(beyond).CopyTo(badSk, skBytes.Length - sk.Prepared.Right.SerializedLength - 44);
+        BitConverter.GetBytes(beyond + 1).CopyTo(badSk, skBytes.Length - 44);
+        Assert.That(LeanSigSecretKey.FromBytes(Test, badSk) is null, Is.True, "secret key with bottom trees beyond the lifetime");
+        // The activation interval may end with the two prepared bottom trees, not inside them: a key that has moved
+        // on by one tree, with the length of its interval (8 bytes at 60) cut down to that.
+        otherSk.AdvancePreparation();
+        byte[] advanced = otherSk.ToBytes();
+        ulong perTree = (ulong)Test.LeavesPerBottomTree, activation = otherSk.ActivationInterval.Start;
+        foreach ((ulong trees, bool valid) in new[] { (otherSk.LeftBottomTreeIndex + 2, true), (otherSk.LeftBottomTreeIndex + 1, false) })
+        {
+            BitConverter.GetBytes(trees * perTree - activation).CopyTo(advanced, 60);
+            using LeanSigSecretKey? cut = LeanSigSecretKey.FromBytes(Test, advanced);
+            Assert.That(cut is not null, Is.EqualTo(valid), $"secret key whose activation interval ends after bottom tree {trees - 1}");
+        }
         sk.Dispose();
         Assert.That(() => LeanSig.Sign(sk, epoch, message), Throws.InstanceOf<ObjectDisposedException>(), "disposed key");
         otherSk.Dispose();

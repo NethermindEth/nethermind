@@ -12,6 +12,7 @@ using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Core;
 using Nethermind.Int256;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Evm;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
@@ -52,9 +53,11 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
     private bool _pendingSelfDestruct;
     private bool _rootReverted;
     private string? _codeDepositError;
+    private byte[]? _creationOutput;
+    private bool _isCreate;
     private TraceStack _operationStack;
     private Stack<ulong>? _frameGas;
-    private Stack<Log.Contract>? _contracts;
+    private Stack<(Log.Contract Contract, bool IsCreate)>? _contracts;
     private int _depth = -1;
 
     // Context is updated only of first ReportAction call.
@@ -301,8 +304,8 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
         {
             // Always track the parent frame contract so it can be restored on frame exit,
             // even when the tracer defines no enter/exit callbacks.
-            _contracts ??= new Stack<Log.Contract>();
-            _contracts.Push(_log.CurrentContract);
+            _contracts ??= new Stack<(Log.Contract, bool)>();
+            _contracts.Push((_log.CurrentContract, _isCreate));
             bool hasEnter = _functions.HasFlag(TracerFunctions.enter);
             borrowedInput = !hasEnter;
 
@@ -321,6 +324,7 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
             }
         }
 
+        _isCreate = isAnyCreate;
         _log.CurrentContract = callType switch
         {
             ExecutionType.DELEGATECALL => new Log.Contract(_log.CurrentContract.Caller, from, value, input, borrowedInput),
@@ -333,6 +337,7 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
     public override void StartOperation(int pc, Instruction opcode, ulong gas, in ExecutionEnvironment env)
     {
         CheckDeadline();
+        _creationOutput = null;
         _log.refund = CurrentRefund;
         _log.pc = pc;
         _log.op = Log.Opcode.Of(opcode, IsEip8565Enabled);
@@ -375,6 +380,19 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
         _log.gasCost = gasCost;
         _log.error = error ?? (_log.gas < gasCost ? "out of gas" : null);
         _failedBeforeExecution = _log.error is not null;
+        if (!_failedBeforeExecution && _log.op?.Value == Instruction.RETURN && _isCreate
+            && (_depth == 0 || _functions.HasFlag(TracerFunctions.exit)))
+        {
+            UInt256 length = _operationStack.PeekUInt256(1);
+            UInt256 offset = _operationStack.PeekUInt256(0);
+            if (length.IsZero)
+                _creationOutput = [];
+            else if (length.IsUint64 && length.u0 <= int.MaxValue && offset.IsUint64 && offset.u0 <= (ulong)int.MaxValue - length.u0)
+            {
+                // RETURN may grow or reuse pooled memory before its failed code deposit is reported.
+                _creationOutput = _log.memory.MemoryTrace.CopyPaddedSlice((int)offset.u0, (int)length.u0);
+            }
+        }
         InvokeStep();
     }
 
@@ -446,7 +464,7 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
         base.ReportActionEnd(gas, deploymentAddress, deployedCode);
 
         _ctx.To ??= deploymentAddress;
-        InvokeExit(gas, deployedCode);
+        InvokeExit(gas, deployedCode, ownedOutput: _creationOutput is null ? null : deployedCode.AsArray());
     }
 
     public override void ReportActionEnd(ulong gas, ReadOnlyMemory<byte> output)
@@ -480,7 +498,7 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
         // The root's error stays for ctx.error, which MarkAsFailed sets.
         if (_depth > 0)
             _codeDepositError = null;
-        InvokeExit(0, Array.Empty<byte>(), error);
+        InvokeExit(0, ReadOnlyMemory<byte>.Empty, error, ownedOutput: _creationOutput);
     }
 
     /// <inheritdoc/>
@@ -515,7 +533,7 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
         Invoke(TracerFunctions.exit);
     }
 
-    private void InvokeExit(ulong gas, ReadOnlyMemory<byte> output, string? error = null, bool clearFrameViews = true)
+    private void InvokeExit(ulong gas, ReadOnlyMemory<byte> output, string? error = null, bool clearFrameViews = true, byte[]? ownedOutput = null)
     {
         try
         {
@@ -526,15 +544,16 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
                     InvokeSelfDestructFrame();
             }
 
-            if (_contracts?.TryPop(out Log.Contract? contract) == true)
+            if (_contracts?.TryPop(out (Log.Contract Contract, bool IsCreate) parent) == true)
             {
-                _log.CurrentContract = contract;
+                _log.CurrentContract = parent.Contract;
+                _isCreate = parent.IsCreate;
             }
 
             if (_functions.HasFlag(TracerFunctions.exit) && _frameGas?.Count > 0)
             {
                 _result.GasUsed = _frameGas.Pop() - gas;
-                _result.Output = output.ToArray();
+                _result.Output = ownedOutput ?? output.ToArray();
                 _result.Error = error;
                 Invoke(TracerFunctions.exit, exitDepth: _depth);
             }
@@ -542,6 +561,7 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
         finally
         {
             if (clearFrameViews) ClearFrameViews();
+            if (_depth > 0 || error is null) _creationOutput = null;
             _depth--;
         }
     }
@@ -557,7 +577,8 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
     {
         base.MarkAsFailed(recipient, gasSpent, output, error, stateRoot);
         _ctx.gasUsed = gasSpent.SpentGas;
-        _ctx.Output = output.AsSpan().ToArray();
+        _ctx.Output = _creationOutput ?? output.AsSpan().ToArray();
+        _creationOutput = null;
         // A failed code deposit and the halting step carry Geth's detailed text; a precompile call has neither.
         _ctx.error = _rootReverted ? EvmExceptionType.Revert.GetEvmExceptionDescription()
             : output.Length == 0 && error is not null && ErrorDescriptionsBySubstateError.TryGetValue(error, out string? description) ? _codeDepositError ?? _log.error ?? description : error;

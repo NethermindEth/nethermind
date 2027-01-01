@@ -14,7 +14,6 @@ using Autofac;
 using Nethermind.BalRecorder;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
-using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
@@ -60,7 +59,7 @@ public class BodiesSyncFeedTests
     public void Setup()
     {
         _syncingFromBlockTree = Build.A.BlockTree()
-            .WithTransactions(new InMemoryReceiptStorage())
+            .WithTransactions(TestPersistentReceiptStorage.Create())
             .OfChainLength(100)
             .TestObject;
 
@@ -107,7 +106,7 @@ public class BodiesSyncFeedTests
             _syncConfig,
             syncReport ?? new NullSyncReport(),
             _historyPruner,
-            _blocksDb,
+            _syncingToBlockStore,
             _metadataDb,
             LimboLogs.Instance,
             flushDbInterval: 10
@@ -126,7 +125,8 @@ public class BodiesSyncFeedTests
     {
         _feed.InitializeFeed();
         BodiesSyncBatch req = (await _feed.PrepareRequest())!;
-        Assert.That(_blocksDb.FlushCount, Is.EqualTo(1));
+        // Each flush of the store syncs the write-ahead log, then flushes the memtable.
+        Assert.That(_blocksDb.FlushCount, Is.EqualTo(2));
 
         async Task HandleAndPrepareNextRequest()
         {
@@ -140,16 +140,16 @@ public class BodiesSyncFeedTests
         }
 
         await HandleAndPrepareNextRequest();
-        Assert.That(_blocksDb.FlushCount, Is.EqualTo(1));
-
-        await HandleAndPrepareNextRequest();
         Assert.That(_blocksDb.FlushCount, Is.EqualTo(2));
 
         await HandleAndPrepareNextRequest();
-        Assert.That(_blocksDb.FlushCount, Is.EqualTo(2));
+        Assert.That(_blocksDb.FlushCount, Is.EqualTo(4));
 
         await HandleAndPrepareNextRequest();
-        Assert.That(_blocksDb.FlushCount, Is.EqualTo(3));
+        Assert.That(_blocksDb.FlushCount, Is.EqualTo(4));
+
+        await HandleAndPrepareNextRequest();
+        Assert.That(_blocksDb.FlushCount, Is.EqualTo(6));
         req.Dispose();
     }
 
@@ -190,7 +190,8 @@ public class BodiesSyncFeedTests
         BlockTree syncingFrom = Build.A.BlockTree().OfChainLength(chainLength).TestObject;
         Block pivot = syncingFrom.FindBlock(chainLength - 1, BlockTreeLookupOptions.None)!;
 
-        IBlockTree syncingTo = Build.A.BlockTree().WithBlocksDb(blocksDb).TestObject;
+        BlockTreeBuilder syncingToBuilder = Build.A.BlockTree().WithBlocksDb(blocksDb);
+        IBlockTree syncingTo = syncingToBuilder.TestObject;
         for (ulong i = 1; i < chainLength; i++)
         {
             Block block = syncingFrom.FindBlock(i, BlockTreeLookupOptions.None)!;
@@ -222,7 +223,7 @@ public class BodiesSyncFeedTests
             syncConfig,
             new NullSyncReport(),
             _historyPruner,
-            blocksDb,
+            syncingToBuilder.BlockStore,
             _metadataDb,
             LimboLogs.Instance);
         feed.InitializeFeed();
@@ -354,6 +355,7 @@ public class BodiesSyncFeedTests
 
         SyncResponseHandlingResult result = feed.HandleResponse(req);
 
+        using MemoryManager<byte>? thirdBlockRlp = _syncingToBlockStore.GetOwnedRlp(thirdBlock.Number, thirdBlock.Hash!);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.OK));
@@ -362,7 +364,7 @@ public class BodiesSyncFeedTests
             Assert.That(_syncingToBlockTree.FindBlock(skippedBlock.Hash!, BlockTreeLookupOptions.None, skippedBlock.Number), Is.Null);
             Assert.That(_syncingToBlockTree.FindBlock(thirdBlock.Hash!, BlockTreeLookupOptions.None, thirdBlock.Number), Is.Not.Null);
             Assert.That(_syncingToBlockTree.FindBlock(fourthBlock.Hash!, BlockTreeLookupOptions.None, fourthBlock.Number), Is.Not.Null);
-            Assert.That(_syncingToBlockStore.GetRlp(thirdBlock.Number, thirdBlock.Hash!), Is.EqualTo(BlockDecoder.Encode(thirdBlock)));
+            Assert.That(thirdBlockRlp?.Memory.ToArray(), Is.EqualTo(BlockDecoder.Encode(thirdBlock)));
         }
         _syncPeerPool.DidNotReceive().ReportBreachOfProtocol(
             Arg.Any<PeerInfo>(),

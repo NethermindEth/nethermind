@@ -71,7 +71,7 @@ public class ForkTests
             Assert.That(Eip8141Prototype.Instance.Parent, Is.SameAs(Amsterdam.Instance));
             Assert.That(Eip8141Prototype.Instance.IsEip8141Enabled, Is.True, "prototype fork must enable frame transactions");
             Assert.That(Eip8141Prototype.Instance.IsEip7928Enabled, Is.True, "Amsterdam-era flags must be inherited");
-            Assert.That(Eip8141Prototype.Instance.IsEip4758Enabled, Is.True, "prototype fork must enable SENDALL");
+            Assert.That(Eip8141Prototype.Instance.IsEip4758Enabled, Is.False);
             Assert.That(Bogota.Instance.IsEip4758Enabled, Is.False);
             Assert.That(Amsterdam.Instance.IsEip8141Enabled, Is.False, "no production fork may enable frame transactions");
             Assert.That(Fork.GetLatest().IsEip8141Enabled, Is.False, "latest mainnet fork must not enable frame transactions");
@@ -82,8 +82,6 @@ public class ForkTests
     {
         yield return new TestCaseData(Eip4758Prototype.Instance, (Func<IReleaseSpec, bool>)(static spec => spec.IsEip4758Enabled))
         { TestName = "Eip4758Prototype_enables_only_sendall_on_top_of_Amsterdam" };
-        yield return new TestCaseData(Eip8483Prototype.Instance, (Func<IReleaseSpec, bool>)(static spec => spec.IsEip8483Enabled))
-        { TestName = "Eip8483Prototype_enables_only_pq_registration_requests_on_top_of_Amsterdam" };
     }
 
     [TestCaseSource(nameof(AmsterdamPrototypes))]
@@ -158,6 +156,7 @@ public class ForkTests
             Assert.That(spec.IsEip8250Enabled, Is.True);
             Assert.That(spec.IsEip8272Enabled, Is.True);
             Assert.That(spec.IsEip7906Enabled, Is.True);
+            Assert.That(spec.IsEip4758Enabled, Is.False);
             Assert.That(spec.IsEip7805Enabled, Is.False);
         }
     }
@@ -183,16 +182,19 @@ public class ForkTests
     }
 
     [Test]
-    public void Bogota_preserves_Amsterdam_without_inclusion_lists()
+    public void Bogota_enables_only_pq_registration_requests_on_top_of_Amsterdam()
     {
         using (Assert.EnterMultipleScope())
         {
             Assert.That(Bogota.Instance.Parent, Is.SameAs(Amsterdam.Instance));
+            Assert.That(Bogota.Instance.IsEip8483Enabled, Is.True);
             Assert.That(Bogota.Instance.IsEip7805Enabled, Is.False);
+            Assert.That(Bogota.Instance.IsEip8141Enabled, Is.False);
+            Assert.That(Bogota.Instance.IsEip4758Enabled, Is.False);
             Assert.That(Bogota.Instance.EngineApiNewPayloadVersion, Is.EqualTo(Amsterdam.Instance.EngineApiNewPayloadVersion));
             Assert.That(Bogota.Instance.EngineApiForkchoiceVersion, Is.EqualTo(Amsterdam.Instance.EngineApiForkchoiceVersion));
             Assert.That(Bogota.Instance.EngineApiGetPayloadVersion, Is.EqualTo(Amsterdam.Instance.EngineApiGetPayloadVersion));
-            Assert.That(Bogota.Instance.IsEip8141Enabled, Is.False);
+            Assert.That(Amsterdam.Instance.IsEip8483Enabled, Is.False);
             Assert.That(Amsterdam.Instance.IsEip7805Enabled, Is.False);
         }
     }

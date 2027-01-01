@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using Nethermind.Blockchain.Blocks;
@@ -27,14 +28,14 @@ public class DeferredBlockStoreTests
     public void SetUp()
     {
         _writer = DeferredWriteTestHelpers.ManualWriter(_barrier);
-        _store = new BlockStore(_db, null, _writer, persistenceBarrier: _barrier);
+        _store = new BlockStore(_db, TestTieredBlockDataStore.DatabaseOnly(_db), null, _writer, persistenceBarrier: _barrier);
     }
 
     [TearDown]
     public Task TearDown() => _writer.DisposeAsync().AsTask();
 
     // A fresh store over the same database, proving what is durable independent of the overlay.
-    private BlockStore Reopen() => new(_db);
+    private BlockStore Reopen() => new(_db, TestTieredBlockDataStore.DatabaseOnly(_db));
 
     private static Block BlockNumbered(ulong number) => Build.A.Block.WithNumber(number).TestObject;
 
@@ -49,11 +50,12 @@ public class DeferredBlockStoreTests
         // Served from the pending snapshot (a distinct instance from the live block), so assert hash + shape.
         Block? served = _store.Get(block.Number, block.Hash!);
         Assert.That(served, Is.Not.Null);
+        using MemoryManager<byte>? rlp = _store.GetOwnedRlp(block.Number, block.Hash!);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(served!.Hash, Is.EqualTo(block.Hash));
             Assert.That(served.Transactions.Length, Is.EqualTo(1));
-            Assert.That(_store.GetRlp(block.Number, block.Hash!), Is.Not.Null);
+            Assert.That(rlp, Is.Not.Null);
         }
 
         ReceiptRecoveryBlock? recovery = _store.GetReceiptRecoveryBlock(block.Number, block.Hash!);
@@ -105,14 +107,15 @@ public class DeferredBlockStoreTests
     {
         Block block = BlockNumbered(1);
         _store.InsertDeferred(block);
-        byte[]? pendingRlp = _store.GetRlp(block.Number, block.Hash!);
+        using MemoryManager<byte>? pendingRlp = _store.GetOwnedRlp(block.Number, block.Hash!);
 
         _writer.Pump();
 
+        using MemoryManager<byte>? persistedRlp = Reopen().GetOwnedRlp(block.Number, block.Hash!);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(Reopen().Get(block.Number, block.Hash!), Is.EqualTo(block).UsingBlockComparer());
-            Assert.That(Reopen().GetRlp(block.Number, block.Hash!), Is.EqualTo(pendingRlp));
+            Assert.That(persistedRlp!.Memory.ToArray(), Is.EqualTo(pendingRlp!.Memory.ToArray()));
         }
     }
 
@@ -176,9 +179,10 @@ public class DeferredBlockStoreTests
         Block? pending = _store.Get(block.Number, block.Hash!);
         _writer.Pump();
 
+        using MemoryManager<byte>? persistedRlp = Reopen().GetOwnedRlp(block.Number, block.Hash!);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(Reopen().GetRlp(block.Number, block.Hash!), Is.EqualTo(fromScratch));
+            Assert.That(persistedRlp?.Memory.ToArray(), Is.EqualTo(fromScratch));
             Assert.That(pending!.EncodedTransactions, Is.SameAs(encodedTransactions), "the shared snapshot must remain immutable");
         }
     }
@@ -187,7 +191,7 @@ public class DeferredBlockStoreTests
     public async Task Disabled_writer_inserts_synchronously()
     {
         await using DeferredBlockDataWriter disabled = DeferredWriteTestHelpers.DisabledWriter();
-        BlockStore store = new(_db, null, disabled);
+        BlockStore store = new(_db, TestTieredBlockDataStore.DatabaseOnly(_db), null, disabled);
 
         Block block = BlockNumbered(1);
         store.InsertDeferred(block);
@@ -200,7 +204,8 @@ public class DeferredBlockStoreTests
     {
         IStatePersistenceBarrier barrier = Substitute.For<IStatePersistenceBarrier>();
         await using DeferredBlockDataWriter writer = DeferredWriteTestHelpers.ManualWriter();
-        _ = new BlockStore(new TestMemDb(), null, writer, persistenceBarrier: barrier);
+        TestMemDb db = new();
+        _ = new BlockStore(db, TestTieredBlockDataStore.DatabaseOnly(db), null, writer, persistenceBarrier: barrier);
 
         barrier.Received(1).RegisterBlockBodyFlush(Arg.Any<Action>());
         barrier.DidNotReceive().RegisterFlush(Arg.Any<Action>());

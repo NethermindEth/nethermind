@@ -11,6 +11,7 @@ using Nethermind.Db;
 using Nethermind.Facade.Simulate;
 using Nethermind.Serialization.Rlp;
 using NUnit.Framework;
+using Nethermind.Core.Test;
 
 namespace Nethermind.Facade.Test.Simulate;
 
@@ -21,7 +22,7 @@ public class SimulateDictionaryBlockStoreTests
     public void HasBlock_finds_block_present_only_in_base_store()
     {
         Block block = Build.A.Block.WithNumber(1).TestObject;
-        BlockStore baseStore = new(new MemDb());
+        BlockStore baseStore = TestTieredBlockDataStore.BlockStoreOver(new MemDb());
         baseStore.Insert(block);
 
         SimulateDictionaryBlockStore store = new(baseStore);
@@ -33,7 +34,7 @@ public class SimulateDictionaryBlockStoreTests
     public void HasBlock_finds_block_cached_in_overlay()
     {
         Block block = Build.A.Block.WithNumber(1).TestObject;
-        SimulateDictionaryBlockStore store = new(new BlockStore(new MemDb()));
+        SimulateDictionaryBlockStore store = new(TestTieredBlockDataStore.BlockStoreOver(new MemDb()));
         store.Cache(block);
 
         Assert.That(store.HasBlock(block.Number, block.Hash!), Is.True);
@@ -43,7 +44,7 @@ public class SimulateDictionaryBlockStoreTests
     public void HasBlock_returns_false_when_block_is_in_neither_store()
     {
         Block block = Build.A.Block.WithNumber(1).TestObject;
-        SimulateDictionaryBlockStore store = new(new BlockStore(new MemDb()));
+        SimulateDictionaryBlockStore store = new(TestTieredBlockDataStore.BlockStoreOver(new MemDb()));
 
         Assert.That(store.HasBlock(block.Number, block.Hash!), Is.False);
     }
@@ -53,7 +54,7 @@ public class SimulateDictionaryBlockStoreTests
     {
         Block simulated = Build.A.Block.WithNumber(1).WithExtraData([1]).TestObject;
         Block other = Build.A.Block.WithNumber(1).WithExtraData([2]).TestObject;
-        BlockStore baseStore = new(new MemDb());
+        BlockStore baseStore = TestTieredBlockDataStore.BlockStoreOver(new MemDb());
         if (inBase) baseStore.Insert(other);
         IBlockStore store = new SimulateDictionaryBlockStore(baseStore);
         store.Insert(simulated);
@@ -73,7 +74,7 @@ public class SimulateDictionaryBlockStoreTests
     public void DeleteRange_drops_only_the_covered_overlay_blocks()
     {
         Block[] blocks = [Build.A.Block.WithNumber(1).TestObject, Build.A.Block.WithNumber(2).TestObject, Build.A.Block.WithNumber(3).TestObject];
-        SimulateDictionaryBlockStore store = new(new BlockStore(new MemDb()));
+        SimulateDictionaryBlockStore store = new(TestTieredBlockDataStore.BlockStoreOver(new MemDb()));
         foreach (Block block in blocks) store.Insert(block);
 
         store.DeleteRange(2, 3);
@@ -87,7 +88,7 @@ public class SimulateDictionaryBlockStoreTests
         Block inBase = Build.A.Block.WithNumber(1).TestObject;
         Block cached = Build.A.Block.WithNumber(2).TestObject;
         Block missing = Build.A.Block.WithNumber(3).TestObject;
-        BlockStore baseStore = new(new MemDb());
+        BlockStore baseStore = TestTieredBlockDataStore.BlockStoreOver(new MemDb());
         baseStore.Insert(inBase);
         SimulateDictionaryBlockStore store = new(baseStore);
         store.Cache(cached);

@@ -82,13 +82,23 @@ public static unsafe partial class Bytes
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool AreEqual32(ref byte a, ref byte b)
-        => Unsafe.ReadUnaligned<Vector256<ulong>>(ref a) == Unsafe.ReadUnaligned<Vector256<ulong>>(ref b);
+        => Vector128.IsHardwareAccelerated
+            ? Unsafe.ReadUnaligned<Vector256<ulong>>(ref a) == Unsafe.ReadUnaligned<Vector256<ulong>>(ref b)
+            : ((Unsafe.ReadUnaligned<ulong>(ref a) ^ Unsafe.ReadUnaligned<ulong>(ref b))
+                | (Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref a, 8)) ^ Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref b, 8)))
+                | (Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref a, 16)) ^ Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref b, 16)))
+                | (Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref a, 24)) ^ Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref b, 24)))) == 0;
 
     /// <summary>Tests whether all 32 bytes at <paramref name="a"/> are zero.</summary>
     /// <remarks><inheritdoc cref="AreEqual32" path="/remarks"/></remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool IsZero32(ref byte a)
-        => Unsafe.ReadUnaligned<Vector256<byte>>(ref a) == default;
+        => Vector128.IsHardwareAccelerated
+            ? Unsafe.ReadUnaligned<Vector256<byte>>(ref a) == default
+            : (Unsafe.ReadUnaligned<ulong>(ref a)
+                | Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref a, 8))
+                | Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref a, 16))
+                | Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref a, 24))) == 0;
 
     /// <summary>Number of leading zero bytes in a 64-bit value; <c>8</c> when it is zero.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

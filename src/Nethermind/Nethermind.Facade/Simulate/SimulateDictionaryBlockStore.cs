@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Core;
+using Nethermind.Core.Buffers;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
 using Nethermind.Serialization.Rlp;
@@ -25,6 +27,9 @@ public class SimulateDictionaryBlockStore(IBlockStore baseBlockStore) : IBlockSt
     /// <remarks>Simulation builds blocks and never receives encoded bodies.</remarks>
     public void Insert(BlockHeader header, ReadOnlySpan<byte> body, WriteFlags writeFlags = WriteFlags.None) =>
         throw new NotSupportedException();
+
+    /// <remarks>Everything inserted is held in memory for the simulation only.</remarks>
+    public void Flush() { }
 
     public void DeleteRange(ulong fromInclusive, ulong toExclusive)
     {
@@ -57,13 +62,13 @@ public class SimulateDictionaryBlockStore(IBlockStore baseBlockStore) : IBlockSt
         return block;
     }
 
-    public byte[]? GetRlp(ulong blockNumber, Hash256 blockHash)
+    public MemoryManager<byte>? GetOwnedRlp(ulong blockNumber, Hash256 blockHash)
     {
         if (_blockDict.TryGetValue(blockHash, out Block? block))
         {
-            return _blockDecoder.Encode(block);
+            return ArrayMemoryManager.From(_blockDecoder.Encode(block));
         }
-        return baseBlockStore.GetRlp(blockNumber, blockHash);
+        return baseBlockStore.GetOwnedRlp(blockNumber, blockHash);
     }
 
     public ReceiptRecoveryBlock? GetReceiptRecoveryBlock(ulong blockNumber, Hash256 blockHash) =>

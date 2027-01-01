@@ -24,6 +24,11 @@ public class StateTestAssertFrameTests
         StateTestsRunner runner = new(WhenTrace.Never, traceMemory: false, traceStack: false, chainId: BlockchainIds.Mainnet, suppressOutput: true);
         EthereumTestResult result = await runner.RunSingleTestAsync(tests[0]);
 
-        Assert.That(result.Pass, Is.True, result.Error);
+        // A rejected transaction whose expected root is the pre-state still passes, with the rejection in Error.
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Pass, Is.True, result.Error);
+            Assert.That(result.Error, Is.Null);
+        }
     }
 }

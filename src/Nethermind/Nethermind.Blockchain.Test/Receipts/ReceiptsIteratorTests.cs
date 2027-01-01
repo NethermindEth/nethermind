@@ -200,11 +200,10 @@ public class ReceiptsIteratorTests
         }
         using IContainer container = CreateRecoveryContainer();
         IReceiptsRecovery recovery = container.Resolve<IReceiptsRecovery>();
-        using TestMemDb receiptDb = new();
         ReceiptsIterator iterator = recoveryMode == RecoveryMode.DeferredLog
-            ? new(span, receiptDb, _decoder.GetRefDecoder(span),
+            ? new(span, null, 0, _decoder.GetRefDecoder(span),
                 ((ReceiptsRecovery)recovery).CreateDeferredLogRecoveryContext(new TestBlockSource(GetRecoveryBlock)))
-            : new(span, receiptDb, static () => null, _decoder.GetRefDecoder(span), CreateLogRecoveryContext);
+            : new(span, null, 0, static () => null, _decoder.GetRefDecoder(span), CreateLogRecoveryContext);
 
         ReceiptRecoveryBlock GetRecoveryBlock() => fromEncoded
             ? blockDecoder.DecodeToReceiptRecoveryBlock(blockMemory, blockMemory!.Memory, RlpBehaviors.None)!.Value
@@ -313,8 +312,7 @@ public class ReceiptsIteratorTests
         CountingBlockSource source = new(block, fromEncoded);
         using IContainer container = CreateRecoveryContainer();
         ReceiptsRecovery recovery = (ReceiptsRecovery)container.Resolve<IReceiptsRecovery>();
-        using TestMemDb receiptDb = new();
-        ReceiptsIterator iterator = new(span, receiptDb, _decoder.GetRefDecoder(span),
+        ReceiptsIterator iterator = new(span, null, 0, _decoder.GetRefDecoder(span),
             recovery.CreateDeferredLogRecoveryContext(new TestBlockSource(source.GetBlock)));
 
         try
@@ -427,14 +425,13 @@ public class ReceiptsIteratorTests
     {
         using ArrayPoolSpan<byte> stream = _decoder.EncodeToArrayPoolSpan(receipts, RlpBehaviors.Storage);
         Span<byte> span = stream;
-        TestMemDb blockDb = new();
         ReceiptsRecovery recovery = new(
             new EthereumEcdsa(MainnetSpecProvider.Instance.ChainId),
             MainnetSpecProvider.Instance,
             false
         );
 
-        ReceiptsIterator iterator = new(span, blockDb, () => recovery.CreateRecoveryContext(new ReceiptRecoveryBlock(block)), _decoder.GetRefDecoder(span));
+        ReceiptsIterator iterator = new(span, null, 0, () => recovery.CreateRecoveryContext(new ReceiptRecoveryBlock(block)), _decoder.GetRefDecoder(span));
         return iterator;
     }
 

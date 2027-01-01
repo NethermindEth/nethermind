@@ -71,11 +71,17 @@ internal partial class StateProvider(ILogManager logManager, LocalMetrics metric
     private bool _needsStateRootUpdate;
     private IWorldStateScopeProvider.ICodeDb? _codeDb;
 
-    private IWorldStateScopeProvider.IScope Tree =>
-        _tree ?? throw new InvalidOperationException("State can only be used within a world-state scope.");
+    private IWorldStateScopeProvider.IScope Tree => _tree ?? ThrowOutsideScope();
 
-    private IWorldStateScopeProvider.ICodeDb CodeDb =>
-        _codeDb ?? throw new InvalidOperationException("Code storage can only be used within a world-state scope.");
+    private IWorldStateScopeProvider.ICodeDb CodeDb => _codeDb ?? ThrowCodeOutsideScope();
+
+    [DoesNotReturn, StackTraceHidden]
+    private static IWorldStateScopeProvider.IScope ThrowOutsideScope() =>
+        throw new InvalidOperationException("State can only be used within a world-state scope.");
+
+    [DoesNotReturn, StackTraceHidden]
+    private static IWorldStateScopeProvider.ICodeDb ThrowCodeOutsideScope() =>
+        throw new InvalidOperationException("Code storage can only be used within a world-state scope.");
 
     // Invalidates the front cache when a restore/commit/reset recycles the change stacks.
     private void InvalidateFrontCache() => _epoch++;
@@ -1074,13 +1080,14 @@ internal partial class StateProvider(ILogManager logManager, LocalMetrics metric
         {
             _metrics.IncrementStateTreeReads();
             Account? account = Tree.Get(address);
+            if (account is not null)
+            {
+                accountChanges = new(account, account);
+            }
+            return account;
+        }
 
-            accountChanges = new(account, account);
-        }
-        else
-        {
-            _metrics.IncrementStateTreeCacheHits();
-        }
+        _metrics.IncrementStateTreeCacheHits();
         return accountChanges.After;
     }
 
@@ -1203,7 +1210,7 @@ internal partial class StateProvider(ILogManager logManager, LocalMetrics metric
             ref Change last = ref CollectionsMarshal.AsSpan(_changes)[head];
             if (last.ChangeType == ChangeType.Update)
             {
-                last = new Change(address, touchedAccount, ChangeType.Update, last.PrevIdx);
+                last.Account = touchedAccount;
                 UpdateFrontCache(address, touchedAccount);
                 return;
             }
@@ -1349,17 +1356,17 @@ internal partial class StateProvider(ILogManager logManager, LocalMetrics metric
             => throw new InsufficientBalanceException(address);
     }
 
-    private readonly struct Change(Address address, Account? account, ChangeType type, int prevIdx)
+    private struct Change(Address address, Account? account, ChangeType type, int prevIdx)
     {
         public readonly Address Address = address;
-        public readonly Account? Account = account;
+        public Account? Account = account;
         public readonly ChangeType ChangeType = type;
 
         /// <summary>Index into <c>_changes</c> of the previous change for the same address, or -1 if none.</summary>
         public readonly int PrevIdx = prevIdx;
 
-        public bool IsNull => ChangeType == ChangeType.Null;
-        public Account RequiredAccount => Account ?? throw new InvalidOperationException($"{ChangeType} changes require an account value.");
+        public readonly bool IsNull => ChangeType == ChangeType.Null;
+        public readonly Account RequiredAccount => Account ?? throw new InvalidOperationException($"{ChangeType} changes require an account value.");
     }
 
     internal struct ChangeTrace(Account? before, Account? after)

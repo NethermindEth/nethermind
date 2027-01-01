@@ -33,6 +33,7 @@ using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.Precompiles;
 using Nethermind.Evm.State;
+using Nethermind.Evm.Test.Tracing;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Facade.Proxy.Models.Simulate;
@@ -134,13 +135,16 @@ public partial class FrameTxProcessorTests
         using GethLikeTxTrace trace = stateGasTracer.BuildResult();
         StateGasTrace gas = (StateGasTrace)trace.CustomTracerResult!.Value;
         bool hasRefund = clearStorage && !assertReverts;
+        ulong grossGas = gas.RegularGasUsed + gas.StateGasUsed;
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(FrameTxValidation.TryCalculateGasBudget(tx, Spec, out _, out ulong floorGas, out _), Is.True);
             Assert.That(tracer.TraceResult!.MaxUsedGas,
                 hasRefund ? Is.GreaterThan(tracer.TraceResult.GasUsed!) : Is.EqualTo(tracer.TraceResult.GasUsed));
-            Assert.That(gas.GasRefund, hasRefund ? Is.GreaterThan(0) : Is.Zero);
-            Assert.That(gas.GasRefund, Is.EqualTo(tracer.TraceResult.MaxUsedGas - tracer.TraceResult.GasUsed));
-            Assert.That(gas.GasRefund, Is.LessThanOrEqualTo(tracer.TraceResult.MaxUsedGas!.Value / RefundHelper.MaxRefundQuotientEIP3529));
+            // EIP-8141 applies the calldata floor after the EIP-3529 refund, which the state gas tracer reports in full.
+            Assert.That(gas.GasRefund, Is.EqualTo(hasRefund ? grossGas / RefundHelper.MaxRefundQuotientEIP3529 : 0));
+            Assert.That(tracer.TraceResult.MaxUsedGas, Is.EqualTo(grossGas));
+            Assert.That(tracer.TraceResult.GasUsed, Is.EqualTo(Math.Max(grossGas - gas.GasRefund, floorGas + gas.StateGasUsed)));
         }
     }
 
@@ -929,6 +933,69 @@ public partial class FrameTxProcessorTests
             Assert.That(_stateProvider.GetNonce(tcreated), Is.EqualTo(0UL), "EIP-8360 resets the nonce at the end of the frame tx");
             Assert.That(_stateProvider.IsContract(tcreated), Is.False, "EIP-8360 drops the code at the end of the frame tx");
         }
+    }
+
+    [Test]
+    public void Execute_TcreateTargetingSender_CollidesWhileAnotherAddressSucceeds()
+    {
+        Transaction tx = TcreateSenderTx(out Address other);
+        using GethLikeTxMemoryTracer tracer = new(tx, GethTraceOptions.Default);
+
+        Process(tx, tracer: tracer);
+
+        using GethLikeTxTrace trace = tracer.BuildResult();
+        int index = trace.Entries.FindLastIndex(entry => entry.Opcode == nameof(Instruction.TCREATE));
+        GethTxTraceEntry create = trace.Entries[index];
+        GethTxTraceEntry next = trace.Entries[index + 1];
+        GethTxTraceEntry stop = trace.Entries.Single(entry => entry.Opcode == nameof(Instruction.STOP));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(next.Depth, Is.EqualTo(create.Depth), "sender initcode must not run");
+            Assert.That(next.Gas, Is.EqualTo((create.Gas - create.GasCost - Eip8038Constants.WarmAccess) / 64), "only the EIP-150 reserve remains");
+            Assert.That(stop.GetStackWord(0), Is.EqualTo(AddressAsWord(other)), "other TCREATE result");
+            Assert.That(stop.GetStackWord(1), Is.EqualTo(UInt256.Zero), "sender TCREATE result");
+            Assert.That(stop.GetStackWord(2), Is.EqualTo((UInt256)ApproveCode(FrameFlags.ApproveExecution).Length), "other code size");
+            Assert.That(stop.GetStackWord(3), Is.EqualTo(UInt256.Zero), "sender code size before verification");
+        }
+    }
+
+    [Test]
+    public void Execute_TcreateTargetingSender_CannotApproveOrChargeThePayerOnReplay()
+    {
+        Transaction tx = TcreateSenderTx(out _);
+
+        TransactionResult first = Process(tx);
+        UInt256 afterFirst = _stateProvider.GetBalance(Recipient);
+        TransactionResult replay = Process(tx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(first.TransactionExecuted, Is.False);
+            Assert.That(first.Error, Is.EqualTo(TransactionResult.ErrorType.MalformedTransaction));
+            Assert.That(afterFirst, Is.EqualTo(1.Ether), "payer after first attempt");
+            Assert.That(replay.TransactionExecuted, Is.False);
+            Assert.That(replay.Error, Is.EqualTo(TransactionResult.ErrorType.MalformedTransaction));
+            Assert.That(_stateProvider.GetBalance(Recipient), Is.EqualTo(afterFirst), "payer after replay");
+        }
+    }
+
+    private Transaction TcreateSenderTx(out Address other)
+    {
+        UseBogotaWithEip8360();
+        byte[] init = Prepare.EvmCode.ForInitOf(ApproveCode(FrameFlags.ApproveExecution)).Done;
+        byte[] salt = new byte[32];
+        byte[] otherSalt = UInt256.One.ToBigEndian();
+        Address sender = ContractAddress.FromTransientCreate(Observer, salt, init);
+        other = ContractAddress.FromTransientCreate(Observer, otherSalt, init);
+        DeployContract(Observer, Prepare.EvmCode
+            .TCreate(init, otherSalt, 0).TCreate(init, salt, 0)
+            .PushData(other).Op(Instruction.EXTCODESIZE)
+            .PushData(sender).Op(Instruction.EXTCODESIZE).Op(Instruction.STOP).Done);
+        DeployContract(Recipient, ApproveCode(FrameFlags.ApprovePayment), 1.Ether);
+        Transaction tx = FrameTx(0, Frame(FrameMode.Default, target: Observer),
+            Frame(FrameMode.Verify, FrameFlags.ApproveExecution), Frame(FrameMode.Verify, FrameFlags.ApprovePayment, Recipient));
+        tx.SenderAddress = sender;
+        return tx;
     }
 
     // EIP-7851: a later frame follows the delegation an earlier one set with SETSELFDELEGATE; a reverted frame
@@ -2712,10 +2779,8 @@ public partial class FrameTxProcessorTests
         }
     }
 
-    /// <remarks>EIP-8250 prices <c>rlp(nonce_keys) || rlp(nonce_seq)</c> as transaction data and charges
-    /// <c>KEYED_NONCE_ACCESS_COST</c> per key. The baseline is standard-bound and the keyed transaction floor-bound,
-    /// so the extra gas is the floor charge for the added bytes plus the access cost, less the baseline's headroom
-    /// over its own floor.</remarks>
+    /// <remarks>Both transactions pay the EIP-8141 calldata floor. EIP-8250 adds the RLP-encoded nonce
+    /// calldata and one slot access per key.</remarks>
     [TestCaseSource(nameof(NonceCalldataCases))]
     public void Execute_KeyedNoncePayload_ChargesItsCalldataCost(UInt256[] nonceKeys, int nonceCalldataBytes)
     {
@@ -2734,13 +2799,10 @@ public partial class FrameTxProcessorTests
         CallOutputTracer keyedTracer = new();
         Assert.That(Process(keyed, tracer: keyedTracer).TransactionExecuted, Is.True);
 
-        ulong floorPerByte = spec.GasCosts.TxDataNonZeroMultiplier * spec.GasCosts.TotalCostFloorPerToken;
-        plainTx.FrameCalldataStats = FrameTxNonceCalldata.Measure(plainTx);
-        FrameTxValidation.TryCalculateGasBudget(plainTx, spec, out _, out ulong plainFloor, out _);
-        ulong baselineHeadroom = plain.GasSpent - plainFloor;
         // The plain transaction pays for its own nonce calldata too: the empty key set (0xc0) and nonce 0 (0x80).
         const int plainNonceCalldataBytes = 2;
-        Assert.That(keyedTracer.GasSpent - plain.GasSpent, Is.EqualTo((ulong)(nonceCalldataBytes - plainNonceCalldataBytes) * floorPerByte + (ulong)nonceKeys.Length * Eip8250Constants.KeyedNonceAccessCost - baselineHeadroom));
+        ulong extraCalldataGas = (ulong)(nonceCalldataBytes - plainNonceCalldataBytes) * Eip8141Constants.FloorGasPerByte;
+        Assert.That(keyedTracer.GasSpent - plain.GasSpent, Is.EqualTo(extraCalldataGas + (ulong)nonceKeys.Length * Eip8250Constants.KeyedNonceAccessCost));
     }
 
     /// <remarks>The transitions are independent, so an 8141-on / 8250-off window is representable; a key set
@@ -3978,21 +4040,15 @@ public partial class FrameTxProcessorTests
     }
 
     /// <summary>Difference in frame gas between two <c>DEFAULT</c> frames, isolating their entry charges.</summary>
-    /// <remarks>Both transactions also run a memory-expanding frame, so the execution side outweighs the calldata floor.</remarks>
-    private long EntryGasDelta(Address target, Address baseline)
+    private long EntryGasDelta(Address target, Address baseline) => EntryGas(target, 0) - EntryGas(baseline, 1);
+
+    private long EntryGas(Address target, ulong nonce)
     {
-        Address floorClearing = TestItem.Addresses[64];
-        DeployContract(floorClearing, Prepare.EvmCode.PushData(0xFFFF).Op(Instruction.MLOAD).Op(Instruction.POP).Op(Instruction.STOP).Done);
-
-        CallOutputTracer targetTracer = new();
-        Assert.That(Process(FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Default, target: floorClearing), Frame(FrameMode.Default, target: target)),
-            tracer: targetTracer).TransactionExecuted, Is.True);
-
-        CallOutputTracer baselineTracer = new();
-        Assert.That(Process(FrameTx(nonce: 1, SelfVerifyFrame(), Frame(FrameMode.Default, target: floorClearing), Frame(FrameMode.Default, target: baseline)),
-            tracer: baselineTracer).TransactionExecuted, Is.True);
-
-        return (long)targetTracer.GasSpent - (long)baselineTracer.GasSpent;
+        FrameReceiptTracer tracer = new();
+        Transaction tx = FrameTx(nonce, SelfVerifyFrame(), Frame(FrameMode.Default, target: target));
+        Assert.That(Process(tx, tracer: tracer).TransactionExecuted, Is.True);
+        TxFrameReceipt[] receipts = tracer.FrameReceipts ?? throw new AssertionException("Missing frame receipts");
+        return (long)receipts[1].ExecutionGasUsed;
     }
 
     /// <summary>A processor over a <see cref="TracedAccessWorldState"/> that generates a block access list.</summary>

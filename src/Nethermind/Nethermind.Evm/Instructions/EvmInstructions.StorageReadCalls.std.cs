@@ -33,7 +33,7 @@ public static partial class EvmInstructions
         result = default;
         // Traced calls run their frame, as do calls that could run out of gas part way: the frame needs at most the base
         // and a cold SLOAD.
-        if (typeof(TGasPolicy) != typeof(EthereumGasPolicy) || vm.HasFrameCodeRunner || TTracingInst.IsActive ||
+        if (typeof(TGasPolicy) != typeof(EthereumGasPolicy) || vm.HasExternalFrameCodeRunner || TTracingInst.IsActive ||
             vm.IsTracingActions || vm.IsTracingAccess || vm.IsTracingOpLevelStorage ||
             !(dataLength.IsUint64 && dataLength.u0 == 36) || vm.StorageReadCalls is not { } registry)
             return false;

@@ -257,6 +257,133 @@ public partial class RunnerProcessTests
         }
     }
 
+    [Test]
+    public async Task Unhandled_exception_reaches_the_console_and_the_log_file()
+    {
+        using TempPath dataDirectory = TempPath.GetTempDirectory();
+
+        string output = await Crash(dataDirectory.Path, string.Empty);
+
+        string log = File.ReadAllText(Path.Combine(dataDirectory.Path, "logs", "hoodi.log"));
+        using (Assert.EnterMultipleScope())
+        {
+            AssertReportedOnce(output);
+            AssertReportedOnce(log);
+            Assert.That(output, Does.Not.Contain("Too many open files"));
+        }
+
+        static void AssertReportedOnce(string text)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(CriticalError().Count(text), Is.EqualTo(1), text);
+                Assert.That(text, Does.Contain(CrashHook.ExceptionMessage));
+            }
+        }
+    }
+
+    [Test]
+    [Platform(Exclude = "Win")]
+    public async Task Unhandled_exception_with_no_file_descriptor_left_names_the_limit([Values] bool consoleBlocked)
+    {
+        const int maxOpenFiles = 2048;
+        using TempPath dataDirectory = TempPath.GetTempDirectory();
+
+        string request = consoleBlocked ? $"{CrashHook.BlockConsole}, {CrashHook.UseAllDescriptors}" : CrashHook.UseAllDescriptors;
+        string output = await Crash(dataDirectory.Path, request, maxOpenFiles);
+
+        // At the start of a line, unlike in the warning of the running process
+        Assert.That(output, Does.Match("(?m)^Too many open files: "));
+        if (OperatingSystem.IsLinux()) Assert.That(output, Does.Match($"(?m)^Too many open files: .*limit of {maxOpenFiles} open files"));
+    }
+
+    [Test]
+    [Platform(Exclude = "Win")]
+    public async Task Running_node_with_no_file_descriptor_left_warns_once()
+    {
+        const int maxOpenFiles = 2048;
+        const string warning = "The process can crash at any time. Too many open files: ";
+        using TempPath dataDirectory = TempPath.GetTempDirectory();
+        using RunnerProcess runner = await StartNodeWithCrashHook(dataDirectory.Path, $"{CrashHook.UseAllDescriptors}, {CrashHook.KeepRunning}", maxOpenFiles);
+
+        await runner.WaitForOutputAsync(warning);
+        // Enough for the next checks, which must not repeat the warning
+        await Task.Delay(TimeSpan.FromSeconds(5));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(runner.HasExited, Is.False, runner.Output);
+            Assert.That(runner.Output.Split(warning), Has.Length.EqualTo(2), runner.Output);
+            if (OperatingSystem.IsLinux()) Assert.That(runner.Output, Does.Contain($"limit of {maxOpenFiles} open files"));
+        }
+    }
+
+    [Test]
+    [Platform(Exclude = "Win")]
+    public async Task Warning_that_nobody_reads_does_not_keep_a_later_crash_from_the_log_file()
+    {
+        using TempPath dataDirectory = TempPath.GetTempDirectory();
+        string logFile = Path.Combine(dataDirectory.Path, "logs", "hoodi.log");
+        using RunnerProcess runner = await StartNodeWithCrashHook(dataDirectory.Path,
+            $"{CrashHook.BlockStandardError}, {CrashHook.UseAllDescriptors}, {CrashHook.ReturnDescriptors}", maxOpenFiles: 2048);
+
+        // The process does not exit, as the runtime also writes to the standard error
+        Assert.That(() => ReadLog(logFile), Does.Match(CriticalError()).And.Contain(CrashHook.ExceptionMessage).After(30).Seconds.PollEvery(200));
+
+        static string ReadLog(string path)
+        {
+            using StreamReader reader = new(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+            return reader.ReadToEnd();
+        }
+    }
+
+    /// <summary>Starts a node, makes it crash with an exception that nothing handles and returns its output.</summary>
+    private static async Task<string> Crash(string dataDirectory, string request, int? maxOpenFiles = null)
+    {
+        using RunnerProcess runner = await StartNodeWithCrashHook(dataDirectory, request, maxOpenFiles);
+
+        Assert.That(await runner.WaitForExitAsync(), Is.Not.EqualTo(ExitCodes.Ok), runner.Output);
+
+        return runner.Output;
+    }
+
+    private static async Task<RunnerProcess> StartNodeWithCrashHook(string dataDirectory, string request, int? maxOpenFiles)
+    {
+        bool keepsRunning = request.Contains(CrashHook.KeepRunning) || request.Contains(CrashHook.ReturnDescriptors);
+        string requestFile = Path.Combine(dataDirectory, "crash-request");
+        string startupHook = Path.Combine(dataDirectory, "CrashStartupHook.dll");
+        Directory.CreateDirectory(dataDirectory);
+        CrashHook.SaveStartupHook(startupHook);
+        RunnerProcess runner = StartIsolatedNodeWith(new Dictionary<string, string>
+        {
+            // Without descriptors, the runtime can end the process when it has to start its recompilation thread, so a node
+            // that keeps running is tested without it. The warning's retry under tiered compilation is checked by hand only
+            ["DOTNET_TieredCompilation"] = keepsRunning ? "0" : "1",
+            ["DOTNET_STARTUP_HOOKS"] = startupHook,
+            // Test runs with --crashdump pass this on to child processes; this crash is wanted and needs no dump
+            ["DOTNET_DbgEnableMiniDump"] = "0",
+            [CrashHook.RequestFileVariable] = requestFile
+        }, ["--data-dir", dataDirectory], maxOpenFiles: maxOpenFiles);
+
+        try
+        {
+            await runner.WaitForOutputAsync("Initialization Completed");
+            // Moved into place, so that the node cannot read it half written
+            File.WriteAllText($"{requestFile}.tmp", request);
+            File.Move($"{requestFile}.tmp", requestFile);
+
+            return runner;
+        }
+        catch
+        {
+            runner.Dispose();
+            throw;
+        }
+    }
+
+    [GeneratedRegex("A critical error has occurred")]
+    private static partial Regex CriticalError();
+
     /// <summary>Saves a plugin assembly whose plugin type lacks the members of <see cref="INethermindPlugin"/>, as if built against another version.</summary>
     private static void SaveIncompatiblePlugin(string directory, string name)
     {
@@ -272,7 +399,7 @@ public partial class RunnerProcessTests
         StartIsolatedNodeWith([], ["--data-dir", dataDirectory, .. additionalArguments]);
 
     /// <summary>Starts a node with no peers, no discovery and every listener on the loopback interface.</summary>
-    private static RunnerProcess StartIsolatedNodeWith(Dictionary<string, string> environment, string[] arguments, string? workingDirectory = null)
+    private static RunnerProcess StartIsolatedNodeWith(Dictionary<string, string> environment, string[] arguments, string? workingDirectory = null, int? maxOpenFiles = null)
     {
         string[] ports = FreePorts(3);
         string p2pPort = ports[0];
@@ -284,7 +411,7 @@ public partial class RunnerProcessTests
             "--Network.P2PPort", p2pPort, "--Network.DiscoveryPort", p2pPort,
             "--JsonRpc.Enabled", "false", "--JsonRpc.Port", ports[1], "--JsonRpc.EnginePort", ports[2],
             "--HealthChecks.Enabled", "false",
-            .. arguments], workingDirectory);
+            .. arguments], workingDirectory, maxOpenFiles);
     }
 
     private static async Task AssertStoppedWith(RunnerProcess runner, int expectedExitCode)
@@ -334,10 +461,16 @@ public partial class RunnerProcessTests
         {
         }
 
-        public RunnerProcess(Dictionary<string, string> environment, string[] args, string? workingDirectory = null)
+        public RunnerProcess(Dictionary<string, string> environment, string[] args, string? workingDirectory = null, int? maxOpenFiles = null)
         {
             string executable = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "nethermind.exe" : "nethermind");
             Assert.That(File.Exists(executable), $"The runner was not built next to the tests at {executable}");
+
+            if (maxOpenFiles is not null)
+            {
+                args = ["-c", $"ulimit -n {maxOpenFiles} && exec \"$0\" \"$@\"", executable, .. args];
+                executable = "/bin/sh";
+            }
 
             ProcessStartInfo startInfo = new(executable, args) { RedirectStandardOutput = true, RedirectStandardError = true };
             if (workingDirectory is not null) startInfo.WorkingDirectory = workingDirectory;

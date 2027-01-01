@@ -7,10 +7,11 @@ using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.X86;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
+using Nethermind.Int256;
 
 namespace Nethermind.Evm;
 
@@ -68,7 +69,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// <summary>Whether untraced dispatch tries <see cref="TryExecuteFast"/> before it hands the opcode to the plain handler.</summary>
         static virtual bool HasUntracedFastPath => false;
 
-        /// <summary>Runs the opcode's common case without an out-of-line call.</summary>
+        /// <summary>Runs the opcode's common case without entering the plain handler.</summary>
         /// <returns>
         /// <see langword="true"/> once the whole opcode has run; <see langword="false"/>, having changed nothing, when
         /// the case is not a common one, including every case that faults.
@@ -185,7 +186,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         if (spec.CLZEnabled)
             lookup[(int)Instruction.CLZ] = OpcodeHandler<CountLeadingZerosOpcode<TBodyTracing>, TTracingInst, TCancelable>();
 
-        lookup[(int)Instruction.KECCAK256] = OpcodeHandler<KeccakOpcode<TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.KECCAK256] = fastPaths && typeof(TTracingInst) == typeof(OffFlag)
+            ? OpcodeHandler<KeccakOpcode, TTracingInst, TCancelable>()
+            : OpcodeHandler<KeccakOpcode<TBodyTracing>, TTracingInst, TCancelable>();
         if (spec.IsEip8563Enabled)
             lookup[(int)Instruction.KECCAKF1600] = OpcodeHandler<KeccakF1600Opcode<TBodyTracing>, TTracingInst, TCancelable>();
 
@@ -198,15 +201,21 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ? OpcodeHandler<CallDataLoadOpcode<TBodyTracing, OnFlag>, TTracingInst, TCancelable>()
             : OpcodeHandler<CallDataLoadOpcode<TBodyTracing, OffFlag>, TTracingInst, TCancelable>();
         lookup[(int)Instruction.CALLDATASIZE] = OpcodeHandler<EnvUInt32Opcode<EvmInstructions.OpCallDataSize<TGasPolicy>, TBodyTracing>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.CALLDATACOPY] = OpcodeHandler<CallDataCopyOpcode<TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.CALLDATACOPY] = fastPaths && typeof(TTracingInst) == typeof(OffFlag)
+            ? OpcodeHandler<CallDataCopyOpcode, TTracingInst, TCancelable>()
+            : OpcodeHandler<CallDataCopyOpcode<TBodyTracing>, TTracingInst, TCancelable>();
         lookup[(int)Instruction.CODESIZE] = OpcodeHandler<CodeSizeOpcode<TBodyTracing>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.CODECOPY] = OpcodeHandler<CodeCopyOpcode<TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.CODECOPY] = fastPaths && typeof(TTracingInst) == typeof(OffFlag)
+            ? OpcodeHandler<CodeCopyOpcode<TBodyTracing, OnFlag>, TTracingInst, TCancelable>()
+            : OpcodeHandler<CodeCopyOpcode<TBodyTracing, OffFlag>, TTracingInst, TCancelable>();
         lookup[(int)Instruction.GASPRICE] = OpcodeHandler<BlkUInt256Opcode<EvmInstructions.OpGasPrice<TGasPolicy>, TBodyTracing>, TTracingInst, TCancelable>();
 
         if (spec.ReturnDataOpcodesEnabled)
         {
             lookup[(int)Instruction.RETURNDATASIZE] = OpcodeHandler<ReturnDataSizeOpcode<TBodyTracing>, TTracingInst, TCancelable>();
-            lookup[(int)Instruction.RETURNDATACOPY] = OpcodeHandler<ReturnDataCopyOpcode<TBodyTracing>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.RETURNDATACOPY] = fastPaths && typeof(TTracingInst) == typeof(OffFlag)
+                ? OpcodeHandler<ReturnDataCopyOpcode<TBodyTracing, OnFlag>, TTracingInst, TCancelable>()
+                : OpcodeHandler<ReturnDataCopyOpcode<TBodyTracing, OffFlag>, TTracingInst, TCancelable>();
         }
 
         lookup[(int)Instruction.BLOCKHASH] = spec.IsEip7709Enabled
@@ -382,6 +391,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         lookup[(int)Instruction.INVALID] = TerminatingOpcodeHandler<InvalidOpcode, TTracingInst, TCancelable>();
 
+        if (fastPaths && !opcodeHooks && !SpecFlags.Eip7979(spec))
+            ConfigureFastHandlers<TTracingInst, TCancelable>(lookup);
+
         ConfigureBuildHandlers<TTracingInst, TCancelable>(lookup, spec);
 
         // Only NativeAOT has fat function pointers.
@@ -393,6 +405,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         return lookup;
     }
+
+    static partial void ConfigureFastHandlers<TTracingInst, TCancelable>(
+        delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] lookup)
+        where TTracingInst : struct, IFlag
+        where TCancelable : struct, IFlag;
 
     /// <summary>Replaces entries of a freshly built table with handlers that only this build carries.</summary>
     static partial void ConfigureBuildHandlers<TTracingInst, TCancelable>(
@@ -1102,13 +1119,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         where TOpShift : struct, EvmInstructions.IOpShift
         where TTracingInst : struct, IFlag
     {
-        // ShiftCore's x86 Vector128 paired pop/push path retains its own checks and fallible status.
         public static bool CallsOutOfLine => true;
         public static bool HasCheckedBody
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            get => !TTracingInst.IsActive &&
-                !(Vector128.IsHardwareAccelerated && !Vector256.IsHardwareAccelerated && X86Base.IsSupported);
+            get => !TTracingInst.IsActive;
         }
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<TOpShift>(ref gas);
@@ -1161,6 +1176,48 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
             EvmInstructions.InstructionKeccakF1600<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
+    }
+
+    [SkipLocalsInit]
+    private readonly struct KeccakOpcode : IOpcodeBody
+    {
+        public static ulong? TraceGasCost => KeccakOpcode<OffFlag>.TraceGasCost;
+        public static int? TraceStackInputs => KeccakOpcode<OffFlag>.TraceStackInputs;
+        public static bool HasUntracedFastPath
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => !EvmPooledMemory.IsSwizzled && typeof(TGasPolicy) == typeof(GasPolicy.EthereumGasPolicy);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryExecuteFast(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state)
+        {
+            if (stack.Head < 2) return false;
+
+            ref UInt256 offset = ref Unsafe.As<byte, UInt256>(ref stack.PeekBytesByRefUnchecked());
+            ref UInt256 length = ref Unsafe.Subtract(ref offset, 1);
+            ulong count = length.u0;
+            // Subtract one word so 32 and 64 become 0 and 32. Mask out their only differing bit.
+            ulong invalid = unchecked(count - EvmStack.WordSize) & ~(ulong)EvmStack.WordSize;
+            invalid |= offset.u1 | offset.u2 | offset.u3 | (offset.u0 >> 32) | length.u1 | length.u2 | length.u3;
+            if (invalid != 0) return false;
+
+            ref ulong gasLeft = ref Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value;
+            ulong cost = GasCostOf.Sha3 + GasCostOf.Sha3Word * (count / EvmStack.WordSize);
+            if (gasLeft < cost) return false;
+
+            ref byte source = ref state.Memory.GetActiveInitializedRange(offset.u0, count);
+            if (Unsafe.IsNullRef(ref source)) return false;
+
+            gasLeft -= cost;
+            KeccakCache.ComputeTo(MemoryMarshal.CreateReadOnlySpan(ref source, (int)count), out ValueHash256 hash);
+            Unsafe.WriteUnaligned(ref Unsafe.As<UInt256, byte>(ref length), Unsafe.As<ValueHash256, EvmWord>(ref hash).ByteSwap());
+            stack.Head--;
+            return true;
+        }
+
+        public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
+            KeccakOpcode<OffFlag>.Execute(ref stack, ref gas, vm, ref programCounter);
     }
 
     [SkipLocalsInit]
@@ -1372,18 +1429,25 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static bool TryExecuteFast(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state)
         {
             ref ulong gasLeft = ref Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value;
-            if (stack.Head < 1 || gasLeft < GasPolicy.VeryLowGasCost.GasCost)
+            if (stack.Head < 1 || gasLeft < GasPolicy.VeryLowGasCost.GasCost || !TryLoad(ref stack))
                 return false;
 
+            gasLeft -= GasPolicy.VeryLowGasCost.GasCost;
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static bool TryLoad(ref EvmStack stack)
+        {
             ref byte slot = ref stack.PeekBytesByRefUnchecked();
-            ref ulong offsetSlot = ref Unsafe.As<byte, ulong>(ref slot);
-            ulong offset = offsetSlot;
-            ulong upper = Unsafe.Add(ref offsetSlot, 1) | Unsafe.Add(ref offsetSlot, 2) | Unsafe.Add(ref offsetSlot, 3);
+            ref readonly UInt256 address = ref Unsafe.As<byte, UInt256>(ref slot);
+            ulong offset = address.u0;
             nuint inputLength = (nuint)stack.InputDataLength;
-            if (upper != 0 || offset >= inputLength)
+            if (offset >= inputLength || (Vector256.IsHardwareAccelerated
+                ? (Unsafe.ReadUnaligned<Vector256<ulong>>(ref slot) & ~Vector256.CreateScalar(ulong.MaxValue)) != Vector256<ulong>.Zero
+                : !address.IsUint64))
             {
                 Unsafe.InitBlockUnaligned(ref slot, 0, EvmStack.WordSize);
-                gasLeft -= GasPolicy.VeryLowGasCost.GasCost;
                 return true;
             }
 
@@ -1394,7 +1458,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 ref Unsafe.As<byte, EvmWord>(ref slot),
                 ref Unsafe.Add(ref Unsafe.AsRef(in stack.InputData), (nuint)offset),
                 EvmStack.WordSize);
-            gasLeft -= GasPolicy.VeryLowGasCost.GasCost;
             return true;
         }
 
@@ -1410,6 +1473,67 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
             EvmInstructions.InstructionCallDataCopy<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
+    }
+
+    /// <summary>Copies a complete input range into the current backing store without leaving a gap.</summary>
+    /// <remarks>Keep the plain body separate so the JIT can inline its gas and padding paths on a miss.</remarks>
+    [SkipLocalsInit]
+    private readonly struct CallDataCopyOpcode : IOpcodeBody
+    {
+        public static ulong? TraceGasCost => CallDataCopyOpcode<OffFlag>.TraceGasCost;
+        public static int StackInputs => CallDataCopyOpcode<OffFlag>.StackInputs;
+        public static bool HasUntracedFastPath
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => !EvmPooledMemory.IsSwizzled && typeof(TGasPolicy) == typeof(GasPolicy.EthereumGasPolicy);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryExecuteFast(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state) =>
+            TryCopyRange(ref stack, ref gas, ref state, returnData: false);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static bool TryCopyRange(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state, bool returnData)
+        {
+            if (stack.Head < 3) return false;
+
+            ref UInt256 destination = ref Unsafe.As<byte, UInt256>(ref stack.PeekBytesByRefUnchecked());
+            ref UInt256 source = ref Unsafe.Subtract(ref destination, 1);
+            ref UInt256 length = ref Unsafe.Subtract(ref destination, 2);
+            ulong count = length.u0;
+            ulong inputLength = returnData ? (uint)state.Vm.ReturnDataBuffer.Length : (ulong)stack.InputDataLength;
+            ref ulong gasLeft = ref Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value;
+            if (returnData && count == 0)
+            {
+                // EIP-211 still checks the source offset for an empty copy. The destination is ignored.
+                if (gasLeft < GasCostOf.VeryLow || !length.IsZero || !source.IsUint64 || source.u0 > inputLength) return false;
+                gasLeft -= GasCostOf.VeryLow;
+                stack.Head -= 3;
+                return true;
+            }
+
+            if (unchecked(count - 1) >= inputLength) return false;
+            if (!CopyOperandsFitInt32(in destination, in source, in length) || source.u0 + count > inputLength) return false;
+
+            ulong cost = GasCostOf.VeryLow + GasCostOf.Memory * ((count + 31) / EvmStack.WordSize);
+            if (gasLeft < cost) return false;
+            ulong remaining = gasLeft - cost;
+            ulong expansion = state.Memory.GetRangeOverwriteCost(destination.u0, count);
+            if (remaining < expansion) return false;
+
+            ref byte input = ref returnData
+                ? ref MemoryMarshal.GetReference(state.Vm.ReturnDataBuffer.Span)
+                : ref Unsafe.AsRef(in stack.InputData);
+            gasLeft = remaining - expansion;
+            ref byte to = ref state.Memory.CommitRangeOverwrite(destination.u0, count);
+            ref byte from = ref Unsafe.Add(ref input, (nint)source.u0);
+            stack.Head -= 3;
+            MemoryMarshal.CreateReadOnlySpan(ref from, (int)count).CopyTo(MemoryMarshal.CreateSpan(ref to, (int)count));
+            return true;
+        }
+
+        public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
+            CallDataCopyOpcode<OffFlag>.Execute(ref stack, ref gas, vm, ref programCounter);
     }
 
     /// <summary>Pushes a non-negative native-width value.</summary>
@@ -1444,11 +1568,74 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 : EvmInstructions.InstructionCodeSize<TGasPolicy, TTracingInst>(ref stack, ref gas);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool CopyOperandsFitInt32(in UInt256 destination, in UInt256 source, in UInt256 length)
+    {
+        Debug.Assert(length.u0 <= int.MaxValue);
+        if (Vector256.IsHardwareAccelerated)
+        {
+            Vector256<ulong> combined = Vector256.LoadUnsafe(ref Unsafe.As<UInt256, ulong>(ref Unsafe.AsRef(in destination)))
+                | Vector256.LoadUnsafe(ref Unsafe.As<UInt256, ulong>(ref Unsafe.AsRef(in source)))
+                | Vector256.LoadUnsafe(ref Unsafe.As<UInt256, ulong>(ref Unsafe.AsRef(in length)));
+            return (combined & ~Vector256.CreateScalar((ulong)int.MaxValue)) == Vector256<ulong>.Zero;
+        }
+
+        return (length.u1 | length.u2 | length.u3 | source.u1 | source.u2 | source.u3
+            | destination.u1 | destination.u2 | destination.u3 | ((source.u0 | destination.u0) >> 31)) == 0;
+    }
+
+    /// <summary>Copies one word into active, initialized memory. Code reads are zero-padded and return data must contain the whole word.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryCopyWord(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state, bool returnData)
+    {
+        const ulong Cost = GasCostOf.VeryLow + GasCostOf.Memory;
+        ref ulong gasLeft = ref Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value;
+        if (stack.Head < 3 || gasLeft < Cost) return false;
+
+        ref UInt256 destination = ref Unsafe.As<byte, UInt256>(ref stack.PeekBytesByRefUnchecked());
+        ref UInt256 length = ref Unsafe.Subtract(ref destination, 2);
+        if (length.u0 != EvmStack.WordSize) return false;
+
+        ref UInt256 source = ref Unsafe.Subtract(ref destination, 1);
+        if (!CopyOperandsFitInt32(in destination, in source, in length)) return false;
+
+        if (returnData && source.u0 + EvmStack.WordSize > (ulong)state.Vm.ReturnDataBuffer.Length) return false;
+        ref byte to = ref state.Memory.GetActiveInitializedWord(destination.u0);
+        if (Unsafe.IsNullRef(ref to)) return false;
+
+        ref byte start = ref stack.Code;
+        if (returnData)
+        {
+            VirtualMachine<TGasPolicy> vm = state.Vm;
+            if (vm._returnDataScratch.GetRetainedSource(vm.ReturnDataBuffer) is not { } array) return false;
+            start = ref MemoryMarshal.GetArrayDataReference(array);
+        }
+
+        // The execution buffer includes a zero word after the last code byte.
+        ulong offset = returnData ? source.u0 : Math.Min(source.u0, (ulong)stack.CodeLength);
+        ref byte from = ref Unsafe.Add(ref start, (nint)offset);
+        MemoryMarshal.CreateReadOnlySpan(ref from, EvmStack.WordSize).CopyTo(MemoryMarshal.CreateSpan(ref to, EvmStack.WordSize));
+        gasLeft -= Cost;
+        stack.Head -= 3;
+        return true;
+    }
+
     [SkipLocalsInit]
-    private readonly struct CodeCopyOpcode<TTracingInst> : IOpcodeBody where TTracingInst : struct, IFlag
+    private readonly struct CodeCopyOpcode<TTracingInst, TFast> : IOpcodeBody
+        where TTracingInst : struct, IFlag
+        where TFast : struct, IFlag
     {
         public static ulong? TraceGasCost => GasPolicy.VeryLowGasCost.GasCost;
         public static int StackInputs => 3;
+        public static bool HasUntracedFastPath
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => TFast.IsActive && !TTracingInst.IsActive && !EvmPooledMemory.IsSwizzled && typeof(TGasPolicy) == typeof(GasPolicy.EthereumGasPolicy);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryExecuteFast(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state) =>
+            TryCopyWord(ref stack, ref gas, ref state, returnData: false);
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
             EvmInstructions.InstructionCodeCopy<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
@@ -1507,10 +1694,21 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     }
 
     [SkipLocalsInit]
-    private readonly struct ReturnDataCopyOpcode<TTracingInst> : IOpcodeBody where TTracingInst : struct, IFlag
+    private readonly struct ReturnDataCopyOpcode<TTracingInst, TFast> : IOpcodeBody
+        where TTracingInst : struct, IFlag
+        where TFast : struct, IFlag
     {
         public static ulong? TraceGasCost => GasPolicy.VeryLowGasCost.GasCost;
         public static int StackInputs => 3;
+        public static bool HasUntracedFastPath
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => TFast.IsActive && !TTracingInst.IsActive && !EvmPooledMemory.IsSwizzled && typeof(TGasPolicy) == typeof(GasPolicy.EthereumGasPolicy);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryExecuteFast(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state) =>
+            TryCopyWord(ref stack, ref gas, ref state, returnData: true);
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
             EvmInstructions.InstructionReturnDataCopy<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
@@ -1708,12 +1906,22 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
     }
 
-    /// <summary>MLOAD; with <typeparamref name="TFast"/>, untraced dispatch first tries a word inside the active, initialized memory.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool FitsMemoryOffset(ref ulong offset)
+    {
+        if (Vector256.IsHardwareAccelerated)
+        {
+            Vector256<ulong> word = Vector256.LoadUnsafe(ref offset);
+            return (word & ~Vector256.CreateScalar((ulong)uint.MaxValue)) == Vector256<ulong>.Zero;
+        }
+
+        return (Unsafe.Add(ref offset, 1) | Unsafe.Add(ref offset, 2) | Unsafe.Add(ref offset, 3) | (offset >> 32)) == 0;
+    }
+
+    /// <summary>Untraced MLOAD first tries a word inside active, initialized memory.</summary>
     /// <remarks>
-    /// Every other case - short gas or stack, a word that grows memory or lies past the initialized memory, an offset
-    /// of 2^32 or more - runs the plain handler. Loads rarely grow memory, and charging an expansion here would keep
-    /// enough values live to take callee-saved registers on every load. The fast path charges
-    /// <see cref="GasPolicy.EthereumGasPolicy"/>'s constant directly, so no other policy gets it.
+    /// The host handles expansion separately to keep its gas calculation off the common path.
+    /// Only <see cref="GasPolicy.EthereumGasPolicy"/> supports charging the constant directly.
     /// </remarks>
     [SkipLocalsInit]
     private readonly struct MLoadOpcode<TTracingInst, TFast> : IOpcodeBody
@@ -1737,7 +1945,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
             ref byte slot = ref stack.PeekBytesByRefUnchecked();
             ref ulong offset = ref Unsafe.As<byte, ulong>(ref slot);
-            if ((Unsafe.Add(ref offset, 1) | Unsafe.Add(ref offset, 2) | Unsafe.Add(ref offset, 3) | (offset >> 32)) != 0)
+            if (!FitsMemoryOffset(ref offset))
                 return false;
 
             ref byte source = ref state.Memory.GetActiveInitializedWord(offset);
@@ -1748,7 +1956,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if (EvmPooledMemory.IsSwizzled)
                 SwizzledMemory.LoadWord(ref Unsafe.As<byte, ulong>(ref slot), ref source);
             else
-                Unsafe.WriteUnaligned(ref slot, Unsafe.ReadUnaligned<EvmWord>(ref source).ByteSwap());
+                EvmStack.WriteReversedWord(ref slot, ref source);
             gasLeft -= GasPolicy.VeryLowGasCost.GasCost;
             return true;
         }
@@ -1757,12 +1965,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             EvmInstructions.InstructionMLoad<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
     }
 
-    /// <summary>MSTORE; with <typeparamref name="TFast"/>, untraced dispatch first tries a word that needs no clearing and no new backing.</summary>
+    /// <summary>With <typeparamref name="TFast"/>, untraced MSTORE first tries a word in the current backing.</summary>
     /// <remarks>
-    /// Such a word starts inside the initialized memory, so this covers memory growing a word at a time as well. Every
-    /// other case - short gas or stack, a word that leaves a gap or outgrows the backing, an offset of 2^32 or more,
-    /// which runs out of gas - runs the plain handler. The fast path charges <see cref="GasPolicy.EthereumGasPolicy"/>'s
-    /// constant and memory expansion directly, so no other policy gets it.
+    /// This includes appending a word. The host also clears gaps of up to eight words below the store.
+    /// Other gaps, short gas or stack, a word that outgrows the backing or an offset of 2^32 or more run the plain
+    /// handler. The fast path charges <see cref="GasPolicy.EthereumGasPolicy"/>'s constant and memory expansion
+    /// directly, so no other policy gets it.
     /// </remarks>
     [SkipLocalsInit]
     private readonly struct MStoreOpcode<TTracingInst, TFast> : IOpcodeBody
@@ -1785,23 +1993,18 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 return false;
 
             ref ulong offset = ref Unsafe.As<byte, ulong>(ref stack.PeekBytesByRefUnchecked());
-            if ((Unsafe.Add(ref offset, 1) | Unsafe.Add(ref offset, 2) | Unsafe.Add(ref offset, 3) | (offset >> 32)) != 0)
+            if (!FitsMemoryOffset(ref offset))
                 return false;
 
-            ulong expansionCost = state.Memory.GetWordOverwriteCost(offset);
-            if (gasLeft - GasPolicy.VeryLowGasCost.GasCost < expansionCost)
-                return false;
+            ref byte destination = ref state.Memory.TryReserveStoreWord(offset, ref gasLeft);
+            if (Unsafe.IsNullRef(ref destination)) return false;
 
-            gasLeft -= GasPolicy.VeryLowGasCost.GasCost + expansionCost;
-            // The slot and the memory are found again after the charge rather than held through it, where each would
-            // take a callee-saved register; the charge writes through a reference, so the JIT reloads them.
-            ref byte top = ref stack.PeekBytesByRefUnchecked();
-            ref byte destination = ref state.Memory.CommitWordOverwrite(Unsafe.As<byte, ulong>(ref top));
+            ref byte top = ref Unsafe.As<ulong, byte>(ref offset);
             // The value sits below the offset in limb layout; memory holds it big-endian, or swizzled.
             if (EvmPooledMemory.IsSwizzled)
                 SwizzledMemory.StoreWord(ref destination, ref Unsafe.As<byte, ulong>(ref top));
             else
-                Unsafe.WriteUnaligned(ref destination, Unsafe.ReadUnaligned<EvmWord>(ref Unsafe.Subtract(ref top, EvmStack.WordSize)).ByteSwap());
+                EvmStack.WriteReversedWord(ref destination, ref Unsafe.Subtract(ref top, EvmStack.WordSize));
             stack.Head -= 2;
             return true;
         }
@@ -1837,7 +2040,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 return false;
 
             ref ulong offset = ref Unsafe.As<byte, ulong>(ref stack.PeekBytesByRefUnchecked());
-            if ((Unsafe.Add(ref offset, 1) | Unsafe.Add(ref offset, 2) | Unsafe.Add(ref offset, 3) | (offset >> 32)) != 0)
+            if (!FitsMemoryOffset(ref offset))
                 return false;
 
             ref byte target = ref state.Memory.GetActiveInitializedByte(offset);
@@ -1976,6 +2179,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<GasPolicy.BaseGasCost>(ref gas);
+        public static ulong FixedGasCost => GasPolicy.BaseGasCost.GasCost;
         public static ulong? TraceGasCost => GasPolicy.BaseGasCost.GasCost;
         public static int StackGrowth => 1;
 
@@ -2087,26 +2291,39 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if (stack.Head < 3)
                 return false;
 
-            ref byte top = ref stack.PeekBytesByRefUnchecked();
-            ref ulong destination = ref Unsafe.As<byte, ulong>(ref top);
-            ref ulong source = ref Unsafe.As<byte, ulong>(ref Unsafe.Subtract(ref top, EvmStack.WordSize));
-            ref ulong length = ref Unsafe.As<byte, ulong>(ref Unsafe.Subtract(ref top, 2 * EvmStack.WordSize));
-            ulong high = Unsafe.Add(ref destination, 1) | Unsafe.Add(ref destination, 2) | Unsafe.Add(ref destination, 3) | (destination >> 32)
-                | Unsafe.Add(ref source, 1) | Unsafe.Add(ref source, 2) | Unsafe.Add(ref source, 3) | (source >> 32)
-                | Unsafe.Add(ref length, 1) | Unsafe.Add(ref length, 2) | Unsafe.Add(ref length, 3);
-            ulong count = length;
+            ref UInt256 destination = ref Unsafe.As<byte, UInt256>(ref stack.PeekBytesByRefUnchecked());
+            ref UInt256 source = ref Unsafe.Subtract(ref destination, 1);
+            ref UInt256 length = ref Unsafe.Subtract(ref destination, 2);
+            ulong count = length.u0;
+            if (count > MaxFastLength) return false;
+
             ulong cost = GasCostOf.VeryLow + GasCostOf.VeryLow * ((count + 31) / 32);
-            if (high != 0 || count - 1 >= MaxFastLength || gasLeft < cost)
-                return false;
+            if (gasLeft < cost) return false;
 
-            ref byte from = ref memory.GetActiveInitializedRange(source, count);
-            ref byte to = ref memory.GetActiveInitializedRange(destination, count);
-            if (Unsafe.IsNullRef(ref from) || Unsafe.IsNullRef(ref to))
-                return false;
+            // A zero length ignores both offsets, even when they do not fit a native word.
+            bool empty = Vector256.IsHardwareAccelerated ? length.IsZero : (length.u1 | length.u2 | length.u3 | count) == 0;
+            if (!empty)
+            {
+                // Array offsets fit in 31 bits, so the end of either range fits in 32.
+                if (!CopyOperandsFitInt32(in destination, in source, in length)) return false;
+                ulong src = source.u0;
+                ulong dst = destination.u0;
 
-            // Overlapping ranges copy as MCOPY specifies: as if through an intermediate buffer.
-            MemoryMarshal.CreateReadOnlySpan(ref from, (int)count).CopyTo(MemoryMarshal.CreateSpan(ref to, (int)count));
-            gasLeft -= cost;
+                // Active and initialized memory are both prefixes. Checking the later range covers both.
+                ref byte start = ref memory.GetActiveInitializedRange(0, Math.Max(src, dst) + count);
+                if (Unsafe.IsNullRef(ref start)) return false;
+
+                gasLeft -= cost;
+                ref byte from = ref Unsafe.Add(ref start, (nint)src);
+                ref byte to = ref Unsafe.Add(ref start, (nint)dst);
+                // Overlapping ranges copy as MCOPY specifies: as if through an intermediate buffer.
+                MemoryMarshal.CreateReadOnlySpan(ref from, (int)count).CopyTo(MemoryMarshal.CreateSpan(ref to, (int)count));
+            }
+            else
+            {
+                gasLeft -= GasCostOf.VeryLow;
+            }
+
             stack.Head -= 3;
             return true;
         }
@@ -2179,12 +2396,22 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static ulong? TraceGasCost => GasPolicy.VeryLowGasCost.GasCost;
         public static int StackGrowth => 1;
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter)
         {
             if (!HasCheckedBody)
                 return EvmInstructions.InstructionPush<TGasPolicy, TOpCount, TTracingInst>(ref stack, ref gas, ref programCounter);
 
-            _ = TOpCount.Push<TTracingInst, OffFlag, OffFlag>(ref stack, programCounter);
+            if (DispatchFlags.UntracedFastPaths && TOpCount.Count is 3 or 5 or 6 or 7)
+            {
+                // Execution padding makes the full load safe even for a truncated PUSH. Discard any following code.
+                ulong word = Bytes.Bswap64(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref stack.Code, programCounter)));
+                _ = stack.PushUInt64<OffFlag, OffFlag>(word >> ((sizeof(ulong) - TOpCount.Count) * 8));
+            }
+            else
+            {
+                _ = TOpCount.Push<TTracingInst, OffFlag, OffFlag>(ref stack, programCounter);
+            }
             programCounter += TOpCount.Count;
             return EvmExceptionType.None;
         }

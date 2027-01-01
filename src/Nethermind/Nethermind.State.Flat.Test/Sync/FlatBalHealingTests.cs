@@ -52,7 +52,7 @@ public class FlatBalHealingTests
         _reassembler = new TrieReassembler(_persistence, LimboLogs.Instance);
         _codeDb = new TestMemDb();
         _balDb = new MemDb();
-        _balStore = new BlockAccessListStore(_balDb);
+        _balStore = new BlockAccessListStore(TestTieredBlockDataStore.DatabaseOnly(_balDb));
         _blockTree = Substitute.For<IBlockTree>();
         _syncStore = Substitute.For<ITreeSyncStore>();
         _codeRecovery = Substitute.For<ICodeRecovery>();
@@ -80,6 +80,18 @@ public class FlatBalHealingTests
 
         Assert.That(result, Is.True);
         _syncStore.Received(1).FinalizeSync(lastPivot);
+    }
+
+    [Test]
+    public void Code_is_durable_before_the_sync_is_finalized()
+    {
+        BlockHeader pivot = Pivot(10, TestItem.KeccakA);
+        int flushesBefore = 0;
+        _syncStore.When(store => store.FinalizeSync(pivot)).Do(_ => flushesBefore = _codeDb.FlushCount);
+
+        _healing.FinalizeSync(pivot);
+
+        Assert.That(flushesBefore, Is.EqualTo(1));
     }
 
     [Test]

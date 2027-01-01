@@ -26,6 +26,7 @@ using Nethermind.Synchronization.Peers.AllocationStrategies;
 using Nethermind.Synchronization.Reporting;
 using NSubstitute;
 using NUnit.Framework;
+using Nethermind.Core.Test;
 
 namespace Nethermind.Synchronization.Test;
 
@@ -37,7 +38,7 @@ public class ReceiptSyncFeedTests
     private ReceiptsSyncFeed _feed;
     private ISyncConfig _syncConfig;
     private Block _pivotBlock;
-    private InMemoryReceiptStorage _syncingFromReceiptStore;
+    private PersistentReceiptStorage _syncingFromReceiptStore;
     private IReceiptStorage _receiptStorage;
     private ISyncPeerPool _syncPeerPool;
     private IHistoryPruner _historyPruner;
@@ -45,14 +46,14 @@ public class ReceiptSyncFeedTests
     [SetUp]
     public void Setup()
     {
-        _syncingFromReceiptStore = new InMemoryReceiptStorage();
+        _syncingFromReceiptStore = TestPersistentReceiptStorage.Create();
         _syncingFromBlockTree = Build.A.BlockTree()
             .WithTransactions(_syncingFromReceiptStore)
             .OfChainLength(100)
             .TestObject;
 
         _receiptStorage = Substitute.For<IReceiptStorage>();
-        _syncingToBlockStore = new BlockStore(new MemDb());
+        _syncingToBlockStore = TestTieredBlockDataStore.BlockStoreOver(new MemDb());
         _syncingToBlockTree = Build.A.BlockTree()
             .WithBlockStore(_syncingToBlockStore)
             .TestObject;
@@ -103,7 +104,7 @@ public class ReceiptSyncFeedTests
         _feed.InitializeFeed();
 
         using ReceiptsSyncBatch req = (await _feed.PrepareRequest())!;
-        req.Response = req.Infos.Take(8).Select(info => _syncingFromReceiptStore.Get(info!.BlockHash)).ToPooledList(8)!;
+        req.Response = req.Infos.Take(8).Select(info => _syncingFromReceiptStore.Get(_syncingFromBlockTree.FindBlock(info!.BlockHash, BlockTreeLookupOptions.None)!)).ToPooledList(8)!;
 
         IReceiptsInsertBatch insertBatch = Substitute.For<IReceiptsInsertBatch>();
         _receiptStorage.StartInsertBatch().Returns(insertBatch);
@@ -128,7 +129,7 @@ public class ReceiptSyncFeedTests
         _feed.InitializeFeed();
 
         using ReceiptsSyncBatch req = (await _feed.PrepareRequest())!;
-        req.Response = req.Infos.Take(8).Select(info => _syncingFromReceiptStore.Get(info!.BlockHash)).ToPooledList(8)!;
+        req.Response = req.Infos.Take(8).Select(info => _syncingFromReceiptStore.Get(_syncingFromBlockTree.FindBlock(info!.BlockHash, BlockTreeLookupOptions.None)!)).ToPooledList(8)!;
 
         IReceiptsInsertBatch insertBatch = Substitute.For<IReceiptsInsertBatch>();
         _receiptStorage.StartInsertBatch().Returns(insertBatch);
@@ -153,7 +154,7 @@ public class ReceiptSyncFeedTests
         _feed.InitializeFeed();
 
         using ReceiptsSyncBatch req = (await _feed.PrepareRequest())!;
-        req.Response = req.Infos.Take(8).Select(info => _syncingFromReceiptStore.Get(info!.BlockHash)).ToPooledList(8)!;
+        req.Response = req.Infos.Take(8).Select(info => _syncingFromReceiptStore.Get(_syncingFromBlockTree.FindBlock(info!.BlockHash, BlockTreeLookupOptions.None)!)).ToPooledList(8)!;
 
         IReceiptsInsertBatch insertBatch = Substitute.For<IReceiptsInsertBatch>();
         _receiptStorage.StartInsertBatch().Returns(insertBatch);

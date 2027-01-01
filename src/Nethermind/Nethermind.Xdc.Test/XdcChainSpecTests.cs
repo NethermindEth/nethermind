@@ -212,6 +212,47 @@ public class XdcChainSpecTests
             Assert.That(() => loader.Load(stream), Throws.TypeOf<InvalidDataException>().With.Message.Contains("Unsupported fork ordering"));
     }
 
+    [Test]
+    public void Foundation_wallet_and_validator_order_forks_activate_at_their_blocks()
+    {
+        ChainSpec chainSpec = LoadTestnetWith(("TIPFoundationWallet", 90_000_000UL), ("newFoundationWalletAddr", NewFoundationWallet), ("TIPValidatorOrder", 91_000_000UL));
+        XdcChainSpecEngineParameters parameters = EngineParameters(chainSpec);
+        XdcChainSpecBasedSpecProvider specProvider = new(chainSpec, parameters, LimboLogs.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(specProvider.GetXdcSpec(89_999_999UL).FoundationWallet, Is.EqualTo(parameters.FoundationWalletAddr));
+            Assert.That(specProvider.GetXdcSpec(90_000_000UL).FoundationWallet, Is.EqualTo(new Address(NewFoundationWallet)));
+            Assert.That(specProvider.GetXdcSpec(90_999_999UL).IsTipValidatorOrderEnabled, Is.False);
+            Assert.That(specProvider.GetXdcSpec(91_000_000UL).IsTipValidatorOrderEnabled, Is.True);
+        }
+    }
+
+    // The proportional reward fork is at 84,733,000 and the current foundation wallet is 0x7462...cd5c.
+    [TestCase(84_733_000UL, NewFoundationWallet, true)]
+    [TestCase(84_732_999UL, NewFoundationWallet, false)]
+    [TestCase(90_000_000UL, null, false)]
+    [TestCase(90_000_000UL, "0x0000000000000000000000000000000000000000", false)]
+    [TestCase(90_000_000UL, "0x746249c61f5832c5eed53172776b460491bdcd5c", false)]
+    public void Foundation_wallet_fork_requires_a_new_address_and_the_reference_order(ulong block, string? newWallet, bool valid) =>
+        Assert.That(() => LoadTestnetWith(("TIPFoundationWallet", block), ("newFoundationWalletAddr", newWallet)),
+            valid ? Throws.Nothing : Throws.TypeOf<InvalidDataException>());
+
+    private const string NewFoundationWallet = "0x00000000000000000000000000000000000000f1";
+
+    private static ChainSpec LoadTestnetWith(params (string Name, JsonNode? Value)[] engineParameters)
+    {
+        JsonNode chainSpec = JsonNode.Parse(File.ReadAllText(Path.Combine(TestContext.CurrentContext.TestDirectory, "chainspec", "xdc-testnet.json")))!;
+        JsonObject target = chainSpec["engine"]![XdcConstants.XDPoS]!["params"]!.AsObject();
+        foreach ((string name, JsonNode? value) in engineParameters)
+        {
+            if (value is not null) target[name] = value;
+        }
+
+        using MemoryStream stream = new(Encoding.UTF8.GetBytes(chainSpec.ToJsonString()));
+        return new ChainSpecLoader(new EthereumJsonSerializer(), LimboLogs.Instance).Load(stream);
+    }
+
     private static ChainSpec LoadChainSpec(string chainSpecFile) =>
         new ChainSpecFileLoader(new EthereumJsonSerializer(), LimboLogs.Instance).LoadEmbeddedOrFromFile(chainSpecFile);
 

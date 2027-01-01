@@ -23,7 +23,7 @@ namespace Nethermind.Evm;
 /// paying cold access for that code, and earlier transactions cannot fill the cap to leave a later one without retention.
 /// The process-wide cache is probed first, so a block it serves pays nothing here.
 /// </remarks>
-public sealed class BlockCodeCache : ICodeCache
+public sealed partial class BlockCodeCache : ICodeCache
 {
     /// <summary>The default cap on retained memory: about 14k contracts of 64 KiB.</summary>
     public static readonly long DefaultMaxBytes = 1.GiB;
@@ -86,11 +86,15 @@ public sealed class BlockCodeCache : ICodeCache
         return entry.Code;
     }
 
+    static partial void AddDispatchMapCharge(int codeLength, ref long charge);
+
     public void Set(in ValueHash256 codeHash, CodeInfo codeInfo)
     {
         _inner.Set(in codeHash, codeInfo);
 
-        // Another transaction missing on the same code may have loaded it first.
+        // Read the budget before looking up the key. A concurrent load could otherwise fill
+        // the cache with this entry between the miss and the budget check, causing a needless eviction.
+        long retainedBytes = Volatile.Read(ref _retained.Bytes);
         if (_retained.Code.TryGetValue(codeHash, out Entry? loaded))
         {
             Record(loaded);
@@ -99,8 +103,9 @@ public sealed class BlockCodeCache : ICodeCache
 
         // Racing loads may each pass the check, overshooting the cap by at most one code per thread.
         long charge = codeInfo.CodeLength + (codeInfo.CodeLength >> 3) + EntryOverheadBytes;
+        AddDispatchMapCharge(codeInfo.CodeLength, ref charge);
         long transaction = _currentTransaction;
-        if (Volatile.Read(ref _retained.Bytes) + charge > _maxBytes && (transaction == 0 || !_retained.TryMakeRoom(charge, _maxBytes)))
+        if (retainedBytes + charge > _maxBytes && (transaction == 0 || !_retained.TryMakeRoom(charge, _maxBytes)))
         {
             return;
         }
@@ -174,7 +179,8 @@ public sealed class BlockCodeCache : ICodeCache
         public readonly ValueHash256 Hash = hash;
         public readonly CodeInfo Code = code;
         public readonly long Charge = charge;
-        public readonly object Block = block;
+        // The queue lock protects this marker. An entry selected for eviction no longer belongs to the block.
+        public object? Block = block;
 
         /// <summary>The latest transaction to use the code, or 0 if only code outside a transaction has.</summary>
         public long Transaction = transaction;
@@ -185,7 +191,9 @@ public sealed class BlockCodeCache : ICodeCache
 
     private sealed class Retained
     {
-        public readonly ConcurrentDictionary<ValueHash256, Entry> Code = new();
+        // Clear retains every lock added on growth. Keep the stripe count fixed across blocks.
+        public readonly ConcurrentDictionary<ValueHash256, Entry> Code =
+            new(concurrencyLevel: Math.Max(Environment.ProcessorCount, 16), capacity: 1_024);
 
         /// <summary>Entries with the stamp each had when its user finished, or 0 when loaded outside a transaction, oldest first from <see cref="_evictableHead"/>.</summary>
         /// <remarks>
@@ -209,7 +217,8 @@ public sealed class BlockCodeCache : ICodeCache
         {
             lock (_evictable)
             {
-                _evictable.Add((entry, 0));
+                // A transaction can stamp and even evict a warmer's entry before the warmer queues it.
+                if (entry.Block == _block && entry.Transaction == 0) _evictable.Add((entry, 0));
             }
         }
 
@@ -244,25 +253,29 @@ public sealed class BlockCodeCache : ICodeCache
             }
         }
 
-        private bool TryDequeue(out (Entry Entry, long Stamp) queued)
+        private Entry? DequeueEvictable()
         {
             lock (_evictable)
             {
-                if (_evictableHead == _evictable.Count)
+                while (_evictableHead < _evictable.Count)
                 {
-                    queued = default;
-                    return false;
+                    (Entry entry, long stamp) = _evictable[_evictableHead];
+                    _evictable[_evictableHead++] = default;
+                    if (_evictableHead == _evictable.Count)
+                    {
+                        _evictable.Clear();
+                        _evictableHead = 0;
+                    }
+
+                    if (entry.Transaction == stamp)
+                    {
+                        // A hit racing removal can still stamp this entry. Prevent it from queuing the evicted code again.
+                        entry.Block = null;
+                        return entry;
+                    }
                 }
 
-                queued = _evictable[_evictableHead];
-                _evictable[_evictableHead++] = default;
-                if (_evictableHead == _evictable.Count)
-                {
-                    _evictable.Clear();
-                    _evictableHead = 0;
-                }
-
-                return true;
+                return null;
             }
         }
 
@@ -270,14 +283,12 @@ public sealed class BlockCodeCache : ICodeCache
         /// <returns>Whether <paramref name="charge"/> now fits under <paramref name="maxBytes"/>.</returns>
         public bool TryMakeRoom(long charge, long maxBytes)
         {
-            if (!_sweepLock.TryEnter()) return false;
+            if (charge > maxBytes || !_sweepLock.TryEnter()) return false;
             try
             {
-                // A hit can still stamp an entry after the loop reads it; that entry is evicted and its transaction reloads it once.
-                while (Volatile.Read(ref Bytes) + charge > maxBytes && TryDequeue(out (Entry Entry, long Stamp) queued))
+                while (Volatile.Read(ref Bytes) + charge > maxBytes && DequeueEvictable() is { } entry)
                 {
-                    Entry entry = queued.Entry;
-                    if (entry.Transaction == queued.Stamp && Code.TryRemove(new KeyValuePair<ValueHash256, Entry>(entry.Hash, entry)))
+                    if (Code.TryRemove(new KeyValuePair<ValueHash256, Entry>(entry.Hash, entry)))
                     {
                         Interlocked.Add(ref Bytes, -entry.Charge);
                     }

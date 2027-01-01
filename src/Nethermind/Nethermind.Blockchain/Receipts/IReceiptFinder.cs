@@ -25,7 +25,6 @@ namespace Nethermind.Blockchain.Receipts
         Hash256? FindBlockHash(Hash256 txHash);
         TxReceipt[] Get(Block block, bool recover = true, bool recoverSender = true);
         TxReceipt[] Get(Hash256 blockHash, bool recover = true);
-        bool CanGetReceiptsByHash(ulong blockNumber);
         bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator);
 
         /// <summary>Adds the stored receipts of a block, as a receipts message carries them, without decoding them.</summary>

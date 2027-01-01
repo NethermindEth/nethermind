@@ -4,6 +4,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Threading;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Int256;
@@ -20,6 +21,11 @@ public static class FrameTxValidation
     public const string FeeTooHigh = "frame transaction max_fee and max_priority_fee_per_gas must be less than 2^128";
     /// <summary>The largest <c>max_fee</c> and <c>max_priority_fee_per_gas</c> a frame transaction may name.</summary>
     public static readonly UInt256 MaxAllowedFee = new(ulong.MaxValue, ulong.MaxValue);
+
+    /// <summary>Whether <c>max_fee</c> and <c>max_priority_fee_per_gas</c> of <paramref name="transaction"/> both fit in 128 bits.</summary>
+    public static bool AreFeesBelow2To128(Transaction transaction) =>
+        transaction.MaxFee <= MaxAllowedFee && transaction.MaxPriorityFeePerGas <= MaxAllowedFee;
+
     public const string InvalidMode = "frame mode must be DEFAULT, VERIFY, SENDER, ASSERT, or PROOF";
     public const string AssertFrameNotTrailing = "ASSERT frames must form a trailing suffix of the frame list";
     public const string AssertFrameNotEnabled = "ASSERT frames are not enabled";
@@ -91,7 +97,7 @@ public static class FrameTxValidation
             return false;
         }
 
-        if (!IsBelow2To128(transaction.MaxFee) || !IsBelow2To128(transaction.MaxPriorityFeePerGas))
+        if (!AreFeesBelow2To128(transaction))
         {
             error = FeeTooHigh;
             return false;
@@ -228,8 +234,6 @@ public static class FrameTxValidation
         // are enforced by FrameTxFieldsTxValidator rather than in this stateless check.
         return true;
 
-        static bool IsBelow2To128(in UInt256 value) => value <= MaxAllowedFee;
-
         static bool BelongsToAtomicBatch(TxFrame[] frames, int i) =>
             (frames[i].Flags & FrameFlags.AtomicBatch) != 0
             || (i > 0 && (frames[i - 1].Flags & FrameFlags.AtomicBatch) != 0);
@@ -242,10 +246,36 @@ public static class FrameTxValidation
         error = index > 0 && !frames[index - 1].IsProof ? ProofFrameNotLeading
             : frame.Flags != 0 ? InvalidFlags
             : frame.StateGasLimit != 0 ? ProofFrameWithStateGas
-            : !frame.HasClaim ? ProofFrameWithoutClaim
-            : frame.GetProofKey().IndexOfAnyExcept((byte)0) < 0 ? ProofFrameZeroKey
-            : null;
+            : ProofClaimError(frame.Data.Span, out _);
         return error is null;
+    }
+
+    /// <summary>Returns the EIP-8141 claim error, or null and the length of the valid claim.</summary>
+    public static string? ProofClaimError(ReadOnlySpan<byte> data, out int claimLength) =>
+        !TxFrame.TryGetClaimLength(data, out claimLength) ? ProofFrameWithoutClaim
+        : data.Slice(TxFrame.ClaimHeaderLength, data[0]).IndexOfAnyExcept((byte)0) < 0 ? ProofFrameZeroKey
+        : null;
+
+    /// <summary>Returns the first claim error that prevents hashing these frames.</summary>
+    public static string? ProofClaimError(ReadOnlySpan<TxFrame> frames)
+    {
+        foreach (TxFrame frame in frames)
+            if (frame.IsProof && ProofClaimError(frame.Data.Span, out _) is { } error) return error;
+        return null;
+    }
+
+    /// <summary>Returns the first error that prevents hashing <paramref name="transaction"/>.</summary>
+    public static string? HashingError(Transaction transaction)
+    {
+        if (transaction.SenderAddress is null) return MissingSender;
+        if (!AreFeesBelow2To128(transaction)) return FeeTooHigh;
+        foreach (byte[]? hash in transaction.BlobVersionedHashes ?? [])
+        {
+            if (hash is null) return Messages.TxErrorMessages.MissingBlobVersionedHash;
+            if (hash.Length != Eip4844Constants.BytesPerBlobVersionedHash) return Messages.TxErrorMessages.InvalidBlobVersionedHashSize;
+        }
+
+        return ProofClaimError(transaction.Frames);
     }
 
     /// <summary>The number of leading proof frames of <paramref name="frames"/>.</summary>
@@ -497,6 +527,7 @@ public static class FrameTxValidation
     /// <summary>Whether a frame transaction starts with a public-mempool validation prefix recognized by EIP-8141.</summary>
     public static bool HasRecognizedValidationPrefix(Transaction transaction) =>
         transaction.Frames is { Length: > 0 } frames
+        && !(ApprovalSearchStart(frames) > ProtocolVerifierFrameCount(frames) && transaction.Nonce != 0)
         && RecognizedPrefixLength(frames, transaction.SenderAddress) is not null;
 
     /// <summary>
@@ -506,13 +537,14 @@ public static class FrameTxValidation
     private static int? RecognizedPrefixLength(TxFrame[] frames, Address? sender)
     {
         int next = ApprovalSearchStart(frames);
-
+        int deployIndex = ProtocolVerifierFrameCount(frames);
         if (next < frames.Length && IsSelfVerifyFrame(frames[next], sender))
         {
-            return next + 1;
+            return next == deployIndex || CreatesSender(frames[deployIndex], sender) ? next + 1 : null;
         }
 
-        if (next + 1 < frames.Length
+        if (next == deployIndex
+            && next + 1 < frames.Length
             && IsOnlyVerifyFrame(frames[next], sender)
             && IsPayFrame(frames[next + 1]))
         {
@@ -547,6 +579,23 @@ public static class FrameTxValidation
     /// approval scope, so it can never approve a payer.</summary>
     public static bool IsDeployFrame(TxFrame frame) =>
         frame.Mode == FrameMode.Default && frame.Flags == FrameFlags.None;
+
+    private static bool CreatesSender(TxFrame frame, Address? sender)
+    {
+        if (sender is null || frame.Target != Eip8141Constants.Eip7997FactoryAddress || frame.Data.Length < Hash256.Size)
+        {
+            return false;
+        }
+
+        ReadOnlySpan<byte> data = frame.Data.Span;
+        Span<byte> preimage = stackalloc byte[1 + Address.Size + Hash256.Size + Hash256.Size];
+        preimage[0] = 0xff;
+        Eip8141Constants.Eip7997FactoryAddress.Bytes.CopyTo(preimage[1..]);
+        data[..Hash256.Size].CopyTo(preimage[(1 + Address.Size)..]);
+        ValueKeccak.Compute(data[Hash256.Size..]).BytesAsSpan.CopyTo(preimage[(1 + Address.Size + Hash256.Size)..]);
+        ValueHash256 created = ValueKeccak.Compute(preimage);
+        return created.Bytes[(Hash256.Size - Address.Size)..].SequenceEqual(sender.Bytes);
+    }
 
     /// <summary>True if <paramref name="frame"/> is a self-relay VERIFY frame approving both execution and payment for <paramref name="sender"/>.</summary>
     public static bool IsSelfVerifyFrame(TxFrame frame, Address? sender) =>
@@ -689,7 +738,9 @@ public static class FrameTxValidation
         }
 
         ulong tokens = 0;
-        ulong contentBytes = 0;
+        // EIP-8141 prices the fixed-width fields of BasicFrame and the data bytes, independent of the RLP encoding.
+        const ulong fixedFrameBytes = 1 + 1 + Address.Size + 2 * sizeof(ulong) + 32;
+        ulong contentBytes = (ulong)frames.Length * fixedFrameBytes;
         ulong verifierProofBytes = 0;
         ulong totalFrameGas = 0;
         ulong totalStateGas = 0;
@@ -702,8 +753,8 @@ public static class FrameTxValidation
                 ? CountCalldataTokens(frame.GetClaim(), spec)
                   + (ulong)frame.Proof.Length * spec.GasCosts.TxDataNonZeroMultiplier
                 : CountCalldataTokens(frame.Data.Span, spec);
-            contentBytes += (ulong)frame.EncodedLength;
-            if (Eip8141Constants.IsProofFloorPriced(frame))
+            contentBytes += (ulong)frame.Data.Length;
+            if (Eip8141Constants.IsProofFloorPriced(frame, transaction.SenderAddress))
             {
                 verifierProofBytes += (ulong)frame.Proof.Length;
             }

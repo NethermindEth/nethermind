@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Collections;
 using System.Collections.Generic;
 using System.Threading;
@@ -45,6 +46,9 @@ public class SnapRangeRecovery(ISyncPeerPool peerPool, ILogManager logManager, I
     }
 
     internal TimeProvider TimeProvider { get; init; } = TimeProvider.System;
+
+    /// <summary>Pool that the recovered node lists rent their buffers from.</summary>
+    internal ArrayPool<(TreePath, byte[])> NodePool { get; init; } = SafeArrayPool<(TreePath, byte[])>.Shared;
 
     // Pick by reduced latency instead of throughput
     private static readonly IPeerAllocationStrategy SnapPeerStrategy =
@@ -226,7 +230,7 @@ public class SnapRangeRecovery(ISyncPeerPool peerPool, ILogManager logManager, I
         byte[] value,
         IByteArrayList proofs)
     {
-        ArrayPoolList<(TreePath, byte[])> result = [with(1)];
+        ArrayPoolList<(TreePath, byte[])> result = new(NodePool, 1);
 
         try
         {

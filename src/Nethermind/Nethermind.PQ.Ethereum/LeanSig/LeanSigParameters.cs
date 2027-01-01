@@ -13,6 +13,7 @@ public sealed class LeanSigParameters
     public static LeanSigParameters Prod { get; } = new("PROD", 32, 46, 8, 8, 127, 200, 100_000, 5, 2, 9, 7, 8, 9);
 
     /// <summary>TEST_CONFIG: lifetime 2^8, 4 chains of base 8, target sum 6.</summary>
+    /// <remarks>For tests only: it has so few codewords that one signature lets anybody sign other messages of that epoch.</remarks>
     public static LeanSigParameters Test { get; } = new("TEST", 8, 4, 8, 8, 127, 6, 100_000, 5, 2, 9, 7, 8, 9);
 
     /// <summary>The name of the configuration.</summary>

@@ -4290,7 +4290,11 @@ public partial class BlockProcessorTests
         const int heavyCount = 4096;
         Transaction[] transactions = CreateParallelValidationTransactions(lead + 1 + heavyCount, gasUsed);
         transactions[lead].GasLimit = 21_000;
-        if (frames) transactions[lead].Type = transactions[lead + 1].Type = TxType.FrameTx;
+        if (frames)
+        {
+            transactions[lead].Type = transactions[lead + 1].Type = TxType.FrameTx;
+            transactions[lead].SenderAddress = transactions[lead + 1].SenderAddress = TestItem.AddressA;
+        }
 
         IWorldState stateProvider = TestWorldStateFactory.CreateForTest();
         using IDisposable scope = stateProvider.BeginScope(IWorldState.PreGenesis);

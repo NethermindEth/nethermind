@@ -9,7 +9,6 @@ using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
-using Nethermind.Blockchain.Receipts;
 using Nethermind.Consensus.AuRa;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -64,7 +63,7 @@ public class HashesOnlyBlockReaderTests
     public void Read_StoredBlock_ServesTheResponseOfTheDecodedBlock(Block block, IHeaderDecoder headerDecoder, IBlockForRpcFactory factory)
     {
         MemDb blockDb = new();
-        BlockStore blockStore = new(blockDb, headerDecoder);
+        BlockStore blockStore = new(blockDb, TestTieredBlockDataStore.DatabaseOnly(blockDb), headerDecoder);
         blockStore.Insert(block);
         Block decoded = blockStore.Get(block.Number, block.Hash!)!;
         HashesOnlyBlockReader reader = StandaloneReader(blockDb, headerDecoder);
@@ -83,7 +82,7 @@ public class HashesOnlyBlockReaderTests
     {
         Block block = BlockShapes().First(static shape => shape.Name == "prague").Block;
         using TestMemDb blockDb = native ? new PinnedTestDb() : new TestMemDb();
-        new BlockStore(blockDb).Insert(block);
+        new BlockStore(blockDb, TestTieredBlockDataStore.DatabaseOnly(blockDb)).Insert(block);
         HashesOnlyBlockReader reader = StandaloneReader(blockDb, new HeaderDecoder());
 
         HashesOnlyBlock hashesOnly = reader.Read(block.Number, block.Hash!)!;
@@ -130,7 +129,7 @@ public class HashesOnlyBlockReaderTests
             Build.A.BlockHeader.WithExtraData([0xBB]).TestObject,
             Build.A.BlockHeader.WithExtraData([0xCC]).TestObject).TestObject;
         MemDb blockDb = new();
-        BlockStore blockStore = new(blockDb);
+        BlockStore blockStore = new(blockDb, TestTieredBlockDataStore.DatabaseOnly(blockDb));
         blockStore.Insert(block);
         Assert.Throws<RlpLimitException>(() => blockStore.Get(block.Number, block.Hash!), "precondition: the block decoder rejects three uncles");
 
@@ -334,7 +333,7 @@ public class HashesOnlyBlockReaderTests
     [Test]
     public void Find_CachedBlockOfADeletedChainSlice_ReturnsNull()
     {
-        BlockTreeBuilder builder = Build.A.BlockTree().WithTransactions(new InMemoryReceiptStorage()).OfChainLength(ChainLength);
+        BlockTreeBuilder builder = Build.A.BlockTree().WithTransactions(TestPersistentReceiptStorage.Create()).OfChainLength(ChainLength);
         IBlockTree blockTree = builder.TestObject;
         HashesOnlyBlockReader reader = CreateReader(builder, headWindow: 0);
         Hash256 blockHash = blockTree.FindBlock(2)!.Hash!;
@@ -526,9 +525,9 @@ public class HashesOnlyBlockReaderTests
     {
         TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build(builder => builder
             .AddSingleton(blockTimestampMsProvider ?? NullBlockTimestampMsProvider.Instance)
-            .AddSingleton<HashesOnlyBlockReader, IDbProvider, IHeaderDecoder, IChainLevelInfoRepository, IHeaderStore, IBlockTree>(
-                static (dbProvider, headerDecoder, chainLevels, headerStore, blockTree) => new HashesOnlyBlockReader(
-                    dbProvider.BlocksDb, headerDecoder, chainLevels, headerStore, blockTree, headWindow: 0, CacheBudget)));
+            .AddSingleton<HashesOnlyBlockReader, IBlockStore, IHeaderDecoder, IChainLevelInfoRepository, IHeaderStore, IBlockTree>(
+                static (blockStore, headerDecoder, chainLevels, headerStore, blockTree) => new HashesOnlyBlockReader(
+                    blockStore, headerDecoder, chainLevels, headerStore, blockTree, headWindow: 0, CacheBudget)));
         await chain.AddBlock(
             Build.A.Transaction.WithNonce(0).WithType(TxType.Legacy).SignedAndResolved(TestItem.PrivateKeyB).TestObject,
             Build.A.Transaction.WithNonce(0).WithType(TxType.EIP1559).WithMaxFeePerGas(20.GWei).SignedAndResolved(TestItem.PrivateKeyC).TestObject);
@@ -547,7 +546,7 @@ public class HashesOnlyBlockReaderTests
     private static (IBlockTree BlockTree, HashesOnlyBlockReader Reader, IDb BlockDb) BuildChainWithDb()
     {
         BlockTreeBuilder builder = Build.A.BlockTree()
-            .WithTransactions(new InMemoryReceiptStorage())
+            .WithTransactions(TestPersistentReceiptStorage.Create())
             .OfChainLength(ChainLength);
         return (builder.TestObject, CreateReader(builder), builder.BlocksDb);
     }
@@ -562,7 +561,7 @@ public class HashesOnlyBlockReaderTests
     {
         CountingChainLevels chainLevels = new(new ChainLevelInfoRepository(new MemDb()));
         BlockTreeBuilder builder = Build.A.BlockTree().WithChainLevelInfoRepository(chainLevels)
-            .WithTransactions(new InMemoryReceiptStorage()).OfChainLength(ChainLength);
+            .WithTransactions(TestPersistentReceiptStorage.Create()).OfChainLength(ChainLength);
         return (builder.TestObject, CreateReader(builder), chainLevels, builder);
     }
 
@@ -574,11 +573,11 @@ public class HashesOnlyBlockReaderTests
     }
 
     private static HashesOnlyBlockReader CreateReader(BlockTreeBuilder builder, ulong headWindow = HeadWindow) =>
-        new(builder.BlocksDb, new HeaderDecoder(), builder.ChainLevelInfoRepository, builder.HeaderStore, builder.TestObject,
+        new(builder.BlockStore, new HeaderDecoder(), builder.ChainLevelInfoRepository, builder.HeaderStore, builder.TestObject,
             headWindow, CacheBudget);
 
     private static HashesOnlyBlockReader StandaloneReader(IDb blockDb, IHeaderDecoder headerDecoder) =>
-        new(blockDb, headerDecoder, Substitute.For<IChainLevelInfoRepository>(), Substitute.For<IHeaderStore>(),
+        new(new BlockStore(blockDb, TestTieredBlockDataStore.DatabaseOnly(blockDb), headerDecoder), headerDecoder, Substitute.For<IChainLevelInfoRepository>(), Substitute.For<IHeaderStore>(),
             Substitute.For<IBlockTree>(), HeadWindow, CacheBudget);
 
     // A later fork's body field: one more item after the withdrawals.

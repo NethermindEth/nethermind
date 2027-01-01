@@ -59,7 +59,7 @@ bool valid = LeanVmAggregate.Verify(proof, leanXmssClaims, leanSphincsClaims);
 
 - **leanXMSS:** A key must never sign two messages with one index. Persist the next unused index before releasing a signature, and pass it with the original `b` to `FromSeed` to restore the key. Use a new seed for every key, also when only `b` changes. The signer accepts increasing indices only.
 - **leanSPHINCS:** The profile is part of the key and changes the public key. Count signing requests, including failed ones, against `LeanSphincsN20.SignatureLimit(profile)`: 130,687 for the standard profile and 33,981,680 for the automated one.
-- **leanSig:** A key must never sign two messages in one epoch. The caller has to keep track.
+- **leanSig:** A key must never sign two messages in one epoch. The caller has to keep track. `LeanSigSecretKey.FromBytes` checks the shape of a key, not that its parts belong together, so keep a stored key intact. `LeanSigParameters.Test` is for tests and is not secure.
 - **leanVM:** Only proofs of protocol version 13 verify. The proof has no version field, so a proof of another version fails like an invalid one.
 - **Timing:** Signing is not guaranteed to run in constant time.
 

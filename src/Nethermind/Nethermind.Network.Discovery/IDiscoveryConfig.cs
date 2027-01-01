@@ -114,7 +114,7 @@ public interface IDiscoveryConfig : IConfig
     NetworkNode[] Bootnodes { get; set; }
 
     /// <summary>
-    /// Timeout for closing the UDP channels, in milliseconds
+    /// Timeout in milliseconds for stopping the discovery apps before the UDP channels close, and again for closing the channels
     /// </summary>
     [ConfigItem(DefaultValue = "5000")]
     int UdpChannelCloseTimeout { get; }

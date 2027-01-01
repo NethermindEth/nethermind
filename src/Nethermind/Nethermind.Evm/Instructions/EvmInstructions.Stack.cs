@@ -1239,8 +1239,11 @@ public static partial class EvmInstructions
             // Instruction tracers can inspect the expanded memory even when they do not collect logs.
             if (DispatchFlags.ConstTracing && vm.TxExecutionContext.MaterializeLogMemory)
                 vmState.Memory.LoadSpanAfterGas(in position, in length);
-            for (int i = 0; i < TOpCount.Count; i++)
-                if (!stack.PopLimbo()) return TopicStackUnderflow(ref stack, i);
+            if (TOpCount.Count != 0)
+            {
+                if (!stack.EnsureDepth(TOpCount.Count)) return TopicStackUnderflow(ref stack, (int)stack.Head);
+                stack.Head -= TOpCount.Count;
+            }
             return EvmExceptionType.None;
         }
 
@@ -1249,13 +1252,11 @@ public static partial class EvmInstructions
 
         // Prepare the topics array by popping the corresponding number of words from the stack.
         Hash256[] topics = topicsCount == 0 ? [] : new Hash256[topicsCount];
-        // Written through a span: an element store to a reference array checks its type at run time.
-        Span<Hash256> topicsSpan = topics;
-        for (int i = 0; i < topicsSpan.Length; i++)
+        if (topicsCount != 0)
         {
-            if (!stack.PopWord256(out Span<byte> topic)) return TopicStackUnderflow(ref stack, i);
-            // Topic 0 is the event signature, which repeats across logs, so its instance is shared.
-            topicsSpan[i] = i == 0 ? LogTopicCache.Get(topic) : new Hash256(topic);
+            // Written through a span: an element store to a reference array checks its type at run time.
+            EvmExceptionType exception = PopLogTopics(ref stack, topics);
+            if (exception != EvmExceptionType.None) return exception;
         }
 
         // Create a new log entry with the executing account, log data, and topics.
@@ -1276,6 +1277,19 @@ public static partial class EvmInstructions
         return EvmExceptionType.StaticCallViolation;
     OutOfGas:
         return EvmExceptionType.OutOfGas;
+    }
+
+    [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static EvmExceptionType PopLogTopics(ref EvmStack stack, Span<Hash256> topics)
+    {
+        for (int i = 0; i < topics.Length; i++)
+        {
+            if (!stack.PopWord256(out Span<byte> topic)) return TopicStackUnderflow(ref stack, i);
+            // Topic 0 is the event signature, which repeats across logs, so its instance is shared.
+            topics[i] = i == 0 ? LogTopicCache.Get(topic) : new Hash256(topic);
+        }
+        return EvmExceptionType.None;
     }
 
     /// <summary>Restores the depth a LOG started with when a topic is missing, so underflow diagnostics report it.</summary>

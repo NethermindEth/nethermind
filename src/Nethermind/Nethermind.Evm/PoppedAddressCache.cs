@@ -62,19 +62,27 @@ public sealed class PoppedAddressCache
                 return other.Address;
             }
 
-            // One bit per set alternates replacements without moving either entry on a hit.
-            index += (int)(_nextWay >> set) & 1;
-            _nextWay ^= 1u << set;
-            slot = ref _table[index];
-            Span<byte> bytes = stackalloc byte[Address.Size];
-            BinaryPrimitives.WriteUInt32BigEndian(bytes, (uint)high);
-            BinaryPrimitives.WriteUInt64BigEndian(bytes[4..], middle);
-            BinaryPrimitives.WriteUInt64BigEndian(bytes[12..], low);
-            slot = new Entry(new Address(bytes), low, middle, high);
+            return Insert(set, low, middle, high);
         }
 
         _front = index;
         return slot.Address;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private Address Insert(int set, ulong low, ulong middle, ulong high)
+    {
+        // One bit per set alternates replacements without moving either entry on a hit.
+        int index = (set * 2) + ((int)(_nextWay >> set) & 1);
+        _nextWay ^= 1u << set;
+        Span<byte> bytes = stackalloc byte[Address.Size];
+        BinaryPrimitives.WriteUInt32BigEndian(bytes, (uint)high);
+        BinaryPrimitives.WriteUInt64BigEndian(bytes[4..], middle);
+        BinaryPrimitives.WriteUInt64BigEndian(bytes[12..], low);
+        Address address = new(bytes);
+        _table[index] = new Entry(address, low, middle, high);
+        _front = index;
+        return address;
     }
 
     /// <summary>The table slot of an address: the top bits of a multiplicative hash, so sequential and precompile addresses spread.</summary>

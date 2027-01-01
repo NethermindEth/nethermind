@@ -32,9 +32,7 @@ public sealed partial class TxDecoder : TxDecoder<Transaction>
     {
         signedPayload = default;
 
-        // Only the types whose signature is the trailing v/r/s triplet. A frame transaction (EIP-8250) carries
-        // per-frame signatures nested inside its payload and elides bytes there when signing, so its signed
-        // bytes are not a prefix of its encoding; some custom transaction types are not signed at all.
+        // Only the types with a trailing v/r/s triplet. EIP-8141 signs the SSZ payload root.
         if (txType is not (TxType.Legacy or TxType.AccessList or TxType.EIP1559 or TxType.Blob or TxType.SetCode))
         {
             return false;
@@ -260,11 +258,12 @@ public class TxDecoder<T> : RlpDecoder<T> where T : Transaction, new()
         return bytes;
     }
 
-    /// <summary>Computes the Keccak hash of the encoding that <see cref="EncodeTx(ref RlpWriter, T, RlpBehaviors, bool, bool, ulong)"/> writes.</summary>
-    /// <remarks>Encodes to an exact-size stack or pooled buffer, then hashes the buffer once.</remarks>
+    /// <summary>Computes the EIP-8141 signing hash for frame signatures, otherwise the Keccak hash of the encoding.</summary>
     [SkipLocalsInit]
     public ValueHash256 ComputeValueHash(T? item, RlpBehaviors rlpBehaviors, bool forSigning, bool isEip155Enabled, ulong chainId)
     {
+        if (forSigning && item?.Type == TxType.FrameTx) return FrameTxSigHash.ComputeValue(item);
+
         const int maxStackLength = 512;
         int length = GetLength(item, rlpBehaviors, forSigning, isEip155Enabled, chainId);
         if (length <= maxStackLength)
@@ -320,7 +319,7 @@ public class TxDecoder<T> : RlpDecoder<T> where T : Transaction, new()
                 AccessListTxDecoder.EncodeTransaction(item, ref writer, rlpBehaviors, forSigning);
                 break;
             case (TxType.FrameTx, FrameTxDecoder):
-                FrameTxDecoder.EncodeTransaction(item, ref writer, rlpBehaviors, forSigning);
+                FrameTxDecoder.EncodeTransaction(item, ref writer, rlpBehaviors);
                 break;
             default:
                 decoder.Encode(item, ref writer, rlpBehaviors, forSigning, isEip155Enabled, chainId);
@@ -343,7 +342,7 @@ public class TxDecoder<T> : RlpDecoder<T> where T : Transaction, new()
             (TxType.Blob, BlobTxDecoder) => BlobTxDecoder.GetTransactionLength(tx, rlpBehaviors, forSigning),
             (TxType.SetCode, SetCodeTxDecoder) => SetCodeTxDecoder.GetTransactionLength(tx, rlpBehaviors, forSigning),
             (TxType.AccessList, AccessListTxDecoder) => AccessListTxDecoder.GetTransactionLength(tx, rlpBehaviors, forSigning),
-            (TxType.FrameTx, FrameTxDecoder) => FrameTxDecoder.GetTransactionLength(tx, rlpBehaviors, forSigning),
+            (TxType.FrameTx, FrameTxDecoder) => FrameTxDecoder.GetTransactionLength(tx, rlpBehaviors),
             _ => decoder.GetLength(tx, rlpBehaviors, forSigning, isEip155Enabled, chainId)
         };
     }

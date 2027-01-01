@@ -19,6 +19,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages
 
         /// <summary>Items the pre-decode size guard skipped without decoding; not reflected in <see cref="Transactions"/>.</summary>
         internal int SkippedCount { get; init; }
+        internal bool HasDeferredFrameHashes { get; init; }
 
         public override string ToString() => $"{nameof(TransactionsMessage)}({Transactions?.Count})";
 

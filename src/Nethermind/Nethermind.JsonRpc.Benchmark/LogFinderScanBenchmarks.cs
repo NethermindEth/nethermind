@@ -7,6 +7,7 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
+using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Facade.Eth;
@@ -39,7 +40,7 @@ public class LogFinderScanBenchmarks
     public void Setup()
     {
         BlockTree blockTree = Build.A.BlockTree().OfChainLength(Blocks + BlocksAboveRange).TestObject;
-        InMemoryReceiptStorage receiptStorage = new();
+        PersistentReceiptStorage receiptStorage = TestPersistentReceiptStorage.Create();
         _logFinder = new LogFinder(blockTree, receiptStorage, receiptStorage, NullLogManager.Instance,
             new ReceiptsRecovery(new EthereumEcdsa(BlockchainIds.Mainnet), MainnetSpecProvider.Instance), MainnetSpecProvider.Instance,
             NullBlockTimestampMsProvider.Instance);

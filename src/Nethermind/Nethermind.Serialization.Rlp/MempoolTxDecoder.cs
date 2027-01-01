@@ -5,7 +5,6 @@ using System;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using Nethermind.Core;
-using Nethermind.Core.Crypto;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp.TxDecoders;
 
@@ -35,10 +34,7 @@ public sealed class MempoolTxDecoder(TxDecoder txDecoder) : RlpDecoder<MempoolTr
     {
         if (!TryReadWrapperEnvelope<TCanonicalChecks>(ref reader, rlpBehaviors, out TxType txType, out ReadOnlySpan<byte> body))
         {
-            RlpReader envelope = reader;
             Transaction? transaction = txDecoder.Decode(ref reader, rlpBehaviors);
-            if (transaction is { Type: TxType.FrameTx } && (rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0)
-                transaction.FullHash = Keccak.Compute(ReadTypedEncoding(ref envelope, reader.BytesRead - envelope.BytesRead, rlpBehaviors));
             // EIP-7594: a blob-carrying transaction's mempool form is the sidecar wrapper.
             if (transaction is { Type: TxType.Blob } or { CarriesBlobs: true }) ThrowMissingSidecar(transaction.Type);
             return transaction is null ? null : new MempoolTransaction(transaction, null);
@@ -51,9 +47,16 @@ public sealed class MempoolTxDecoder(TxDecoder txDecoder) : RlpDecoder<MempoolTr
 
         Transaction? decoded = null;
         txDecoder.DecodeTransaction(txType, payload, ref wrapperItems, ref decoded, rlpBehaviors | RlpBehaviors.ExcludeHashes, default);
-        Transaction decodedTransaction = decoded!;
+        Transaction decodedTransaction = decoded ?? throw new RlpReaderException("Expected a transaction in the sidecar wrapper.");
         // A frame tx travels in the wrapper only when it carries blobs; refuse any other before it gets a hash.
         if (txType is TxType.FrameTx && !decodedTransaction.CarriesBlobs) ThrowUnexpectedSidecar(txType);
+
+        if ((rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0)
+        {
+            // The type byte and the payload are not contiguous here, so the hash cannot be deferred over one span.
+            if (txType == TxType.FrameTx) FrameTxHash.SetHashes(decodedTransaction);
+            else decodedTransaction.Hash = NetworkPayloadFormHash.Calculate(txType, payload);
+        }
 
         ShardBlobNetworkWrapper wrapper = ShardBlobNetworkWrapperRlp.Decode<TCanonicalChecks>(ref wrapperItems, rlpBehaviors);
         bodyReader.ExitSequence(in wrapperItems, wrapperLength, rlpBehaviors);
@@ -61,13 +64,6 @@ public sealed class MempoolTxDecoder(TxDecoder txDecoder) : RlpDecoder<MempoolTr
         if ((rlpBehaviors & RlpBehaviors.AllowExtraBytes) == 0)
         {
             bodyReader.CheckEnd();
-        }
-
-        if ((rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0)
-        {
-            // The type byte and the payload are not contiguous here, so the hash cannot be deferred over one span.
-            if (txType == TxType.FrameTx) FrameTxHash.SetHashes(decodedTransaction, NetworkPayloadFormHash.Calculate(txType, payload));
-            else decodedTransaction.Hash = NetworkPayloadFormHash.Calculate(txType, payload);
         }
 
         return new MempoolTransaction(decodedTransaction, wrapper);
@@ -108,10 +104,6 @@ public sealed class MempoolTxDecoder(TxDecoder txDecoder) : RlpDecoder<MempoolTr
         return true;
     }
 
-    /// <summary>The <c>type || payload</c> bytes of the typed transaction of <paramref name="length"/> bytes that <paramref name="reader"/> is at.</summary>
-    private static ReadOnlySpan<byte> ReadTypedEncoding(ref RlpReader reader, int length, RlpBehaviors rlpBehaviors) =>
-        (rlpBehaviors & RlpBehaviors.SkipTypedWrapping) != 0 ? reader.ReadRaw(length) : reader.ReadBytes<OffFlag>();
-
     /// <summary>Whether <paramref name="body"/> is a sequence whose first item is a sequence, as a wrapper is.</summary>
     /// <remarks>A malformed body is not a wrapper, so it falls through to <see cref="TxDecoder"/>, which rejects it.</remarks>
     private static bool IsWrapper<TCanonicalChecks>(ReadOnlySpan<byte> body) where TCanonicalChecks : struct, IFlag
@@ -144,7 +136,7 @@ public sealed class MempoolTxDecoder(TxDecoder txDecoder) : RlpDecoder<MempoolTr
         }
         else
         {
-            FrameTxDecoder.EncodePayload(transaction, ref writer, elideProofs: false);
+            FrameTxDecoder.EncodePayload(transaction, ref writer);
         }
 
         writer.EndSequence(payloadSequence);
@@ -173,7 +165,7 @@ public sealed class MempoolTxDecoder(TxDecoder txDecoder) : RlpDecoder<MempoolTr
     private static int GetPayloadContentLength(Transaction transaction) => transaction.Type switch
     {
         TxType.Blob => BlobTxDecoder.GetContentLength(transaction, forSigning: false),
-        TxType.FrameTx when transaction.CarriesBlobs => FrameTxDecoder.GetContentLength(transaction, forSigning: false),
+        TxType.FrameTx when transaction.CarriesBlobs => FrameTxDecoder.GetContentLength(transaction),
         _ => ThrowUnexpectedSidecar(transaction.Type)
     };
 

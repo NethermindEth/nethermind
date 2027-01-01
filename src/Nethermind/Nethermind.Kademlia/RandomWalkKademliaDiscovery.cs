@@ -131,8 +131,8 @@ public sealed class RandomWalkKademliaDiscovery<TKey, TNode, TKadKey>(
         finally
         {
             routingTable.OnNodeAdded -= admissions.OnNodeAdded;
+            // Completing the channel here would fail a write that passed its cancellation check just before.
             await disposeCts.CancelAsync();
-            channel.Writer.TryComplete();
             try
             {
                 await discoverTask;

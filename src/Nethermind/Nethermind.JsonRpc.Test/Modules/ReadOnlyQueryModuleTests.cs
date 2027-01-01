@@ -8,9 +8,11 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Api;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Config;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Stateless;
 using Nethermind.Consensus.Tracing;
@@ -23,9 +25,11 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Container;
 using Nethermind.Db;
 using Nethermind.Evm;
+using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Facade.Eth.RpcTransaction;
+using Nethermind.Init.Modules;
 using Nethermind.Int256;
 using Nethermind.JsonRpc.Data;
 using Nethermind.JsonRpc.Modules.DebugModule;
@@ -290,6 +294,56 @@ public class ReadOnlyQueryModuleTests
     /// <summary>A response <see cref="AssertSucceeded"/> reads, for a result returned without serializing it.</summary>
     private static string Unserialized(IResultWrapper result) =>
         result.Result.ResultType == ResultType.Success ? "{}" : new JObject { ["error"] = result.Result.Error }.ToString();
+
+    [Test]
+    public void Existing_rpc_configs_can_omit_the_basic_block_runner_setting()
+    {
+        System.Reflection.PropertyInfo? setting = typeof(IJsonRpcConfig).GetProperty(nameof(IJsonRpcConfig.EnableBasicBlockRunner));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(setting?.GetMethod?.IsAbstract, Is.False);
+            Assert.That(setting?.SetMethod?.IsAbstract, Is.False);
+        }
+    }
+
+    [Test]
+    public void Basic_block_runner_can_be_configured_independently_for_calls_and_blocks([Values] bool callsEnabled, [Values] bool blocksEnabled)
+    {
+        JsonRpcConfig config = new();
+        if (callsEnabled) config.EnableBasicBlockRunner = true;
+        BlocksConfig blocks = new();
+        if (!blocksEnabled) blocks.EnableBasicBlockRunner = false;
+        using IContainer root = new ContainerBuilder()
+            .AddSingleton<IBlocksConfig>(blocks)
+            .AddModule(new BlockProcessingModule(new InitConfig(), blocks))
+            .AddModule(new RpcModules(config))
+            .Build();
+        IReadOnlyQueryModule[] modules = root.Resolve<IReadOnlyQueryModule[]>();
+        using ILifetimeScope processing = root.BeginLifetimeScope(b => b.AddModule(root.Resolve<IMainProcessingModule[]>()));
+        using ILifetimeScope calls = root.BeginLifetimeScope(b => b.AddReadOnlyQueryModules(modules, ReadOnlyQueryKind.Call));
+        using ILifetimeScope others = root.BeginLifetimeScope(b => b.AddReadOnlyQueryModules(modules, ReadOnlyQueryKind.Trace | ReadOnlyQueryKind.Simulate));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(root.IsRegistered<FrameCodeRunner<EthereumGasPolicy>>(), Is.False);
+            Assert.That(others.IsRegistered<FrameCodeRunner<EthereumGasPolicy>>(), Is.False);
+            Assert.That(calls.ResolveOptional<FrameCodeRunner<EthereumGasPolicy>>(), callsEnabled ? Is.TypeOf<BasicBlockRunner>() : (IResolveConstraint)Is.Null);
+            Assert.That(processing.ResolveOptional<FrameCodeRunner<EthereumGasPolicy>>(), blocksEnabled ? Is.TypeOf<BasicBlockRunner>() : (IResolveConstraint)Is.Null);
+        }
+    }
+
+    [Test]
+    public void Plugin_runner_takes_precedence_in_either_registration_order([Values] bool pluginFirst)
+    {
+        JsonRpcConfig config = new() { EnableBasicBlockRunner = true };
+        using IContainer root = new ContainerBuilder().AddModule(new RpcModules(config)).Build();
+        IReadOnlyQueryModule[] modules = root.Resolve<IReadOnlyQueryModule[]>();
+        FrameOfferProbe probe = new();
+        IReadOnlyQueryModule plugin = probe.ModuleFor(ReadOnlyQueryKind.Call);
+        using ILifetimeScope calls = root.BeginLifetimeScope(b =>
+            b.AddReadOnlyQueryModules(pluginFirst ? [plugin, .. modules] : [.. modules, plugin], ReadOnlyQueryKind.Call));
+        Assert.That(calls.Resolve<FrameCodeRunner<EthereumGasPolicy>>(), Is.SameAs(probe));
+    }
 
     [Test]
     public async Task Calls_offer_frames_and_block_processing_never_does()
@@ -800,7 +854,8 @@ public class ReadOnlyQueryModuleTests
     [Test]
     public async Task An_all_kinds_module_is_not_loaded_into_the_frame_transaction_prefix_simulator()
     {
-        Address factory = new("0xfac0000000000000000000000000000000000001");
+        Address factory = Eip8141Constants.Eip7997FactoryAddress;
+        Address callee = new("0xfac0000000000000000000000000000000000001");
         byte[] salt = new byte[32];
         byte[] deployedCode = Prepare.EvmCode
             .PushData((byte)FrameFlags.ApproveExecutionAndPayment).PushData(0).PushData(0).Op(Instruction.APPROVE).Done;
@@ -815,7 +870,9 @@ public class ReadOnlyQueryModuleTests
             .WithGenesisPostProcessor((_, state, specProvider) =>
             {
                 state.CreateAccount(factory, UInt256.Zero);
-                state.InsertCode(factory, Prepare.EvmCode.Create2(initCode, salt, 0).Done, specProvider.GenesisSpec);
+                state.InsertCode(factory, Eip8141Constants.Eip7997FactoryCode, specProvider.GenesisSpec);
+                state.CreateAccount(callee, UInt256.Zero);
+                state.InsertCode(callee, Prepare.EvmCode.Op(Instruction.STOP).Done, specProvider.GenesisSpec);
                 state.CreateAccount(deployed, 10.Ether);
             }));
 
@@ -831,7 +888,7 @@ public class ReadOnlyQueryModuleTests
             SenderAddress = deployed,
             Frames =
             [
-                new TxFrame(FrameMode.Default, FrameFlags.None, factory, executionGasLimit: 200_000, stateGasLimit: 200_000, UInt256.Zero, default),
+                new TxFrame(FrameMode.Default, FrameFlags.None, factory, executionGasLimit: 200_000, stateGasLimit: 200_000, UInt256.Zero, Bytes.Concat(salt, initCode)),
                 new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 200_000, UInt256.Zero, default),
             ],
             GasPrice = 1.GWei,
@@ -839,7 +896,7 @@ public class ReadOnlyQueryModuleTests
         }, local: true);
         int afterSimulation = probe.Offers;
         int loadsAfterSimulation = probe.Loads;
-        string call = await chain.TestEthRpc("eth_call", CallTo(factory), "latest");
+        string call = await chain.TestEthRpc("eth_call", CallTo(callee), "latest");
 
         using (Assert.EnterMultipleScope())
         {

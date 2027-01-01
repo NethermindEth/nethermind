@@ -359,6 +359,27 @@ public class VotesManagerTests
         signer.DidNotReceive().TrySign(in Arg.Any<ValueHash256>(), out Arg.Any<Signature>());
     }
 
+    [Test]
+    public async Task CastVote_HigherRoundWasStored_DoesNotVoteInLowerRound()
+    {
+        MemDb votesDb = new();
+        ISigner signer = Substitute.For<ISigner>();
+        VotesManager votesManager = BuildAtRoundOne(votesDb, signer);
+        BlockRoundInfo higherRound = new(Hash256.Zero, 2, 101);
+
+        await votesManager.CastVote(higherRound);
+        signer.ClearReceivedCalls();
+        await votesManager.CastVote(new BlockRoundInfo(Hash256.Zero, 1, 100));
+
+        VotesManager restarted = new VoteManagerBuilder { Context = new XdcConsensusContext { CurrentRound = 2 }, VotesDb = votesDb }.Build();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(votesDb.Values.Single(), Is.EqualTo(2UL.ToBigEndianByteArray()));
+            Assert.That(signer.ReceivedCalls(), Is.Empty, "the lower round is not signed");
+            Assert.That(restarted.VerifyVotingRules(higherRound, new QuorumCertificate(higherRound, null, 0), out _), Is.False);
+        }
+    }
+
     private static VotesManager BuildAtRoundOne(IDb votesDb, ISigner signer) => new VoteManagerBuilder
     {
         Context = new XdcConsensusContext { CurrentRound = 1 },
@@ -639,6 +660,24 @@ public class VotesManagerTests
     }
 
     [Test]
+    public async Task OnReceiveVote_ResignedVote_IsRelayedOncePerSigner([Values(ReceiveRound - 4, ReceiveRound, ReceiveRound + 4)] ulong round)
+    {
+        PrivateKey[] keys = MakeKeys(2);
+        ISyncPeerPool syncPeerPool = Substitute.For<ISyncPeerPool>();
+        (VotesManager voteManager, _) = CreateReceiver(keys.Select(static k => k.Address).ToArray(), syncPeerPool);
+        BlockRoundInfo blockInfo = new(Hash256.Zero, round, ReceiveHead);
+        Vote vote = XdcTestHelper.BuildSignedVote(blockInfo, 450, keys[0]);
+        // Stands in for a second valid signature by the same key, which a random nonce would give.
+        Vote resigned = new(blockInfo, 450, XdcTestHelper.BuildSignedVote(blockInfo, 0, keys[0]).Signature) { Signer = keys[0].Address };
+
+        await voteManager.OnReceiveVote(vote);
+        await voteManager.OnReceiveVote(resigned);
+        await voteManager.OnReceiveVote(XdcTestHelper.BuildSignedVote(blockInfo, 450, keys[1]));
+
+        _ = syncPeerPool.Received(2).AllPeers;
+    }
+
+    [Test]
     public async Task OnReceiveVote_RelayedCopies_AreVerifiedOnce()
     {
         PrivateKey[] keys = MakeKeys(1);
@@ -761,7 +800,7 @@ public class VotesManagerTests
     private const ulong ReceiveRound = 14;
     private const long ReceiveHead = 100;
 
-    private static (VotesManager VoteManager, ISnapshotManager SnapshotManager) CreateReceiver(Address[] masternodes)
+    private static (VotesManager VoteManager, ISnapshotManager SnapshotManager) CreateReceiver(Address[] masternodes, ISyncPeerPool? syncPeerPool = null)
     {
         XdcConsensusContext context = new();
         context.SetNewRound(ReceiveRound);
@@ -774,7 +813,8 @@ public class VotesManagerTests
         {
             Context = context,
             BlockTree = blockTree,
-            SnapshotManager = snapshotManager
+            SnapshotManager = snapshotManager,
+            SyncPeerPool = syncPeerPool ?? Substitute.For<ISyncPeerPool>()
         }.Build();
         return (voteManager, snapshotManager);
     }

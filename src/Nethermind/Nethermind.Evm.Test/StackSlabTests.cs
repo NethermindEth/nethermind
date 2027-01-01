@@ -3365,7 +3365,7 @@ public class StackSlabTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Ephemeral_top_level_frame_with_live_operands_skips_StackPool_materialization()
+    public void Ephemeral_top_level_frame_with_live_operands_skips_StackPool_materialization([Values] bool basicBlocks)
     {
         // Solidity-style contract that leaves live words on the top-level stack when executing RETURN.
         Address contractAddr = TestItem.AddressC;
@@ -3384,9 +3384,13 @@ public class StackSlabTests : VirtualMachineTestsBase
         VmState<EthereumGasPolicy> top = topScope.State;
 
         // Mark ephemeral for stock VM (as TransactionProcessor does) and verify no StackPool array is rented on completion.
-        top.MarkTopLevelStackEphemeral(Machine);
-        PrepareMachineContexts(Machine);
-        TransactionSubstate substate = Machine.ExecuteTransaction<OffFlag>(top, TestState, NullTxTracer.Instance);
+        using EthereumVirtualMachine? runnerMachine = basicBlocks
+            ? new(Machine.BlockHashProvider, SpecProvider, LimboLogs.Instance, new BasicBlockRunner(0))
+            : null;
+        EthereumVirtualMachine stock = runnerMachine ?? Machine;
+        top.MarkTopLevelStackEphemeral(stock);
+        PrepareMachineContexts(stock);
+        TransactionSubstate substate = stock.ExecuteTransaction<OffFlag>(top, TestState, NullTxTracer.Instance);
 
         // Non-stock/decorated VM passed to MarkTopLevelStackEphemeral must preserve the completed top-level stack.
         using HookedVirtualMachine customVm = new(Machine.BlockHashProvider, SpecProvider, LimboLogs.Instance);
@@ -3971,7 +3975,11 @@ public class StackSlabTests : VirtualMachineTestsBase
             hookInvoked = true;
             wasSlabBacked = vm.VmState.IsSlabBacked;
             hadDataStack = vm.VmState.DataStack is not null;
-            WriteSlabWord(vm.VmState.MemoryStacks(1).Span, 0, (UInt256)0x7777);
+            Span<byte> slots = vm.VmState.MemoryStacks(3).Span;
+            WriteSlabWord(slots, 0, (UInt256)0x7777);
+            // The key and value have already been popped. Editing their old slots must not change the write.
+            WriteSlabWord(slots, 1, (UInt256)0x8888);
+            WriteSlabWord(slots, 2, (UInt256)2);
         };
 
         try
@@ -3990,6 +3998,8 @@ public class StackSlabTests : VirtualMachineTestsBase
                 Assert.That(hookInvoked, Is.True);
                 Assert.That(wasSlabBacked, Is.False, "custom IGasPolicy must bypass StackSlab");
                 Assert.That(hadDataStack, Is.True);
+                TestState.Get(new StorageCell(contractAddr, UInt256.One), out UInt256 stored);
+                Assert.That(stored, Is.EqualTo((UInt256)0x2222));
                 Assert.That(new UInt256(sub.Output.Span, isBigEndian: true), Is.EqualTo((UInt256)0x7777),
                     "live edits from custom IGasPolicy.ApplyStorageTransitionAccounting must write through on managed backing");
             }
@@ -4232,6 +4242,7 @@ public class StackSlabTests : VirtualMachineTestsBase
         builder.ChainLevelInfoRepository,
         Specs.MainnetSpecProvider.Instance,
         builder.SyncConfig,
+        builder.SyncPivotStore,
         builder.StateBoundary,
         LimboLogs.Instance,
         new BlockTreeMutationLock());

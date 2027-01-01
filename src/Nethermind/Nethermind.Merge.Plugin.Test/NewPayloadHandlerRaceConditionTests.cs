@@ -58,8 +58,8 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         }
     }
 
-    private static readonly FieldInfo? QueuedCopiesField =
-        typeof(NewPayloadHandler).GetField("_queuedCopies", BindingFlags.Instance | BindingFlags.NonPublic);
+    private static readonly FieldInfo? LateCopiesField =
+        typeof(NewPayloadHandler).GetField("_lateCopies", BindingFlags.Instance | BindingFlags.NonPublic);
 
     private static readonly FieldInfo? TimeoutField =
         typeof(NewPayloadHandler).GetField("_timeout", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -681,67 +681,26 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         }
     }
 
-    [Test]
-    public async Task ValidateBlockAndProcess_times_out_while_queue_admission_is_blocked_and_keeps_the_copy_for_a_resend()
+    /// <summary>A failed block is invalid, while a skipped one has not been judged and so is answered SYNCING.</summary>
+    [TestCase(ProcessingResult.ProcessingError, PayloadStatus.Invalid)]
+    [TestCase(ProcessingResult.Skipped, PayloadStatus.Syncing)]
+    public async Task ValidateBlockAndProcess_answers_a_copy_removed_without_execution(ProcessingResult removal, string expectedStatus)
     {
         Block block = PostMergeBlock();
-        using ManualResetEventSlim finishAdmission = new();
-        TaskCompletionSource admissionEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        HeldVerdict copy = new(null);
         IBlockProcessingQueue processingQueue = Substitute.For<IBlockProcessingQueue>();
-        processingQueue.EnqueueAndWaitForVerdictAsync(Arg.Any<Block>(), Arg.Any<ProcessingOptions>()).Returns(_ =>
-        {
-            admissionEntered.TrySetResult();
-            if (!finishAdmission.Wait(TimeSpan.FromSeconds(45))) throw new TimeoutException("Queue admission was not released");
-            return copy.Verdict;
-        });
-        int suggests = 0;
+        HeldVerdicts verdicts = new(processingQueue);
         NewPayloadHandler handler = CreateHandler(
             block,
             suggestBlockResult: AddBlockResult.Added,
             wasProcessed: false,
             validateSuggestedBlock: true,
             processingQueue: processingQueue,
-            timeoutMs: TimedOutRequestBudgetMs,
-            configure: (blockTree, _) => blockTree
-                .SuggestBlockAsync(Arg.Any<Block>(), Arg.Any<BlockTreeSuggestOptions>())
-                .Returns(_ => ValueTask.FromResult(Interlocked.Increment(ref suggests) == 1
-                    ? AddBlockResult.Added : AddBlockResult.AlreadyKnown)));
+            timeoutMs: LongRequestBudgetMs);
 
-        Task<ResultWrapper<PayloadStatusV1>> request = Task.Run(() => handler.HandleAsync(ExecutionPayload.Create(block)));
-        try
-        {
-            await admissionEntered.Task.WaitAsync(AnswerWait);
-            ResultWrapper<PayloadStatusV1> timedOut = await request.WaitAsync(AnswerWait);
-            Assert.That(timedOut.Data.Status, Is.EqualTo(PayloadStatus.Syncing), "the request budget includes queue admission");
-            TimeoutField!.SetValue(handler, TimeSpan.FromMilliseconds(LongRequestBudgetMs));
+        Task<ResultWrapper<PayloadStatusV1>> request = handler.HandleAsync(ExecutionPayload.Create(block));
+        (await verdicts.Queued(1).WaitAsync(TimeSpan.FromSeconds(10))).Removed(removal);
 
-            Task<ResultWrapper<PayloadStatusV1>> resent = handler.HandleAsync(ExecutionPayload.Create(block));
-            Task removed = WaitForEarlierCopies(handler, block.Hash!);
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(resent.IsCompleted, Is.False, "the resend waits for the first copy's verdict");
-                Assert.That(removed.IsCompleted, Is.False, "the copy remains tracked while admission is pending");
-            }
-
-            finishAdmission.Set();
-            copy.Executed();
-            ResultWrapper<PayloadStatusV1> result = await resent.WaitAsync(AnswerWait);
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(result.Data.Status, Is.EqualTo(PayloadStatus.Valid));
-                Assert.That(removed.IsCompleted, Is.False, "the copy remains tracked after its verdict until removal");
-            }
-            copy.Removed();
-            await removed.WaitAsync(AnswerWait);
-            await processingQueue.Received(1).EnqueueAndWaitForVerdictAsync(Arg.Any<Block>(), Arg.Any<ProcessingOptions>());
-        }
-        finally
-        {
-            finishAdmission.Set();
-            copy.Removed();
-            await request.WaitAsync(AnswerWait);
-        }
+        Assert.That((await request.WaitAsync(AnswerWait)).Data.Status, Is.EqualTo(expectedStatus));
     }
 
     /// <summary>
@@ -773,8 +732,8 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
 
     /// <summary>
     /// A payload sent again while its first copy is between verdict and commit is known to the tree but not yet
-    /// marked processed. Queued again it would be skipped as not better than head and answered INVALID, so the
-    /// handler waits for the first copy instead of enqueueing.
+    /// marked processed. Queued again it would be executed a second time, so the handler waits for the first copy
+    /// instead of enqueueing.
     /// </summary>
     [Test]
     public async Task ValidateBlockAndProcess_waits_for_a_known_copy_still_in_the_queue_instead_of_enqueueing_again()
@@ -915,6 +874,7 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         int suggests = 0;
         IBlockProcessingQueue processingQueue = Substitute.For<IBlockProcessingQueue>();
         HeldVerdicts verdicts = new(processingQueue);
+        processingQueue.WaitUntilRemovedAsync(block.Hash!, false).Returns(_ => new ValueTask(verdicts.AllRemoved()));
 
         NewPayloadHandler handler = CreateHandler(
             block,
@@ -935,12 +895,7 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         Assert.That(timedOut.Data.Status, Is.EqualTo(PayloadStatus.Syncing), "the first request gives up while its copy waits for a verdict");
         TimeoutField!.SetValue(handler, TimeSpan.FromMilliseconds(LongRequestBudgetMs));
         HeldVerdict first = await verdicts.Queued(1).WaitAsync(TimeSpan.FromSeconds(10));
-        if (firstCopyAnswered)
-        {
-            first.Executed();
-            // Enqueue runs via Task.Run, so the tracked verdict task completes asynchronously after first.Executed().
-            await GetQueuedCopyVerdict(handler, block.Hash!).WaitAsync(AnswerWait);
-        }
+        if (firstCopyAnswered) first.Executed();
 
         Task<ResultWrapper<PayloadStatusV1>> resent = handler.HandleAsync(payload);
         await logger.Received(2).WaitAsync(AnswerWait);
@@ -966,16 +921,11 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         Block block = PostMergeBlock();
 
         TaskCompletionSource<AddBlockResult> timedOutSuggest = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<AddBlockResult> resentSuggest = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource resentReachedTheWait = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ReceivedLineLogger logger = new();
         int suggests = 0;
         IBlockProcessingQueue processingQueue = Substitute.For<IBlockProcessingQueue>();
-        processingQueue.WaitUntilRemovedAsync(block.Hash!, false).Returns(_ =>
-        {
-            resentReachedTheWait.TrySetResult();
-            return ValueTask.CompletedTask;
-        });
         HeldVerdicts verdicts = new(processingQueue);
+        processingQueue.WaitUntilRemovedAsync(block.Hash!, false).Returns(_ => new ValueTask(verdicts.AllRemoved()));
 
         NewPayloadHandler handler = CreateHandler(
             block,
@@ -986,7 +936,10 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
             timeoutMs: TimedOutRequestBudgetMs,
             configure: (blockTree, _) => blockTree
                 .SuggestBlockAsync(Arg.Any<Block>(), Arg.Any<BlockTreeSuggestOptions>())
-                .Returns(_ => new ValueTask<AddBlockResult>((Interlocked.Increment(ref suggests) == 1 ? timedOutSuggest : resentSuggest).Task)));
+                .Returns(_ => Interlocked.Increment(ref suggests) == 1
+                    ? new ValueTask<AddBlockResult>(timedOutSuggest.Task)
+                    : ValueTask.FromResult(AddBlockResult.AlreadyKnown)),
+            logManager: new OneLoggerLogManager(new ILogger(logger)));
 
         ExecutionPayloadV3 timedOutPayload = ExecutionPayloadV3.Create(block);
         timedOutPayload.InclusionListTransactions = [Rlp.Encode(Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyB).TestObject)];
@@ -998,12 +951,12 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         TimeoutField!.SetValue(handler, TimeSpan.FromMilliseconds(LongRequestBudgetMs));
 
         Task<ResultWrapper<PayloadStatusV1>> resent = handler.HandleAsync(resentPayload);
-        resentSuggest.SetResult(AddBlockResult.AlreadyKnown);
 
         try
         {
-            await resentReachedTheWait.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.That(WaitForEarlierCopies(handler, block.Hash!).IsCompleted, Is.False, "the re-submission must wait for the copy the timed-out request is still to queue");
+            // The re-submission's Received line is written as it starts to wait for the earlier copies.
+            await logger.Received(2).WaitAsync(AnswerWait);
+            await processingQueue.DidNotReceive().EnqueueAndWaitForVerdictAsync(Arg.Any<Block>(), Arg.Any<ProcessingOptions>());
         }
         finally
         {
@@ -1024,15 +977,16 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         Block block = PostMergeBlock();
 
         TaskCompletionSource<AddBlockResult> timedOutSuggest = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource resentReachedTheWait = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource reachedQueueWait = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ReceivedLineLogger logger = new();
         int suggests = 0;
         IBlockProcessingQueue processingQueue = Substitute.For<IBlockProcessingQueue>();
+        HeldVerdicts verdicts = new(processingQueue);
         processingQueue.WaitUntilRemovedAsync(block.Hash!, false).Returns(_ =>
         {
-            resentReachedTheWait.TrySetResult();
-            return ValueTask.CompletedTask;
+            reachedQueueWait.TrySetResult();
+            return new ValueTask(verdicts.AllRemoved());
         });
-        HeldVerdicts verdicts = new(processingQueue);
 
         NewPayloadHandler handler = CreateHandler(
             block,
@@ -1048,7 +1002,8 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
                     1 => ValueTask.FromResult(AddBlockResult.Added),
                     2 => new ValueTask<AddBlockResult>(timedOutSuggest.Task),
                     _ => ValueTask.FromResult(AddBlockResult.AlreadyKnown)
-                }));
+                }),
+            logManager: new OneLoggerLogManager(new ILogger(logger)));
 
         ExecutionPayloadV3 queuedPayload = ExecutionPayloadV3.Create(block);
         queuedPayload.InclusionListTransactions = [Rlp.Encode(Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyB).TestObject)];
@@ -1071,8 +1026,11 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
 
         try
         {
-            await resentReachedTheWait.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.That(WaitForEarlierCopies(handler, block.Hash!).IsCompleted, Is.False, "a different-list wait must remain pending until the queued copy leaves");
+            await logger.Received(3).WaitAsync(AnswerWait);
+            timedOutSuggest.SetResult(AddBlockResult.AlreadyKnown);
+            await reachedQueueWait.Task.WaitAsync(AnswerWait);
+            Assert.That(resent.IsCompleted, Is.False, "the re-submission waits for the queued copy to leave");
+            await processingQueue.Received(1).EnqueueAndWaitForVerdictAsync(Arg.Any<Block>(), Arg.Any<ProcessingOptions>());
         }
         finally
         {
@@ -1093,12 +1051,13 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
 
         TaskCompletionSource<AddBlockResult> timedOutSuggest = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource syncCopyRemoved = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource resentReachedTheWait = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource reachedQueueWait = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ReceivedLineLogger logger = new();
         int suggests = 0;
         IBlockProcessingQueue processingQueue = Substitute.For<IBlockProcessingQueue>();
         processingQueue.WaitUntilRemovedAsync(block.Hash!, false).Returns(_ =>
         {
-            resentReachedTheWait.TrySetResult();
+            reachedQueueWait.TrySetResult();
             return new ValueTask(syncCopyRemoved.Task);
         });
         HeldVerdicts verdicts = new(processingQueue);
@@ -1114,7 +1073,8 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
                 .SuggestBlockAsync(Arg.Any<Block>(), Arg.Any<BlockTreeSuggestOptions>())
                 .Returns(_ => Interlocked.Increment(ref suggests) == 1
                     ? new ValueTask<AddBlockResult>(timedOutSuggest.Task)
-                    : ValueTask.FromResult(AddBlockResult.AlreadyKnown)));
+                    : ValueTask.FromResult(AddBlockResult.AlreadyKnown)),
+            logManager: new OneLoggerLogManager(new ILogger(logger)));
 
         ExecutionPayloadV3 timedOutPayload = ExecutionPayloadV3.Create(block);
         timedOutPayload.InclusionListTransactions = [Rlp.Encode(Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyB).TestObject)];
@@ -1129,8 +1089,11 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
 
         try
         {
-            await resentReachedTheWait.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await logger.Received(2).WaitAsync(AnswerWait);
+            timedOutSuggest.SetResult(AddBlockResult.AlreadyKnown);
+            await reachedQueueWait.Task.WaitAsync(AnswerWait);
             Assert.That(resent.IsCompleted, Is.False, "the copy in the queue is sync's and carries no list, so the re-submission must wait for it to leave");
+            await processingQueue.DidNotReceive().EnqueueAndWaitForVerdictAsync(Arg.Any<Block>(), Arg.Any<ProcessingOptions>());
         }
         finally
         {
@@ -1142,61 +1105,6 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         ResultWrapper<PayloadStatusV1> result = await resent.WaitAsync(AnswerWait);
 
         Assert.That(result.Data.Status, Is.EqualTo(PayloadStatus.InclusionListUnsatisfied), "the answer judges this request's own inclusion list");
-    }
-
-    [Test]
-    public async Task ValidateBlockAndProcess_keeps_the_entry_of_a_queued_copy_when_a_suggest_that_timed_out_adds_the_block()
-    {
-        Block block = PostMergeBlock();
-
-        TaskCompletionSource<AddBlockResult> timedOutSuggest = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        int suggests = 0;
-        IBlockProcessingQueue processingQueue = Substitute.For<IBlockProcessingQueue>();
-        HeldVerdicts verdicts = new(processingQueue);
-
-        NewPayloadHandler handler = CreateHandler(
-            block,
-            suggestBlockResult: AddBlockResult.Added,
-            wasProcessed: false,
-            validateSuggestedBlock: true,
-            processingQueue: processingQueue,
-            timeoutMs: LongRequestBudgetMs,
-            configure: (blockTree, _) => blockTree
-                .SuggestBlockAsync(Arg.Any<Block>(), Arg.Any<BlockTreeSuggestOptions>())
-                .Returns(_ => Interlocked.Increment(ref suggests) == 1
-                    ? ValueTask.FromResult(AddBlockResult.Added)
-                    : new ValueTask<AddBlockResult>(timedOutSuggest.Task)));
-
-        ExecutionPayloadV3 queuedPayload = ExecutionPayloadV3.Create(block);
-        queuedPayload.InclusionListTransactions = [Rlp.Encode(Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyB).TestObject)];
-        ExecutionPayloadV3 timedOutPayload = ExecutionPayloadV3.Create(block);
-        timedOutPayload.InclusionListTransactions = [Rlp.Encode(Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyC).TestObject)];
-
-        HeldVerdict? queuedCopy = null;
-        try
-        {
-            Task<ResultWrapper<PayloadStatusV1>> queuedRequest = handler.HandleAsync(queuedPayload);
-            queuedCopy = await verdicts.Queued(1).WaitAsync(TimeSpan.FromSeconds(10));
-            queuedCopy.Executed();
-            Assert.That((await queuedRequest.WaitAsync(AnswerWait)).Data.Status, Is.EqualTo(PayloadStatus.Valid));
-            object[] queuedCopies = GetQueuedCopies(handler, block.Hash!);
-            Assert.That(queuedCopies, Has.Length.EqualTo(1), "the copy still in the queue keeps its entry");
-            object trackedCopy = queuedCopies[0];
-
-            TimeoutField!.SetValue(handler, TimeSpan.FromMilliseconds(TimedOutRequestBudgetMs));
-            ResultWrapper<PayloadStatusV1> timedOut = await handler.HandleAsync(timedOutPayload).WaitAsync(AnswerWait);
-            Assert.That(timedOut.Data.Status, Is.EqualTo(PayloadStatus.Syncing), "the second request gives up while its suggest is still pending");
-
-            timedOutSuggest.SetResult(AddBlockResult.Added);
-            await verdicts.Queued(2).WaitAsync(TimeSpan.FromSeconds(10));
-
-            Assert.That(GetQueuedCopies(handler, block.Hash!), Has.Member(trackedCopy), "the copy queued first must keep its entry while it is still queued");
-        }
-        finally
-        {
-            timedOutSuggest.TrySetResult(AddBlockResult.AlreadyKnown);
-            queuedCopy?.Removed();
-        }
     }
 
     /// <summary>
@@ -1319,82 +1227,63 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         Assert.That(result.Data.Status, Is.EqualTo(PayloadStatus.Valid));
     }
 
-    /// <summary>
-    /// Tracking a copy drops the copies that have left the queue and keeps the others in the order they were queued,
-    /// with the new copy last.
-    /// </summary>
+    /// <summary>Tracking a late copy drops those the queue has by now and keeps the others.</summary>
     [Test]
-    public void TrackQueuedCopy_drops_copies_that_left_and_keeps_order()
+    public void TrackLateCopy_drops_copies_already_queued()
     {
-        MethodInfo? trackMethod = typeof(NewPayloadHandler).GetMethod("TrackQueuedCopy", BindingFlags.Instance | BindingFlags.NonPublic);
+        MethodInfo? trackMethod = typeof(NewPayloadHandler).GetMethod("TrackLateCopy", BindingFlags.Instance | BindingFlags.NonPublic);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(trackMethod, Is.Not.Null, "TrackQueuedCopy method not found - was it renamed?");
-            Assert.That(QueuedCopiesField, Is.Not.Null, "_queuedCopies field not found - was it renamed?");
+            Assert.That(trackMethod, Is.Not.Null, "TrackLateCopy method not found - was it renamed?");
+            Assert.That(LateCopiesField, Is.Not.Null, "_lateCopies field not found - was it renamed?");
         }
 
         NewPayloadHandler handler = CreateHandler(PostMergeBlock(), AddBlockResult.Added, wasProcessed: false, validateSuggestedBlock: true);
-        Action<Hash256, ValueHash256?, Task<BlockVerdict>?, Task> track = trackMethod!.CreateDelegate<Action<Hash256, ValueHash256?, Task<BlockVerdict>?, Task>>(handler);
-        IList queuedCopies = (IList)QueuedCopiesField!.GetValue(handler)!;
-        PropertyInfo blockHashProperty = QueuedCopiesField.FieldType.GetGenericArguments()[0].GetProperty("BlockHash")!;
+        Action<Hash256, Task> track = trackMethod!.CreateDelegate<Action<Hash256, Task>>(handler);
+        IList lateCopies = (IList)LateCopiesField!.GetValue(handler)!;
+        PropertyInfo blockHashProperty = LateCopiesField.FieldType.GetGenericArguments()[0].GetProperty("BlockHash")!;
+        TaskCompletionSource pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        TaskCompletionSource first = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        track(TestItem.KeccakA, null, null, first.Task);
-        track(TestItem.KeccakB, null, null, Task.CompletedTask);
-        track(TestItem.KeccakC, null, null, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task);
-        track(TestItem.KeccakD, null, null, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task);
-        Hash256[] afterD = [.. queuedCopies.Cast<object>().Select(copy => (Hash256)blockHashProperty.GetValue(copy)!)];
+        track(TestItem.KeccakA, pending.Task);
+        track(TestItem.KeccakB, Task.CompletedTask);
+        track(TestItem.KeccakC, pending.Task);
 
-        first.SetResult();
-        track(TestItem.KeccakE, null, null, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task);
-        Hash256[] afterE = [.. queuedCopies.Cast<object>().Select(copy => (Hash256)blockHashProperty.GetValue(copy)!)];
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(afterD, Is.EqualTo(new[] { TestItem.KeccakA, TestItem.KeccakC, TestItem.KeccakD }), "the completed copy is dropped, the rest keep their order");
-            Assert.That(afterE, Is.EqualTo(new[] { TestItem.KeccakC, TestItem.KeccakD, TestItem.KeccakE }), "a copy that left since the last call is dropped");
-        }
-    }
-
-    private static object[] GetQueuedCopies(NewPayloadHandler handler, Hash256 blockHash)
-    {
-        Assert.That(QueuedCopiesField, Is.Not.Null, "_queuedCopies field not found - was it renamed?");
-
-        return [.. ((IList)QueuedCopiesField!.GetValue(handler)!).Cast<object>().Where(copy =>
-            (Hash256)copy.GetType().GetProperty("BlockHash")!.GetValue(copy)! == blockHash
-            && !((Task)copy.GetType().GetProperty("Left")!.GetValue(copy)!).IsCompleted)];
-    }
-
-    private static Task GetQueuedCopyVerdict(NewPayloadHandler handler, Hash256 blockHash)
-    {
-        object copy = GetQueuedCopies(handler, blockHash).Single();
-        Task? verdict = (Task?)copy.GetType().GetProperty("Verdict")?.GetValue(copy);
-        Assert.That(verdict, Is.Not.Null, "QueuedCopy.Verdict property not found - was it renamed?");
-
-        return verdict!;
-    }
-
-    private static Task WaitForEarlierCopies(NewPayloadHandler handler, Hash256 blockHash)
-    {
-        MethodInfo? waitMethod = typeof(NewPayloadHandler).GetMethod("WaitForEarlierCopiesAsync", BindingFlags.Instance | BindingFlags.NonPublic);
-        Assert.That(waitMethod, Is.Not.Null, "WaitForEarlierCopiesAsync method not found - was it renamed?");
-
-        return (Task)waitMethod!.Invoke(handler, [blockHash])!;
+        Assert.That(lateCopies.Cast<object>().Select(copy => blockHashProperty.GetValue(copy)), Is.EqualTo(new[] { TestItem.KeccakA, TestItem.KeccakC }));
     }
 
     /// <summary>Holds the verdict on every copy the handler queues, for the test to give when it chooses.</summary>
+    /// <remarks>Tells the handler of a pending verdict by inclusion list alone, as each test drives one block.</remarks>
     private sealed class HeldVerdicts
     {
+        private readonly ConcurrentQueue<(List<Hash256?> InclusionList, HeldVerdict Copy)> _copies = new();
         private readonly ConcurrentDictionary<int, TaskCompletionSource<HeldVerdict>> _queued = new();
         private int _count;
 
-        public HeldVerdicts(IBlockProcessingQueue processingQueue) =>
-            processingQueue.EnqueueAndWaitForVerdictAsync(Arg.Any<Block>(), Arg.Any<ProcessingOptions>()).Returns(_ =>
+        public HeldVerdicts(IBlockProcessingQueue processingQueue)
+        {
+            processingQueue.EnqueueAndWaitForVerdictAsync(Arg.Any<Block>(), Arg.Any<ProcessingOptions>()).Returns(call =>
             {
                 HeldVerdict copy = new(ParallelUnbalancedWork.GetCurrentGroup());
+                _copies.Enqueue((InclusionListOf(call.Arg<Block>()), copy));
                 Source(Interlocked.Increment(ref _count)).TrySetResult(copy);
                 return copy.Verdict;
             });
+            processingQueue.TryGetPendingVerdict(Arg.Any<Block>(), out Arg.Any<Task<BlockVerdict>?>()).Returns(call =>
+            {
+                List<Hash256?> inclusionList = InclusionListOf(call.Arg<Block>());
+                Task<BlockVerdict>? pending = _copies
+                    .Where(queued => queued.InclusionList.SequenceEqual(inclusionList))
+                    .Select(static queued => queued.Copy.Verdict)
+                    .FirstOrDefault(static verdict => !verdict.IsCompleted);
+                call[1] = pending;
+                return pending is not null;
+            });
+        }
+
+        /// <summary>Completes once every copy queued so far has left the queue.</summary>
+        public Task AllRemoved() => Task.WhenAll(_copies.Select(static queued => queued.Copy.Left));
+
+        private static List<Hash256?> InclusionListOf(Block block) => [.. (block.InclusionListTransactions ?? []).Select(static transaction => transaction.Hash)];
 
         /// <summary>Completes with the <paramref name="count"/>-th copy once the handler has queued it.</summary>
         public Task<HeldVerdict> Queued(int count) => Source(count).Task;
@@ -1413,6 +1302,8 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         public ParallelUnbalancedWork.WorkerGroup? Workers { get; } = workers;
 
         public Task<BlockVerdict> Verdict => _verdict.Task;
+
+        public Task Left => _removed.Task;
 
         /// <summary>The verdict execution gives, before the commit.</summary>
         public void Executed(ProcessingResult result = ProcessingResult.Success) =>

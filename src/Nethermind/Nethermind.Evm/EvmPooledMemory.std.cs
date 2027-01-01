@@ -4,6 +4,8 @@
 using System;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.Tracing;
@@ -51,6 +53,87 @@ public partial struct EvmPooledMemory
     /// <param name="length">The length, which the caller must keep at most <see cref="uint.MaxValue"/> as well.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal ref byte GetActiveInitializedRange(ulong offset, ulong length) => ref GetActiveInitialized(offset, length);
+
+    /// <summary>Loads a growing word within the existing backing. A partially initialized word takes the plain path.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryLoadExpandingWord(ulong offset, ref byte slot, ref ulong gas)
+    {
+        Debug.Assert(offset <= uint.MaxValue);
+        ulong end = offset + WordSize;
+        ulong size = Size;
+        if (end <= size || (end > _initializedSize && (offset < _initializedSize || end > GetBackingCapacity())))
+            return false;
+
+        Debug.Assert(end <= MaxMemorySize);
+        ulong newSize = (end + WordSize - 1) & ~(WordSize - 1UL);
+        ulong cost = GasCostOf.VeryLow + ExpansionCostInBytes(size, newSize);
+        if (gas < cost) return false;
+
+        gas -= cost;
+        Size = newSize;
+        // A word wholly beyond the old size is zero even if the backing was cleared ahead of the active memory.
+        if (offset >= size || offset >= _initializedSize)
+            EvmStack.WriteSmallWordToSlot(ref slot, 0);
+        else
+            EvmStack.WriteReversedWord(ref slot, ref Unsafe.Add(ref GetBackingReference(), (nint)offset));
+        return true;
+    }
+
+    /// <summary>Copies words in ascending order if the current backing and gas cover the full range.</summary>
+    /// <remarks>
+    /// Memory grows monotonically to the farther endpoint. Only the source needs clearing,
+    /// since the loop writes every destination byte. A later load may read an earlier store.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryCopyWords(ulong source, ulong destination, ulong length, scoped ref ulong gas)
+    {
+        Debug.Assert(source <= uint.MaxValue && destination <= uint.MaxValue && gas < ulong.MaxValue);
+        Debug.Assert(length is > 0 and <= 64 * WordSize && length % WordSize == 0);
+        ulong last = Math.Max(source, destination);
+        ulong expansion = GetRangeOverwriteCost(last, length);
+        if (gas < expansion) return false;
+
+        ulong initialized = _initializedSize;
+        gas -= expansion;
+        CommitRangeOverwrite(last, length);
+        ref byte start = ref GetBackingReference();
+        ulong readEnd = source + length;
+        if (readEnd > initialized)
+            Unsafe.InitBlockUnaligned(ref Unsafe.Add(ref start, (nint)initialized), 0, (uint)(readEnd - initialized));
+        ref byte input = ref Unsafe.Add(ref start, (nint)source);
+        ref byte output = ref Unsafe.Add(ref start, (nint)destination);
+        for (nint offset = 0; offset < (nint)length; offset += WordSize)
+            MemoryMarshal.CreateReadOnlySpan(ref Unsafe.Add(ref input, offset), WordSize)
+                .CopyTo(MemoryMarshal.CreateSpan(ref Unsafe.Add(ref output, offset), WordSize));
+        return true;
+    }
+
+    /// <summary>Charges the memory setup and any folded instructions, setting Solidity's free memory pointer to 0x80.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryInitializeFreeMemoryPointer(ref ulong gas, ulong additionalGas)
+    {
+        const int End = 3 * WordSize;
+        if (Size != 0 || _initializedSize is > 0 and < End ||
+            _memory is not null || _inlineMemoryManager is not { BackingArray: null } manager)
+            return false;
+
+        Debug.Assert(End <= InlineCapacity);
+        ref byte start = ref manager.GetReference();
+        ulong cost = 3 * GasCostOf.VeryLow + ExpansionCostInBytes(0, End) + additionalGas;
+        if (gas < cost) return false;
+
+        gas -= cost;
+        if (_initializedSize == 0)
+        {
+            Unsafe.InitBlockUnaligned(ref start, 0, End - WordSize);
+            _initializedSize = End;
+        }
+
+        Unsafe.InitBlockUnaligned(ref Unsafe.Add(ref start, End - WordSize), 0, WordSize);
+        Unsafe.Add(ref start, End - 1) = 0x80;
+        Size = End;
+        return true;
+    }
 
     private static byte[] RentLarge(int minLength, out ulong initializedSize)
     {

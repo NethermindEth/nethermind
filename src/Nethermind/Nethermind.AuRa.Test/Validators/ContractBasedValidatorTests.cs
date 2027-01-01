@@ -571,9 +571,9 @@ public class ContractBasedValidatorTests
         }
 
         Address validators = TestItem.Addresses[initialValidatorsIndex * 10];
-        InMemoryReceiptStorage inMemoryReceiptStorage = new();
+        PersistentReceiptStorage receiptStorage = TestPersistentReceiptStorage.Create();
         BlockTreeBuilder blockTreeBuilder = Build.A.BlockTree(MainnetSpecProvider.Instance)
-            .WithTransactions(inMemoryReceiptStorage, delegate (Block block, Transaction transaction)
+            .WithTransactions(receiptStorage, delegate (Block block, Transaction transaction)
                 {
                     byte i = 0;
                     return new[]
@@ -588,7 +588,7 @@ public class ContractBasedValidatorTests
 
         BlockTree blockTree = blockTreeBuilder.TestObject;
         SetupInitialValidators(blockTree.Head?.Header, blockTree.FindHeader(blockTree.Head?.ParentHash, BlockTreeLookupOptions.None), validators);
-        IAuRaValidator validator = new ContractBasedValidator(_validatorContract, blockTree, inMemoryReceiptStorage, _validatorStore, _validSealerStrategy, _blockFinalizationManager, _parentHeader, _logManager, 1);
+        IAuRaValidator validator = new ContractBasedValidator(_validatorContract, blockTree, receiptStorage, _validatorStore, _validSealerStrategy, _blockFinalizationManager, _parentHeader, _logManager, 1);
 
         _blockFinalizationManager.GetLastLevelFinalizedBy(blockTree.Head!.ParentHash!).Returns((ulong)lastLevelFinalized);
 
@@ -610,9 +610,9 @@ public class ContractBasedValidatorTests
     public void Block_with_incorrect_proposer_does_not_replace_pending_validators_of_the_main_chain()
     {
         Address validator = TestItem.Addresses[50];
-        InMemoryReceiptStorage inMemoryReceiptStorage = new();
+        PersistentReceiptStorage receiptStorage = TestPersistentReceiptStorage.Create();
         BlockTree blockTree = Build.A.BlockTree(MainnetSpecProvider.Instance)
-            .WithTransactions(inMemoryReceiptStorage, (block, _) =>
+            .WithTransactions(receiptStorage, (block, _) =>
             [
                 Build.A.LogEntry.WithAddress(_contractAddress)
                     .WithData(EncodeAddresses([TestItem.Addresses[block.Number * 10]]))
@@ -631,7 +631,7 @@ public class ContractBasedValidatorTests
         _blockFinalizationManager.GetLastLevelFinalizedBy(forkParent.Hash!).Returns(2UL);
         PendingValidators mainChainPendingValidators = new(signalBlock.Number, signalBlock.Hash!, [TestItem.Addresses[signalBlock.Number * 10]]);
 
-        IAuRaValidator contractValidator = new ContractBasedValidator(_validatorContract, blockTree, inMemoryReceiptStorage, _validatorStore, _validSealerStrategy, _blockFinalizationManager, _parentHeader, _logManager, 1);
+        IAuRaValidator contractValidator = new ContractBasedValidator(_validatorContract, blockTree, receiptStorage, _validatorStore, _validSealerStrategy, _blockFinalizationManager, _parentHeader, _logManager, 1);
         contractValidator.OnBlockProcessingStart(head.WithReplacedHeader(AuRaBlockHeader.UpgradeFrom(head.Header)));
         Assert.That(_validatorStore.PendingValidators, Is.EqualTo(mainChainPendingValidators).UsingPropertiesComparer());
 

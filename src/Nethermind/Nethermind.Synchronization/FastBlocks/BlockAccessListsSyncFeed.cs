@@ -65,6 +65,7 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
     private readonly BlockAccessListDownloadStrategy _blockAccessListDownloadStrategy;
     private readonly BlockAccessListServingWindow _servingWindow;
     private readonly bool _blockAccessListsEverEnabled;
+    private readonly ulong _flushDbInterval;
 
     private SyncStatusList _syncStatusList;
     private bool _feedInitialized;
@@ -94,7 +95,8 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
         IHistoryPruner historyPruner,
         BlockAccessListServingWindow servingWindow,
         [KeyFilter(DbNames.Metadata)] IDb metadataDb,
-        ILogManager logManager)
+        ILogManager logManager,
+        ulong flushDbInterval = DefaultFlushDbInterval)
         : base(syncConfig, metadataDb, specProvider, logManager?.GetClassLogger<BlockAccessListsSyncFeed>() ?? default)
     {
         _blockAccessListStore = blockAccessListStore;
@@ -104,6 +106,7 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
         _syncReport = syncReport;
         _blockTree = blockTree;
         _historyPruner = historyPruner;
+        _flushDbInterval = flushDbInterval;
         _blockAccessListDownloadStrategy = new(blockTree, syncReport, historyPruner);
         _servingWindow = servingWindow;
         _blockAccessListsEverEnabled = specProvider.GetFinalSpec().BlockLevelAccessListsEnabled;
@@ -231,7 +234,7 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
         while (!_syncStatusList.TryGetInfosForBatch(requestSize, _blockAccessListDownloadStrategy, out infos))
         {
             token.ThrowIfCancellationRequested();
-            _syncPointers.LowestInsertedBlockAccessListBlockNumber = _syncStatusList.LowestInsertWithoutGaps;
+            if (ShouldFlush(_syncStatusList.LowestInsertWithoutGaps, _flushDbInterval)) Flush();
             UpdateSyncReport();
         }
 
@@ -243,9 +246,19 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
             };
         }
 
-        _syncPointers.LowestInsertedBlockAccessListBlockNumber = _syncStatusList.LowestInsertWithoutGaps;
+        if (ShouldFlush(_syncStatusList.LowestInsertWithoutGaps, _flushDbInterval))
+        {
+            Flush();
+        }
 
         return batch;
+    }
+
+    private void Flush()
+    {
+        ulong lowestInsertedAtPoint = _syncStatusList.LowestInsertWithoutGaps;
+        _blockAccessListStore.Flush();
+        _syncPointers.LowestInsertedBlockAccessListBlockNumber = lowestInsertedAtPoint;
     }
 
     public override SyncResponseHandlingResult HandleResponse(BlockAccessListsSyncBatch? batch, PeerInfo? peer = null)

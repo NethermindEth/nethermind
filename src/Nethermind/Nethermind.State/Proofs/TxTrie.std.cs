@@ -9,7 +9,6 @@ using Nethermind.Core.Collections;
 using Nethermind.Core.Cpu;
 using Nethermind.Core.Crypto;
 using Nethermind.Serialization.FluentRlp;
-using Nethermind.Serialization.Rlp;
 using Nethermind.Trie;
 
 namespace Nethermind.State.Proofs;
@@ -46,12 +45,13 @@ public sealed partial class TxTrie
     {
         using ArrayPoolList<ReadOnlyMemory<byte>> encoded = new(transactions.Length, transactions.Length);
         using ArrayPoolList<int> lengths = new(transactions.Length, transactions.Length);
+        TransactionEncoder encoder = default;
         int totalLength = 0;
         for (int i = 0; i < transactions.Length; i++)
         {
             Transaction transaction = transactions[i];
-            ReadOnlyMemory<byte> value = transaction.PreHash;
-            int length = value.IsEmpty ? _txDecoder.GetLength(transaction, RlpBehaviors.SkipTypedWrapping) : value.Length;
+            ReadOnlySpan<byte> value = encoder.GetEncodedValue(transaction);
+            int length = value.IsEmpty ? encoder.GetLength(transaction) : value.Length;
             if (length > Array.MaxLength - totalLength)
             {
                 IndexedTrieRoot.Calculator<Transaction, TransactionEncoder> sequential = new(transactions, default);
@@ -75,12 +75,12 @@ public sealed partial class TxTrie
             int length = lengths[i];
             Memory<byte> value = buffer.AsMemory(offset, length);
             // An earlier codec can release this transaction's cached RLP by reading its Hash.
-            ReadOnlySpan<byte> cached = transactions[i].PreHash.Span;
+            ReadOnlySpan<byte> cached = encoder.GetEncodedValue(transactions[i]);
             if (cached.IsEmpty)
             {
                 RlpWriter writer = RlpWriter.ContentWriter(value.Span);
                 // Registered transaction codecs retain caller-thread encoding; only hashing fans out.
-                _txDecoder.Encode(ref writer, transactions[i], RlpBehaviors.SkipTypedWrapping);
+                encoder.Encode(ref writer, transactions[i]);
                 Debug.Assert(writer.Length == length);
             }
             else
