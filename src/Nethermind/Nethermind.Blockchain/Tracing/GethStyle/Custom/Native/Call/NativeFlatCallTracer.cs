@@ -29,7 +29,9 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
     private readonly JsonConfig _config;
     private readonly string? _blockHash;
     private readonly ulong _blockNumber;
-    private readonly string? _txHash;
+    private readonly BlockHeader? _simulatedHeader;
+    private readonly Transaction? _simulatedTransaction;
+    private string? _txHash;
     private readonly int _position;
     private GethLikeTxTrace? _result;
     private int _activeActions;
@@ -44,7 +46,11 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
         {
             _blockHash = block.Hash?.ToString();
             _blockNumber = block.Number;
-            _txHash = tx.Hash?.ToString();
+            if (options.IsSimulation)
+            {
+                _simulatedHeader = block.Header;
+                _simulatedTransaction = tx;
+            }
             _position = PositionOf(block.Transactions, tx);
         }
         // Charged per transaction; the call frames charge a child of it, given back once the flat JSON replaces them.
@@ -156,6 +162,9 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
         using GethLikeTxTrace trace = _inner.BuildResult();
         if (trace.CustomTracerResult?.Value is not NativeCallTracerCallFrame root)
             throw new InvalidDataException("invalid number of calls");
+        // Ordinary traces keep the inner tracer's snapshot. Simulation rehashes the transaction during execution.
+        Hash256? txHash = _simulatedTransaction?.Hash ?? trace.TxHash;
+        _txHash = _options.IsTraceCall ? null : txHash?.ToString();
         ArrayBufferWriter<byte> buffer = new();
         using (Utf8JsonWriter writer = new(buffer))
         {
@@ -194,15 +203,39 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
         }
         // The flat frames are kept as their JSON, which can be larger than the call frames charged for them.
         _dataBudget?.Add(buffer.WrittenCount);
+        GethLikeCustomTrace frames = _simulatedHeader is null ? new GethLikeCustomTrace() : new SimulatedFrames(_simulatedHeader);
+        frames.Value = JsonElement.Parse(buffer.WrittenSpan);
         GethLikeTxTrace result = new()
         {
-            TxHash = trace.TxHash,
-            CustomTracerResult = new GethLikeCustomTrace { Value = JsonElement.Parse(buffer.WrittenSpan) },
+            TxHash = txHash,
+            CustomTracerResult = frames,
             RetainedData = _dataBudget
         };
         // The result keeps only the JSON, and the call frames are disposed with their trace.
         trace.ReleaseRetainedData();
         return _result = result;
+    }
+
+    // Keep charging the full JSON and releasing pooled call frames at transaction end. Both the RPC writer
+    // and muxTracer serialize these frames after the simulated header has its final hash.
+    internal sealed class SimulatedFrames(BlockHeader header) : GethLikeCustomTrace
+    {
+        internal void WriteTo(Utf8JsonWriter writer)
+        {
+            string? hash = header.Hash?.ToString();
+            writer.WriteStartArray();
+            foreach (JsonElement frame in ((JsonElement)Value).EnumerateArray())
+            {
+                writer.WriteStartObject();
+                foreach (JsonProperty property in frame.EnumerateObject())
+                {
+                    if (property.NameEquals("blockHash"u8)) writer.WriteString("blockHash"u8, hash);
+                    else property.WriteTo(writer);
+                }
+                writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
+        }
     }
 
     private void WriteFrame(Utf8JsonWriter writer, NativeCallTracerCallFrame frame, ReadOnlySpan<int> path, int children)
