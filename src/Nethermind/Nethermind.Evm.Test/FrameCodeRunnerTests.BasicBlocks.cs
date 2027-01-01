@@ -194,6 +194,24 @@ public partial class FrameCodeRunnerTests
         Assert.That(AssertSameFrame(code, Spec).Exception, Is.EqualTo(EvmExceptionType.None));
     }
 
+    [TestCase("9f80", 16, EvmExceptionType.StackUnderflow)] // SWAP16 needs 17 words.
+    [TestCase("9f80", 17, EvmExceptionType.None)]
+    [TestCase("908f", 15, EvmExceptionType.StackUnderflow)] // DUP16 needs 16 words.
+    [TestCase("908f", 16, EvmExceptionType.None)]
+    [TestCase("9081", 1023, EvmExceptionType.None)]
+    [TestCase("9081", 1024, EvmExceptionType.StackOverflow)]
+    public void Swap_then_duplicate_checks_both_sources_and_peak(string pair, int depth, EvmExceptionType expected)
+    {
+        CodeInfo code = new(Bytes.FromHexString(string.Concat(Enumerable.Repeat("5f", depth)) + "5b" + pair + "00"));
+        _runner.Inner = new BasicBlockRunner(0);
+        Outcome result = AssertSameFrame(code, Spec);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Exception, Is.EqualTo(expected));
+            Assert.That(PublishedProgram(code).Dispatch[depth + 1], Is.EqualTo(BasicBlockProgram.Slot(BasicBlockProgram.Operation.SwapDup)));
+        }
+    }
+
     [TestCase("8080", 7)] // DUP1 reads the first duplicate.
     [TestCase("91915050", 3)] // Equal swap depths cancel.
     [TestCase("9093505050", 2)]

@@ -602,12 +602,18 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         {
             const ulong Cost = 2 * GasCostOf.VeryLow;
             nint head = stack.Head;
-            if (gas < Cost || (nuint)head >= EvmStack.MaxStackSize - 1) goto Plain;
+            if (!AdvSimd.Arm64.IsSupported && (gas < Cost || (nuint)head >= EvmStack.MaxStackSize - 1)) goto Plain;
 
             ushort pair = Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref stack.Code, pc));
             int swapDepth = (pair & 15) + 1;
             int dupOffset = (pair >> 8) & 15;
-            if (head <= Math.Max(swapDepth, dupOffset)) goto Plain;
+            int depth = Math.Max(swapDepth, dupOffset);
+            if (AdvSimd.Arm64.IsSupported)
+            {
+                // Check the lowest source and the new top together on ARM64.
+                if (gas < Cost || (nuint)(head | (head - 1 - depth)) >= EvmStack.MaxStackSize - 1) goto Plain;
+            }
+            else if (head <= depth) goto Plain;
 
             ref byte top = ref Unsafe.Add(ref stack.StackBase, (head - 1) * EvmStack.WordSize);
             ref byte lower = ref Unsafe.Subtract(ref top, swapDepth * EvmStack.WordSize);
