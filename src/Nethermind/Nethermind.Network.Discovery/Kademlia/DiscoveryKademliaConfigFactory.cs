@@ -70,6 +70,10 @@ internal static class DiscoveryKademliaConfigFactory
     private static (UInt128 Prefix, long ScopeId)? GetSubnet(Node node, IDiscoveryNodeExemptions exemptions)
     {
         IPAddress address = node.DiscoveryAddress.Address;
+        // Static and bootnode exemptions stay flag-based so they keep applying to contacts already stored
+        // in the table; trusted membership is looked up live so its revocation can be rechecked.
+        // Trusted exemption matches by node ID only: a record reusing a trusted ID from another endpoint
+        // still skips the quota, but the identity-keyed table holds at most one entry for that ID.
         if (node.IsStatic || node.IsBootnode || exemptions.IsExempt(node.Id)) return null;
         bool local = address.IsLoopbackOrPrivateOrLinkLocal;
         Span<byte> bytes = stackalloc byte[16];
