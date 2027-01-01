@@ -64,6 +64,7 @@ using NUnit.Framework;
 using Nethermind.Db;
 using Nethermind.State;
 using Nethermind.State.Flat;
+using Nethermind.State.Repositories;
 
 namespace Nethermind.JsonRpc.Test.Modules.Eth;
 
@@ -520,22 +521,165 @@ public partial class EthRpcModuleTests
         }
     }
 
-    [TestCase(1UL, 3UL, true, TestName = "Transaction in the oldest block with state")]
-    [TestCase(0UL, 2UL, true, TestName = "Transaction in the oldest block with state, below the head")]
-    [TestCase(0UL, 3UL, false, TestName = "Transaction below the oldest block with state")]
-    [TestCase(2UL, 4UL, false, TestName = "No state for the head")]
-    public async Task Eth_getTransactionBySenderAndNonce_with_pruned_state(ulong nonce, ulong oldestStateBlock, bool found)
+    [Test]
+    public async Task Eth_getTransactionBySenderAndNonce_finds_transaction_included_during_the_lookup()
     {
+        TestRpcBlockchain? chain = null;
+        using Context ctx = await CreateWithAccountReadHook(afterRead: _ => chain!.AddBlock(TestBlockchainUtil.AddBlockFlags.MayHaveExtraTx).GetAwaiter().GetResult());
+        chain = ctx.Test;
+        Transaction transaction = Build.A.Transaction.To(TestItem.AddressB).WithNonce(3).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        Assert.That(chain.TxPool.SubmitTx(transaction, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+        ((AccountReadHookStateReader)chain.StateReader).HookedBlock = chain.BlockTree.Head!.Number;
+
+        using ResultWrapper<TransactionForRpc?> result = chain.EthRpcModule.eth_getTransactionBySenderAndNonce(TestItem.AddressA, 3);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(FindMinedTransaction(chain, TestItem.AddressA, 3).Hash, Is.EqualTo(transaction.Hash), "precondition: included during the lookup");
+            Assert.That(chain.TxPool.GetPendingTransactionsCount(), Is.Zero, "precondition: no longer in the pool");
+            Assert.That(result.Data?.Hash, Is.EqualTo(transaction.Hash));
+        }
+    }
+
+    /// <remarks>
+    /// Both branches hold the transaction: the old one in block 4 of 5, the new one in block 5. Account reads are hooked at
+    /// block 2, just before the search reads block 4, and at block 4, just after it.
+    /// </remarks>
+    [TestCase(2UL, false, TestName = "Reorg before the block with the transaction is read")]
+    [TestCase(2UL, true, TestName = "Reorg that has moved only the lower of the two blocks so far")]
+    [TestCase(4UL, false, TestName = "Reorg after the block with the transaction is read")]
+    public async Task Eth_getTransactionBySenderAndNonce_fails_when_the_chain_reorganizes(ulong hookedBlock, bool partial)
+    {
+        Action? reorganize = null;
+        using Context ctx = await CreateWithAccountReadHook(afterRead: _ => reorganize!());
+        TestRpcBlockchain chain = ctx.Test;
+        BlockHeader parent = chain.BlockTree.Head!.Header;
+        Transaction transaction = Build.A.Transaction.To(TestItem.AddressB).WithNonce(3).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        Block oldLower = await chain.AddBlock(transaction);
+        Block oldHead = await chain.AddBlock();
+        // The new branch reuses the states of the old one: nonce 3 is unused in its lower block and used in its upper one.
+        Block newLower = Build.A.Block.WithParent(parent).WithStateRoot(parent.StateRoot!).WithExtraData([1]).TestObject;
+        Block newHead = Build.A.Block.WithParent(newLower).WithStateRoot(oldLower.StateRoot!).WithTransactions(transaction).TestObject;
+        chain.BlockTree.SuggestBlock(newLower, BlockTreeSuggestOptions.ForceDontSetAsMain);
+        chain.BlockTree.SuggestBlock(newHead, BlockTreeSuggestOptions.ForceDontSetAsMain);
+        reorganize = () =>
+        {
+            if (partial)
+            {
+                IChainLevelInfoRepository levels = chain.Container.Resolve<IChainLevelInfoRepository>();
+                ChainLevelInfo level = levels.LoadLevel(newLower.Number)!;
+                level.SwapToMain(level.FindIndex(newLower.Hash!)!.Value);
+                levels.PersistLevel(newLower.Number, level);
+            }
+            else
+            {
+                chain.BlockTree.TryUpdateMainChain(newHead.Header, wereProcessed: true, forceUpdateHeadBlock: true, newLower, newHead);
+            }
+        };
+        ((AccountReadHookStateReader)chain.StateReader).HookedBlock = hookedBlock;
+
+        using ResultWrapper<TransactionForRpc?> result = chain.EthRpcModule.eth_getTransactionBySenderAndNonce(TestItem.AddressA, 3);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chain.BlockTree.IsMainChain(newLower.Header), Is.True, "precondition: reorganized during the lookup");
+            Assert.That(chain.BlockTree.IsMainChain(oldHead.Header), Is.EqualTo(partial), "precondition: the old head");
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.ResourceUnavailable));
+            Assert.That(result.IsTemporary, Is.True);
+        }
+    }
+
+    public enum MissingState { Root, NotRetainedForAccount, TrieNode }
+
+    /// <remarks>The senders are not cached, and a recovery from the receipts fails as their regeneration does without the parent state.</remarks>
+    [Test]
+    public async Task Eth_getTransactionBySenderAndNonce_with_pruned_state(
+        [ValueSource(nameof(PrunedStateCases))] (ulong Nonce, ulong OldestStateBlock, bool Found) testCase,
+        [Values] MissingState missingState)
+    {
+        (ulong nonce, ulong oldestStateBlock, bool found) = testCase;
         IBlockchainBridge bridge = Substitute.For<IBlockchainBridge>();
-        bridge.HasStateForBlock(Arg.Any<BlockHeader>()).Returns(call => call.Arg<BlockHeader>().Number >= oldestStateBlock);
-        using Context ctx = await Context.Create(blockchainBridge: bridge);
+        bridge.HasStateForBlock(Arg.Any<BlockHeader>()).Returns(call => missingState != MissingState.Root || call.Arg<BlockHeader>().Number >= oldestStateBlock);
+        bridge.When(b => b.RecoverTxSenders(Arg.Any<Block>())).Throw(new StateNotRetainedException("The parent state is not retained"));
+        bridge.RecoverTxSender(Arg.Any<Transaction>(), Arg.Any<bool>()).Returns(TestItem.AddressA);
+        using Context ctx = await CreateWithAccountReadHook(bridge, afterRead: header =>
+        {
+            if (missingState == MissingState.Root || header.Number >= oldestStateBlock) return;
+            throw new MissingTrieNodeException("unavailable", null, TreePath.Empty, Keccak.EmptyTreeHash,
+                missingState == MissingState.NotRetainedForAccount ? new StateNotRetainedException("not retained for the account") : null);
+        });
+        Hash256? expected = found ? FindMinedTransaction(ctx.Test, TestItem.AddressA, nonce).Hash : null;
+        ClearSenders(ctx.Test);
+        ((AccountReadHookStateReader)ctx.Test.StateReader).HookedBlock = AccountReadHookStateReader.EveryBlock;
 
         using ResultWrapper<TransactionForRpc?> result = ctx.Test.EthRpcModule.eth_getTransactionBySenderAndNonce(TestItem.AddressA, nonce);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.ErrorCode, Is.EqualTo(found ? ErrorCodes.None : ErrorCodes.ResourceUnavailable));
-            Assert.That(result.Data?.Hash, Is.EqualTo(found ? FindMinedTransaction(ctx.Test, TestItem.AddressA, nonce).Hash : null));
+            Assert.That(result.Data?.Hash, Is.EqualTo(expected));
+        }
+    }
+
+    private static IEnumerable<(ulong Nonce, ulong OldestStateBlock, bool Found)> PrunedStateCases()
+    {
+        yield return (1, 3, true); // in the oldest block with state
+        yield return (0, 2, true); // in the oldest block with state, below the head
+        yield return (0, 3, false); // below the oldest block with state
+        yield return (2, 4, false); // no state for the head
+    }
+
+    [Test]
+    public async Task Eth_getTransactionBySenderAndNonce_returns_the_signer_of_a_transaction_for_another_chain()
+    {
+        // No stored receipts, so the sender comes from the signature.
+        using Context ctx = await Context.Create(new TestSpecProvider(new OverridableReleaseSpec(Berlin.Instance) { ValidateChainId = false }),
+            configurer: static builder => builder.AddSingleton<IReceiptFinder>(NullReceiptStorage.Instance), useFlatDb: false);
+        Transaction transaction = Build.A.Transaction.To(TestItem.AddressB).WithNonce(3)
+            .SignedAndResolved(new EthereumEcdsa(TestBlockchainIds.ChainId + 1), TestItem.PrivateKeyA).TestObject;
+        await ctx.Test.AddBlock(transaction);
+        // Reading a block this far below the head does not cache it, so each read decodes the transaction anew.
+        for (int i = 0; i <= BlockStore.CacheSize; i++) await ctx.Test.AddBlock();
+        EvictBlocks(ctx.Test);
+
+        using ResultWrapper<TransactionForRpc?> result = ctx.Test.EthRpcModule.eth_getTransactionBySenderAndNonce(TestItem.AddressA, 3);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Data?.Hash, Is.EqualTo(transaction.Hash));
+            Assert.That((result.Data as LegacyTransactionForRpc)?.From, Is.EqualTo(TestItem.AddressA));
+        }
+    }
+
+    private static Task<Context> CreateWithAccountReadHook(IBlockchainBridge? bridge = null, Action<BlockHeader>? afterRead = null) =>
+        Context.Create(blockchainBridge: bridge, useFlatDb: false, configurer: builder =>
+            builder.AddDecorator<IStateReader>((_, inner) => new AccountReadHookStateReader(inner, afterRead!)));
+
+    private static void ClearSenders(TestRpcBlockchain chain)
+    {
+        for (Block? block = chain.BlockTree.Head; block is not null; block = chain.BlockTree.FindParent(block, BlockTreeLookupOptions.None))
+        {
+            foreach (Transaction transaction in block.Transactions) transaction.SenderAddress = null;
+        }
+    }
+
+    /// <summary>Runs an action after an account read at <see cref="HookedBlock"/>, once unless every block is hooked.</summary>
+    private sealed class AccountReadHookStateReader(IStateReader inner, Action<BlockHeader> afterRead) : ForwardingStateReader(inner)
+    {
+        public const ulong EveryBlock = ulong.MaxValue;
+
+        public ulong? HookedBlock { get; set; }
+
+        public override bool TryGetAccount(BlockHeader? baseBlock, Address address, out AccountStruct account)
+        {
+            bool found = base.TryGetAccount(baseBlock, address, out account);
+            if (baseBlock is not null && (HookedBlock == EveryBlock || HookedBlock == baseBlock.Number))
+            {
+                if (HookedBlock != EveryBlock) HookedBlock = null;
+                afterRead(baseBlock);
+            }
+
+            return found;
         }
     }
 
@@ -879,12 +1023,17 @@ public partial class EthRpcModuleTests
         Assert.That(serialized, Does.Contain(expectedMessage));
     }
 
-    private sealed class MissingStorageStateReader(IStateReader inner, bool stateNotRetained) : IStateReader
+    private sealed class MissingStorageStateReader(IStateReader inner, bool stateNotRetained) : ForwardingStateReader(inner)
     {
-        public bool TryGetAccount(BlockHeader? baseBlock, Address address, out AccountStruct account) => inner.TryGetAccount(baseBlock, address, out account);
-        public void GetStorage(BlockHeader? baseBlock, Address address, in UInt256 index, out UInt256 value) =>
+        public override void GetStorage(BlockHeader? baseBlock, Address address, in UInt256 index, out UInt256 value) =>
             throw new MissingTrieNodeException($"State for block {baseBlock?.Number} is unavailable", null, TreePath.Empty, Keccak.EmptyTreeHash,
                 stateNotRetained ? new StateNotRetainedException($"No state available for block {baseBlock?.Number}") : null);
+    }
+
+    private abstract class ForwardingStateReader(IStateReader inner) : IStateReader
+    {
+        public virtual bool TryGetAccount(BlockHeader? baseBlock, Address address, out AccountStruct account) => inner.TryGetAccount(baseBlock, address, out account);
+        public virtual void GetStorage(BlockHeader? baseBlock, Address address, in UInt256 index, out UInt256 value) => inner.GetStorage(baseBlock, address, in index, out value);
         public byte[]? GetCode(Hash256 codeHash) => inner.GetCode(codeHash);
         public byte[]? GetCode(in ValueHash256 codeHash) => inner.GetCode(in codeHash);
         public void RunTreeVisitor<TCtx>(ITreeVisitor<TCtx> treeVisitor, BlockHeader? baseBlock, VisitingOptions? visitingOptions = null, VisitingStats? diagnostics = null) where TCtx : struct, INodeContext<TCtx> =>
