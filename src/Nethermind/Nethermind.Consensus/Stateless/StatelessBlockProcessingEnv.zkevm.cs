@@ -37,7 +37,7 @@ public partial class StatelessBlockProcessingEnv
         {
             if (ReportScopeProvider) IO.PrintLine("SCOPE: native");
             IWorldStateScopeProvider.ICodeDb ziskCodeDb = codeDb as IWorldStateScopeProvider.ICodeDb
-                ?? new TrieStoreScopeProvider.KeyValueWithBatchingBackedCodeDb(codeDb);
+                ?? new KeyValueWithBatchingBackedCodeDb(codeDb);
             return new AirbenderTrieScopeProvider(ziskCodeDb, UnavailableStateHeaderProvider.Instance, logManager);
         }
 

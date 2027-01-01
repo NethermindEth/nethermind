@@ -767,6 +767,33 @@ public partial class EthRpcModuleTests
         Assert.That(serialized, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":\"0x0000000000000000000000000000000000000000000000000000000000abcdef\",\"id\":67}"));
     }
 
+    [Test]
+    public async Task Eth_get_storage_at_no_state_reports_state_unavailable_with_block_details()
+    {
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .WithSyncMode(SyncMode.StateNodes)
+            .WithConfig(new JsonRpcConfig { Timeout = -1 })
+            .Build();
+        chain.WorldStateManager.FlushCache(CancellationToken.None);
+        BlockHeader head = chain.BlockTree.Head!.Header;
+        head.StateRoot = Keccak.Compute("unavailable state");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chain.Bridge.HasStateForBlock(head), Is.False, "the test requires an unavailable head state root");
+            Assert.That(head.Hash, Is.Not.Null, "the test requires a hashed head block");
+        }
+        Hash256 headHash = head.Hash!;
+
+        string serialized = await chain.TestEthRpc("eth_getStorageAt", TestItem.AddressA.Bytes.ToHexString(true), "0x1", "latest");
+        JToken? error = JToken.Parse(serialized)["error"];
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((int?)error?["code"], Is.EqualTo(ErrorCodes.ResourceUnavailable), serialized);
+            Assert.That((string?)error?["message"], Is.EqualTo($"No state available for block {head.Number} ({headHash})"), serialized);
+        }
+    }
+
     // HasStateForBlock passes but the read finds the node gone: state this node does not hold (a still-syncing flat
     // node, #13603) is -32002, while a genuinely missing trie node keeps the Geth-parity -32000.
     [TestCase(true, ErrorCodes.ResourceUnavailable, "No state available for block")]
