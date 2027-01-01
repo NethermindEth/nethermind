@@ -953,30 +953,8 @@ public class EthSimulateTestsBlocksAndTransactions
     {
         bool postMerge = fork == "Paris";
         IReleaseSpec spec = postMerge ? Paris.Instance : fork == "London" ? London.Instance : Berlin.Instance;
-        await using IContainer container = new ContainerBuilder()
-            .AddModule(new TestNethermindModule(new FlatDbConfig { Enabled = true, HistoryEnabled = true, Layout = FlatLayout.Flat }))
-            .AddSingleton<ISpecProvider>(new TestSpecProvider(spec))
-            .Build();
-        container.Resolve<IBlockProcessingPauseControl>().Pause();
-        IBlockTree blockTree = container.Resolve<IBlockTree>();
-        Block genesis = Build.A.Block.WithNumber(0).TestObject;
-        // History serves the old block. The head is the persisted state: no accounts, and the trie of none.
-        BlockBuilder oldBuilder = Build.A.Block.WithParent(genesis).WithStateRoot(TestItem.KeccakB);
-        Block old = (postMerge ? oldBuilder.WithDifficulty(UInt256.Zero) : oldBuilder).TestObject;
-        BlockBuilder headBuilder = Build.A.Block.WithParent(old).WithStateRoot(Keccak.EmptyTreeHash);
-        Block head = (postMerge ? headBuilder.WithDifficulty(UInt256.Zero) : headBuilder).TestObject;
-        foreach (Block block in new[] { genesis, old, head })
-        {
-            blockTree.SuggestBlock(block);
-            blockTree.TryUpdateMainChain(block.Header, wereProcessed: true, forceUpdateHeadBlock: true, block);
-        }
-        container.Resolve<IPersistence>().CreateWriteBatch(StateId.PreGenesis, new StateId(head.Header)).Dispose();
-        byte format = container.Resolve<HistoryRowFormat>().FormatVersion;
-        using (IColumnsWriteBatch<FlatHistoryColumns> batch = container.Resolve<IColumnsDb<FlatHistoryColumns>>().StartWriteBatch())
-        {
-            HistoryAvailability.MarkBlock(batch.GetColumnBatch(FlatHistoryColumns.AvailableBlocks), old.Number, old.StateRoot!, format);
-            container.Resolve<HistoryAvailability>().PublishWatermark(head.Number, format);
-        }
+        await using IContainer container = CreateFlatSimulationContainer(spec);
+        (Block old, Block head) = SetUpFlatSimulationBlocks(container, postMerge);
         Block baseBlock = withoutTrie ? old : head;
         Assert.That(container.Resolve<IWorldStateManager>().GlobalStateReader.HasStateForBlock(baseBlock.Header), Is.True, "precondition: the base state is readable");
 
@@ -1040,6 +1018,87 @@ public class EthSimulateTestsBlocksAndTransactions
                 Assert.That(call.GetProperty("logs")[0].GetProperty("blockHash").GetString(), Is.EqualTo(blocks[2].GetProperty("hash").GetString()));
             }
         }
+    }
+
+    [TestCase(false, false)]
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    public async Task Historical_simulation_keeps_root_only_for_a_no_op_storage_clear(bool hadStorage, bool writesSlot)
+    {
+        await using IContainer container = CreateFlatSimulationContainer(Paris.Instance);
+        (Block historical, _) = SetUpFlatSimulationBlocks(container, postMerge: true);
+        Address address = TestItem.AddressA;
+        Hash256 storageRoot = hadStorage ? TestItem.KeccakA : Keccak.EmptyTreeHash;
+        Account account = new(1, UInt256.One, storageRoot, Keccak.OfAnEmptyString);
+        byte[] key = new byte[HistoryKeyLayout.AccountKeyLength + sizeof(ulong)];
+        address.ToAccountPath.Bytes.CopyTo(key);
+        container.Resolve<HistoryRowFormat>().EncodeSuffixBlock(key.AsSpan(HistoryKeyLayout.AccountKeyLength), historical.Number);
+        container.Resolve<IColumnsDb<FlatHistoryColumns>>().GetColumnDb(FlatHistoryColumns.AccountHistory)
+            .Set(key, AccountDecoder.Slim.Encode(account));
+
+        IStateReader reader = container.Resolve<IWorldStateManager>().GlobalStateReader;
+        ValueHash256? storedRoot = reader.TryGetAccount(historical.Header, address, out AccountStruct stored) ? stored.StorageRoot : null;
+        Assert.That(storedRoot, Is.EqualTo(storageRoot.ValueHash256), "the historical account must have the storage root under test");
+
+        const string empty = "{\"calls\":[]}";
+        const string slot = "0x0000000000000000000000000000000000000000000000000000000000000001";
+        string storage = writesSlot ? $"{{\"{slot}\":\"{slot}\"}}" : "{}";
+        string overridden = $"{{\"stateOverrides\":{{\"{address}\":{{\"state\":{storage}}}}},\"calls\":[]}}";
+        IEthRpcModule rpc = container.Resolve<IRpcModuleFactory<IEthRpcModule>>().Create();
+        string blockNumber = $"0x{historical.Number:x}";
+        using JsonDocument baseline = await Simulate($"{empty},{empty}");
+        using JsonDocument simulation = await Simulate($"{overridden},{empty}");
+        JsonElement expected = baseline.RootElement.GetProperty("result");
+        JsonElement actual = simulation.RootElement.GetProperty("result");
+        bool changedState = hadStorage || writesSlot;
+        for (int i = 0; i < 2; i++)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(actual[i].GetProperty("stateRoot").GetString(),
+                    Is.EqualTo((changedState ? Keccak.Zero : historical.StateRoot!).ToString()));
+                Assert.That(actual[i].GetProperty("hash").GetString() == expected[i].GetProperty("hash").GetString(),
+                    Is.EqualTo(!changedState));
+            }
+        }
+
+        async Task<JsonDocument> Simulate(string blockCalls)
+        {
+            string response = await RpcTest.TestSerializedRequest(rpc, "eth_simulateV1", SimulatePayloadJson(blockCalls), blockNumber);
+            Assert.That(ErrorCode(response), Is.Null, response);
+            return JsonDocument.Parse(response);
+        }
+    }
+
+    private static IContainer CreateFlatSimulationContainer(IReleaseSpec spec) => new ContainerBuilder()
+        .AddModule(new TestNethermindModule(new FlatDbConfig { Enabled = true, HistoryEnabled = true, Layout = FlatLayout.Flat }))
+        .AddSingleton<ISpecProvider>(new TestSpecProvider(spec))
+        .Build();
+
+    private static (Block Historical, Block Head) SetUpFlatSimulationBlocks(IContainer container, bool postMerge)
+    {
+        container.Resolve<IBlockProcessingPauseControl>().Pause();
+        IBlockTree blockTree = container.Resolve<IBlockTree>();
+        Block genesis = Build.A.Block.WithNumber(0).TestObject;
+        // History serves the old block. The head is the persisted state: no accounts, and the trie of none.
+        BlockBuilder oldBuilder = Build.A.Block.WithParent(genesis).WithStateRoot(TestItem.KeccakB);
+        Block old = (postMerge ? oldBuilder.WithDifficulty(UInt256.Zero) : oldBuilder).TestObject;
+        BlockBuilder headBuilder = Build.A.Block.WithParent(old).WithStateRoot(Keccak.EmptyTreeHash);
+        Block head = (postMerge ? headBuilder.WithDifficulty(UInt256.Zero) : headBuilder).TestObject;
+        foreach (Block block in new[] { genesis, old, head })
+        {
+            blockTree.SuggestBlock(block);
+            blockTree.TryUpdateMainChain(block.Header, wereProcessed: true, forceUpdateHeadBlock: true, block);
+        }
+
+        container.Resolve<IPersistence>().CreateWriteBatch(StateId.PreGenesis, new StateId(head.Header)).Dispose();
+        byte format = container.Resolve<HistoryRowFormat>().FormatVersion;
+        using (IColumnsWriteBatch<FlatHistoryColumns> batch = container.Resolve<IColumnsDb<FlatHistoryColumns>>().StartWriteBatch())
+        {
+            HistoryAvailability.MarkBlock(batch.GetColumnBatch(FlatHistoryColumns.AvailableBlocks), old.Number, old.StateRoot!, format);
+        }
+        container.Resolve<HistoryAvailability>().PublishWatermark(head.Number, format);
+        return (old, head);
     }
 
     [Test]
