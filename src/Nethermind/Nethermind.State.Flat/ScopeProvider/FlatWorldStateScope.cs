@@ -811,9 +811,9 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
         _warmupWriteSet = null;
         _prefetchedBal = null;
 
-        // Once a historical scope writes state it cannot recover the root, even if later blocks write nothing.
+        // Once a historical scope changes state it cannot recover the root, even if later blocks leave it unchanged.
         if (_trieless && !_historicalStateChanged)
-            _historicalStateChanged = _snapshotBundle.HasBufferedStateWrites;
+            _historicalStateChanged = _snapshotBundle.HasBufferedStateChanges();
 
         StateId newStateId = new(blockNumber, RootHash);
         bool shouldAddSnapshot = !_isReadOnly && _currentStateId != newStateId;

@@ -178,22 +178,38 @@ public sealed class SnapshotBundle : IDisposable
 
     internal bool HasBufferedStorage => !_changedSlots.IsEmpty || !_selfDestructedAccountAddresses.IsEmpty;
 
-    internal bool HasBufferedStateWrites
+    internal bool HasBufferedStateChanges()
     {
-        get
+        if (!_changedAccounts.IsEmpty)
         {
-            if (!_changedAccounts.IsEmpty || !_changedSlots.IsEmpty) return true;
-            if (_selfDestructedAccountAddresses.IsEmpty) return false;
+            foreach ((HashedKey<Address> key, Account? account) in _changedAccounts)
+            {
+                if (account != DoGetAccount(key.Key, excludeChanged: true, out _)) return true;
+            }
+        }
 
-            // A clear marker also hides older slot rows when the starting account has no storage.
-            // Only a clear of nonempty storage invalidates an otherwise known root.
+        if (!_selfDestructedAccountAddresses.IsEmpty)
+        {
+            // Clear markers also hide older slot rows when the starting account has no storage.
             foreach ((_, bool hadNoStorage) in _selfDestructedAccountAddresses)
             {
                 if (!hadNoStorage) return true;
             }
-
-            return false;
         }
+
+        if (!_changedSlots.IsEmpty)
+        {
+            // Any remaining current clear started from empty storage, so it gives the correct
+            // starting value (zero) without consulting older slot rows.
+            foreach ((HashedKey<(Address, UInt256)> key, UInt256? slot) in _changedSlots)
+            {
+                int clearIndex = DetermineSelfDestructSnapshotIdx(key.Key.Item1);
+                GetSnapshotSlot(key, clearIndex, out UInt256? previous);
+                if (slot.GetValueOrDefault() != previous.GetValueOrDefault()) return true;
+            }
+        }
+
+        return false;
     }
 
     // The snapshot list stays fixed until Commit, which joins the parent-slot readers.

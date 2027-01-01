@@ -1020,37 +1020,62 @@ public class EthSimulateTestsBlocksAndTransactions
         }
     }
 
-    [TestCase(false, false)]
-    [TestCase(true, false)]
-    [TestCase(false, true)]
-    public async Task Historical_simulation_keeps_root_only_for_a_no_op_storage_clear(bool hadStorage, bool writesSlot)
+    [TestCase(0, "state", -1, false)]
+    [TestCase(1, "state", -1, true)]
+    [TestCase(0, "state", 1, true)]
+    [TestCase(0, "stateDiff", 0, false)]
+    [TestCase(1, "stateDiff", 1, false)]
+    [TestCase(1, "stateDiff", 0, true)]
+    [TestCase(1, "stateDiff", 2, true)]
+    [TestCase(0, "balance", 1, false)]
+    [TestCase(0, "balance", 2, true)]
+    public async Task Historical_simulation_keeps_root_for_no_op_overrides(int originalSlot, string field, int value, bool changedState)
     {
         await using IContainer container = CreateFlatSimulationContainer(Paris.Instance);
         (Block historical, _) = SetUpFlatSimulationBlocks(container, postMerge: true);
         Address address = TestItem.AddressA;
-        Hash256 storageRoot = hadStorage ? TestItem.KeccakA : Keccak.EmptyTreeHash;
+        Hash256 storageRoot = originalSlot != 0 ? TestItem.KeccakA : Keccak.EmptyTreeHash;
         Account account = new(1, UInt256.One, storageRoot, Keccak.OfAnEmptyString);
+        HistoryRowFormat rowFormat = container.Resolve<HistoryRowFormat>();
+        IColumnsDb<FlatHistoryColumns> columns = container.Resolve<IColumnsDb<FlatHistoryColumns>>();
         byte[] key = new byte[HistoryKeyLayout.AccountKeyLength + sizeof(ulong)];
-        address.ToAccountPath.Bytes.CopyTo(key);
-        container.Resolve<HistoryRowFormat>().EncodeSuffixBlock(key.AsSpan(HistoryKeyLayout.AccountKeyLength), historical.Number);
-        container.Resolve<IColumnsDb<FlatHistoryColumns>>().GetColumnDb(FlatHistoryColumns.AccountHistory)
-            .Set(key, AccountDecoder.Slim.Encode(account));
+        ValueHash256 accountPath = address.ToAccountPath;
+        accountPath.Bytes.CopyTo(key);
+        rowFormat.EncodeSuffixBlock(key.AsSpan(HistoryKeyLayout.AccountKeyLength), historical.Number);
+        columns.GetColumnDb(FlatHistoryColumns.AccountHistory).Set(key, AccountDecoder.Slim.Encode(account));
+
+        if (originalSlot != 0)
+        {
+            // History stores [4B address path | hashed slot | remaining 16B address key | block suffix].
+            byte[] storageKey = new byte[HistoryKeyLayout.Storage.FlatKeyLength + sizeof(ulong)];
+            accountPath.Bytes[..4].CopyTo(storageKey);
+            ValueHash256 slotHash = ValueKeccak.Zero;
+            StorageTree.ComputeKeyWithLookup(UInt256.One, ref slotHash);
+            slotHash.Bytes.CopyTo(storageKey.AsSpan(4));
+            accountPath.Bytes[4..HistoryKeyLayout.ScopeKeyLength].CopyTo(storageKey.AsSpan(4 + Hash256.Size));
+            rowFormat.EncodeSuffixBlock(storageKey.AsSpan(HistoryKeyLayout.Storage.FlatKeyLength), historical.Number);
+            columns.GetColumnDb(FlatHistoryColumns.StorageHistory).Set(storageKey, [(byte)originalSlot]);
+        }
 
         IStateReader reader = container.Resolve<IWorldStateManager>().GlobalStateReader;
-        ValueHash256? storedRoot = reader.TryGetAccount(historical.Header, address, out AccountStruct stored) ? stored.StorageRoot : null;
-        Assert.That(storedRoot, Is.EqualTo(storageRoot.ValueHash256), "the historical account must have the storage root under test");
+        using (Assert.EnterMultipleScope())
+        {
+            ValueHash256? storedRoot = reader.TryGetAccount(historical.Header, address, out AccountStruct stored) ? stored.StorageRoot : null;
+            Assert.That(storedRoot, Is.EqualTo(storageRoot.ValueHash256));
+            reader.GetStorage(historical.Header, address, UInt256.One, out UInt256 storedSlot);
+            Assert.That(storedSlot, Is.EqualTo(new UInt256((ulong)originalSlot)));
+        }
 
         const string empty = "{\"calls\":[]}";
         const string slot = "0x0000000000000000000000000000000000000000000000000000000000000001";
-        string storage = writesSlot ? $"{{\"{slot}\":\"{slot}\"}}" : "{}";
-        string overridden = $"{{\"stateOverrides\":{{\"{address}\":{{\"state\":{storage}}}}},\"calls\":[]}}";
+        string overrideValue = field == "balance" ? $"\"0x{value:x}\"" : value < 0 ? "{}" : $"{{\"{slot}\":\"0x{value:x64}\"}}";
+        string overridden = $"{{\"stateOverrides\":{{\"{address}\":{{\"{field}\":{overrideValue}}}}},\"calls\":[]}}";
         IEthRpcModule rpc = container.Resolve<IRpcModuleFactory<IEthRpcModule>>().Create();
         string blockNumber = $"0x{historical.Number:x}";
         using JsonDocument baseline = await Simulate($"{empty},{empty}");
         using JsonDocument simulation = await Simulate($"{overridden},{empty}");
         JsonElement expected = baseline.RootElement.GetProperty("result");
         JsonElement actual = simulation.RootElement.GetProperty("result");
-        bool changedState = hadStorage || writesSlot;
         for (int i = 0; i < 2; i++)
         {
             using (Assert.EnterMultipleScope())
