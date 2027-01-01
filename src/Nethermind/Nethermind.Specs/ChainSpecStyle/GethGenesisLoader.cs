@@ -45,6 +45,11 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
         ArgumentNullException.ThrowIfNull(gethGenesisJson);
         GethGenesisConfigJson config = gethGenesisJson.Config
             ?? throw new ArgumentNullException(nameof(gethGenesisJson.Config));
+        if (config.Eip8483PrototypeTime is not null)
+        {
+            throw new InvalidDataException("eip8483PrototypeTime is no longer supported, use bogotaTime");
+        }
+
         ArgumentOutOfRangeException.ThrowIfGreaterThan(config.MinHistoryRetentionEpochs ?? 0, (ulong)uint.MaxValue, nameof(config.MinHistoryRetentionEpochs));
         ValidateForkOrder(config);
 
