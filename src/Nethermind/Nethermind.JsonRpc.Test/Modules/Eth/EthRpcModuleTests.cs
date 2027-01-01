@@ -3454,6 +3454,34 @@ public partial class EthRpcModuleTests
             Does.Match("^failed to apply transaction: 0x[0-9a-f]{64} err: intrinsic gas too low"));
     }
 
+    private static IEnumerable<TestCaseData> AccessListRevertCases()
+    {
+        const string reason = "ERC20: transfer amount exceeds allowance";
+        yield return new(Prepare.EvmCode.RevertWithSolidityErrorEncoding(reason).Done, 72, $"execution reverted: {reason}");
+        yield return new(Prepare.EvmCode.RevertWithSolidityErrorEncoding("revert").Done, 60, "execution reverted: revert");
+        yield return new(Prepare.EvmCode.RevertWithCustomError([0x08, 0x0a, 0x1c, 0x27]).Done, 24, "execution reverted");
+        yield return new(Prepare.EvmCode.Revert(0, 0).Done, 6, "execution reverted");
+    }
+
+    [TestCaseSource(nameof(AccessListRevertCases))]
+    public async Task Eth_createAccessList_reports_revert_reason_in_result(byte[] revert, int revertGas, string expectedError)
+    {
+        using Context ctx = await Context.CreateWithOsakaEnabled();
+        // Measure SLOAD slot 1. Stop on the cold run and jump to REVERT only when the read costs under 1,000 gas.
+        string code = "0x5a600154505a90036103e811601057005b" + revert.ToHexString();
+        const long warmRunGas = 21_000 + 2_400 + 1_900 + 100 + 35;
+
+        (JToken result, long gasUsed) = await CallCreateAccessList(ctx, AccessListContractCall, AccessListStateOverride(code), optimize: true);
+
+        AssertSingleAccessListEntry(result, AccessListContract);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result["accessList"]![0]!["storageKeys"]!.Select(static key => key.Value<string>()), Is.EqualTo(new[] { $"0x{1:x64}" }));
+            Assert.That(gasUsed, Is.EqualTo(warmRunGas + revertGas));
+            Assert.That(result["error"]!.Value<string>(), Is.EqualTo(expectedError));
+        }
+    }
+
     [Test]
     public async Task Eth_createAccessList_gas_calculation_reverting_sstore_returns_access_list_and_vm_error()
     {
