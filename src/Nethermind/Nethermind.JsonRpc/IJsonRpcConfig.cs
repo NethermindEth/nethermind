@@ -219,7 +219,7 @@ public interface IJsonRpcConfig : IConfig
     int? EthCallMaxConcurrentRequests { get; set; }
 
     /// <summary>Whether read-only calls run hot code in basic blocks. Defaults to true.</summary>
-    [ConfigItem(Description = "Whether to enable the experimental EVM basic block runner for read-only calls, including `eth_call`, `eth_estimateGas` and `eth_createAccessList`.", DefaultValue = "true", HiddenFromDocs = true)]
+    [ConfigItem(Description = "Whether to enable the experimental EVM basic block runner for read-only calls, including `eth_call`, `eth_estimateGas` and `eth_createAccessList`.", DefaultValue = "true")]
     bool EnableBasicBlockRunner { get; set; }
 
     [ConfigItem(Description = "The path to the JWT secret file required for the Engine API authentication.", DefaultValue = "null", IsSensitiveWhenMasked = true)]
