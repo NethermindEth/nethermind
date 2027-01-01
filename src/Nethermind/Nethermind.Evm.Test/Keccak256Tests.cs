@@ -63,6 +63,36 @@ namespace Nethermind.Evm.Test
 
             AssertStorage(UInt256.Zero, ValueKeccak.OfAnEmptyString.Bytes);
         }
+    }
+
+    [TestFixture]
+    [Parallelizable(ParallelScope.Self)]
+    public class KeccakMemoTests : VirtualMachineTestsBase
+    {
+        protected override TestAllTracerWithOutput CreateTracer() => new Untraced();
+
+        private sealed class Untraced : TestAllTracerWithOutput
+        {
+            public override bool IsTracingInstructions => false;
+            public override bool IsTracingActions => false;
+        }
+
+        private void AssertMemoPopulated(bool expectEviction = false)
+        {
+            KeccakMemo? memo = Machine._keccakMemo;
+            Assert.That(memo, Is.Not.Null);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(memo.Entries32, Is.Not.Null);
+                Assert.That(memo.Entries64, Is.Not.Null);
+                if (expectEviction)
+                {
+                    // Replacing an entry in a full set toggles its victim bit.
+                    Assert.That(memo.Victim32[..].ContainsAnyExcept(0UL), Is.True);
+                    Assert.That(memo.Victim64[..].ContainsAnyExcept(0UL), Is.True);
+                }
+            }
+        }
 
         [Test]
         public void Repeated_mutated_and_swapped_32_and_64_byte_keccaks_match_reference()
@@ -117,6 +147,7 @@ namespace Nethermind.Evm.Test
 
             TestAllTracerWithOutput receipt = Execute(Activation, 500_000UL, code);
             Assert.That(receipt.StatusCode, Is.EqualTo(StatusCode.Success));
+            AssertMemoPopulated();
 
             byte[] ab = [.. wordA, .. wordB];
             byte[] ba = [.. wordB, .. wordA];
@@ -182,6 +213,7 @@ namespace Nethermind.Evm.Test
             {
                 TestAllTracerWithOutput receipt = Execute(Activation, 5_000_000UL, code);
                 Assert.That(receipt.StatusCode, Is.EqualTo(StatusCode.Success));
+                AssertMemoPopulated(expectEviction: true);
                 AssertStorage(0, slot0);
                 AssertStorage(1, slot1);
             }
