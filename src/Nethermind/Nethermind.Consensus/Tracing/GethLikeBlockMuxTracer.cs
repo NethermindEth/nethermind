@@ -95,7 +95,19 @@ internal sealed class GethLikeBlockMuxTracer : IBlockTracer<GethLikeTxTrace>, ID
             return [];
         if (config.Value.ValueKind != JsonValueKind.Object)
             throw new InvalidDataException($"json: cannot unmarshal {GethLikeNativeTracerFactory.GoJsonKind(config.Value.ValueKind)} into Go value of type map[string]jsontext.Value");
-        return TypeInfoJsonSerializer.Deserialize<Dictionary<string, JsonElement>>(config.Value, EthereumJsonSerializer.JsonOptions)!;
+
+        // Deserializing into a dictionary would copy every child's subtree, once per nesting level.
+        Dictionary<string, JsonElement> children = [];
+        try
+        {
+            foreach (JsonProperty child in config.Value.EnumerateObject()) children[child.Name] = child.Value;
+        }
+        catch (InvalidOperationException exception)
+        {
+            // The name cannot be decoded. The RPC layer would answer "internal error" to an InvalidOperationException.
+            throw new JsonException("The muxTracer config has a child name that is not valid text.", exception);
+        }
+        return children;
     }
 
     /// <inheritdoc/>
