@@ -76,6 +76,10 @@ public sealed class KademliaAdapter(
     private static readonly TimeSpan ChallengeRateLimitWindow = TimeSpan.FromMilliseconds(100);
     private const int ChallengeRateLimitBurstPerIp = 16;
     private const int ChallengeRateLimitFilterSize = 8_192;
+    // A source answers each challenge once, so it needs no more handshake attempts than challenges.
+    internal const int HandshakeRateLimitBurstPerIp = ChallengeRateLimitBurstPerIp;
+    // The routing table groups IPv6 peers by /48, so one host with many /64s shares one handshake allowance.
+    private const int HandshakeRateLimitIpv6PrefixLength = 48;
 
     internal DiscoveryRequestActivity RequestActivity { get; set; } = new();
     internal event EventHandler<Node>? RoutingEndpointProved;
@@ -93,6 +97,9 @@ public sealed class KademliaAdapter(
     private readonly Lock _responseHandlersLock = new();
     private readonly EndpointCheckLimiter _endpointChecks = new(MaxResponseHandlers / 4);
     private readonly AddressBurstLimiter _challengeRateLimiter = new(ChallengeRateLimitBurstPerIp, ChallengeRateLimitFilterSize, ChallengeRateLimitWindow);
+    private readonly AddressBurstLimiter _handshakeRateLimiter = new(HandshakeRateLimitBurstPerIp, ChallengeRateLimitFilterSize, ChallengeRateLimitWindow);
+    private readonly AddressBurstLimiter _handshakePrefixRateLimiter = new(HandshakeRateLimitBurstPerIp, ChallengeRateLimitFilterSize, ChallengeRateLimitWindow,
+        ipv6PrefixLength: HandshakeRateLimitIpv6PrefixLength);
 
     internal INodeRecordSigner RecordSigner { private get; init; } = new NodeRecordSigner(new Ecdsa());
     internal int RetainedChallengeCount => _sentChallenges.Count;
@@ -113,6 +120,8 @@ public sealed class KademliaAdapter(
 
     internal TimeProvider ChallengeTimeProvider { get; init; } = TimeProvider.System;
     internal AddressBurstLimiter? ChallengeLimiter { private get; init; }
+    internal AddressBurstLimiter? HandshakeSourceLimiter { private get; init; }
+    internal AddressBurstLimiter? HandshakePrefixLimiter { private get; init; }
 
     /// <inheritdoc/>
     public Node[] GetNodesAtDistances(IEnumerable<int> distances, Node? excluding = null)
@@ -587,6 +596,16 @@ public sealed class KademliaAdapter(
             return;
         }
 
+        // A failed handshake keeps its challenge, so a spoofed packet cannot cancel the peer's handshake.
+        // Every source is counted, but refused only once half the node-wide budget is spent: a forged source
+        // cannot block a peer's handshake while the budget is plentiful, nor spend more than its share when it is not.
+        if (!TryAcceptHandshake(endpoint) && transport.IsHandshakeBudgetHalfSpent)
+        {
+            Interlocked.Increment(ref Metrics.DiscoveryV5MessagesDropped);
+            if (Logger.IsTrace) Logger.Trace($"Rate limiting discv5 handshake packet from {endpoint:hide}.");
+            return;
+        }
+
         if (!transport.TryAcceptHandshake()) return;
 
         TryGetKnownNode(nodeId, out Node? knownNode);
@@ -633,6 +652,7 @@ public sealed class KademliaAdapter(
         ChallengeKey challengeKey = new(nodeId, endpoint);
         if (!TryAcceptChallenge(endpoint))
         {
+            Interlocked.Increment(ref Metrics.DiscoveryV5MessagesDropped);
             if (Logger.IsTrace) Logger.Trace($"Rate limiting discv5 WHOAREYOU challenge to {endpoint:hide}.");
             return;
         }
@@ -1213,6 +1233,17 @@ public sealed class KademliaAdapter(
 
     internal bool TryAcceptChallenge(IPEndPoint endpoint)
         => (ChallengeLimiter ?? _challengeRateLimiter).TryAccept(endpoint.Address);
+
+    private bool TryAcceptHandshake(IPEndPoint endpoint)
+    {
+        bool sourceAccepted = (HandshakeSourceLimiter ?? _handshakeRateLimiter).TryAccept(endpoint.Address);
+        bool prefixAccepted = !UsesHandshakePrefixLimit(endpoint.Address) || (HandshakePrefixLimiter ?? _handshakePrefixRateLimiter).TryAccept(endpoint.Address);
+        return sourceAccepted && prefixAccepted;
+    }
+
+    // Like the routing table, group only public IPv6 sources by prefix: local sites share one prefix.
+    internal static bool UsesHandshakePrefixLimit(IPAddress address)
+        => address.AddressFamily == AddressFamily.InterNetworkV6 && !address.IsIPv4MappedToIPv6 && !address.IsLoopbackOrPrivateOrLinkLocal;
 
     private void StartEndpointCheck(Node remoteNode, CancellationToken token)
     {
