@@ -18,6 +18,8 @@ public class StorageIndexConverterTests
     [TestCase("\"0x0100000000000000000000000000000000000000000000000000000000000000\"", "0100000000000000000000000000000000000000000000000000000000000000")]
     [TestCase("\"0x0000000000000000000000000000000000000000000000000000000000000001\"", "1")]
     [TestCase("\"0x2\"", "2")]
+    [TestCase("\"0x\"", "0")]
+    [TestCase("\"0\\u0078\"", "0")]
     [TestCase("\"0x0\"", "0")]
     [TestCase("\"0xff\"", "ff")]
     [TestCase("\"0xabc\"", "abc")]
@@ -51,8 +53,8 @@ public class StorageIndexConverterTests
                 .And.InnerException.InstanceOf<FormatException>());
 
     [Test]
-    public void Rejects_invalid_key([Values("\"0x\"", "\"10\"")] string json) =>
-        Assert.That(() => JsonSerializer.Deserialize<StorageIndex>(json), Throws.InstanceOf<JsonException>());
+    public void Rejects_non_prefixed_key() =>
+        Assert.That(() => JsonSerializer.Deserialize<StorageIndex>("\"10\""), Throws.InstanceOf<JsonException>());
 
     [Test]
     public void Rejects_long_non_prefixed_key() =>
@@ -80,8 +82,8 @@ public class StorageIndexConverterTests
     }
 
     [Test]
-    public void Storage_keys_read_empty_hex_as_zero() =>
-        Assert.That(JsonSerializer.Deserialize<StorageKeys>("[\"0x\"]")!.ToArray(), Is.EqualTo(new[] { UInt256.Zero }));
+    public void Storage_keys_read_empty_hex_as_zero([Values("0x", "0\\u0078")] string key) =>
+        Assert.That(JsonSerializer.Deserialize<StorageKeys>($"[\"{key}\"]")!.ToArray(), Is.EqualTo(new[] { UInt256.Zero }));
 
     [Test]
     public void Storage_keys_honor_reader_options_in_a_stringified_array()

@@ -100,12 +100,6 @@ public sealed class StorageKeysConverter : JsonConverter<StorageKeys>
         StorageKeys keys = [];
         while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
         {
-            if (reader.TokenType == JsonTokenType.String && reader.ValueTextEquals("0x"u8))
-            {
-                keys.Add(UInt256.Zero);
-                continue;
-            }
-
             UInt256 key = StorageIndexConverter.ReadValue(ref reader);
             int length = reader.HasValueSequence ? (int)reader.ValueSequence.Length : reader.ValueSpan.Length;
             keys.Add(key, length >= FullWidthMinLength);

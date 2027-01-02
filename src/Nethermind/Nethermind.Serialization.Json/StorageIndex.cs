@@ -38,6 +38,12 @@ public sealed class StorageIndexConverter : JsonConverter<StorageIndex>
             throw new JsonException();
         }
 
+        // The key is DATA, so a bare "0x" is slot 0, though it is not a valid QUANTITY.
+        if (reader.ValueTextEquals("0x"u8))
+        {
+            return UInt256.Zero;
+        }
+
         int length = reader.HasValueSequence ? (int)reader.ValueSequence.Length : reader.ValueSpan.Length;
         if (length == 0)
         {
