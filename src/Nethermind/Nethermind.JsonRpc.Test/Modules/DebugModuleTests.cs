@@ -1136,6 +1136,40 @@ public class DebugModuleTests
             Arg.Any<Utf8JsonWriter?>(), Arg.Any<PipeWriter?>());
     }
 
+    [TestCase("debug_traceTransaction")]
+    [TestCase("debug_traceTransactionByBlockAndIndex")]
+    [TestCase("debug_traceTransactionByBlockhashAndIndex")]
+    public async Task DebugTraceTransaction_Erc7562_unsupported_frame_transaction_returns_input_error(string method)
+    {
+        BlockHeader parent = Build.A.BlockHeader.WithNumber(1).TestObject;
+        BlockHeader header = Build.A.BlockHeader.WithParent(parent).TestObject;
+        _debugBridge.GetTransactionBlockHash(TestItem.KeccakA).Returns(header.Hash);
+        _blockFinder.FindHeader(header.Hash!).Returns(header);
+        _blockFinder.Head.Returns(Build.A.Block.WithHeader(header).TestObject);
+        _blockFinder.FindHeader(Arg.Any<BlockParameter>()).ReturnsForAnyArgs(header);
+        _blockFinder.FindHeader(header.ParentHash!, BlockTreeLookupOptions.None, parent.Number).Returns(parent);
+        _blockchainBridge.HasStateForBlock(parent).Returns(true);
+        _debugBridge.GetTransactionTrace(header.Hash!, TestItem.KeccakA, Arg.Any<CancellationToken>(), Arg.Any<GethTraceOptions>(),
+            Arg.Any<Utf8JsonWriter?>(), Arg.Any<PipeWriter?>()).Returns(_ => throw new NativeErc7562Tracer.UnsupportedFrameTransactionException());
+
+        _debugBridge.GetTransactionTrace(header.Hash!, 0, Arg.Any<CancellationToken>(), Arg.Any<GethTraceOptions>(),
+            Arg.Any<Utf8JsonWriter?>(), Arg.Any<PipeWriter?>()).Returns(_ => throw new NativeErc7562Tracer.UnsupportedFrameTransactionException());
+
+        var options = new { tracer = "erc7562Tracer" };
+        string response = method switch
+        {
+            "debug_traceTransaction" => await SerializedRequest(method, TestItem.KeccakA, options),
+            "debug_traceTransactionByBlockAndIndex" => await SerializedRequest(method, header.Number, 0, options),
+            _ => await SerializedRequest(method, header.Hash!, 0, options)
+        };
+        JToken error = JToken.Parse(response)["error"]!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((int?)error["code"], Is.EqualTo(ErrorCodes.InvalidInput), response);
+            Assert.That((string?)error["message"], Is.EqualTo("erc7562Tracer does not support EIP-8141 frame transactions"), response);
+        }
+    }
+
     [Test]
     public async Task DebugTraceTransaction_buffered_trace_runs_on_the_dispatcher_token()
     {

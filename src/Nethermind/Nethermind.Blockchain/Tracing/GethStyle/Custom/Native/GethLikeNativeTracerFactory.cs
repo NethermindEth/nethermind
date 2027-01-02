@@ -39,6 +39,7 @@ public static class GethLikeNativeTracerFactory
         _tracers.Add(NativePrestateTracer.PrestateTracer, static (options, block, transaction, worldState, releaseSpec) => new NativePrestateTracer(worldState, options, transaction.Hash, transaction.SenderAddress, transaction.To, block.Beneficiary, transaction, releaseSpec, transaction.AuthorizationList));
         _tracers.Add(NativeFlatCallTracer.FlatCallTracer, static (options, block, transaction, _, releaseSpec) => new NativeFlatCallTracer(transaction, block, releaseSpec, options));
         _tracers.Add(NativeCallTracer.CallTracer, static (options, _, transaction, _, releaseSpec) => new NativeCallTracer(transaction, releaseSpec, options));
+        _tracers.Add(NativeErc7562Tracer.TracerName, static (options, _, transaction, worldState, releaseSpec) => new NativeErc7562Tracer(transaction, worldState, releaseSpec, options));
         _tracers.Add(NativeStateGasTracer.StateGasTracer, static (options, _, transaction, _, releaseSpec) => new NativeStateGasTracer(transaction, releaseSpec, options));
     }
 
@@ -116,6 +117,9 @@ public static class GethLikeNativeTracerFactory
         {
             case NativeFlatCallTracer.FlatCallTracer:
                 NativeFlatCallTracer.ParseConfig(options.TracerConfig);
+                break;
+            case NativeErc7562Tracer.TracerName:
+                NativeErc7562Tracer.ParseConfig(options.TracerConfig);
                 break;
             case NativeCallTracer.CallTracer:
                 NativeCallTracerConfig.FromJson(options.TracerConfig, EthereumJsonSerializer.JsonOptions);
