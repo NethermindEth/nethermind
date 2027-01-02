@@ -944,6 +944,7 @@ public class TxBroadcasterTests
         Transaction frameBlobTx = new()
         {
             Type = TxType.FrameTx,
+            SenderAddress = TestItem.AddressA,
             BlobVersionedHashes = [new byte[32]],
         };
         LightTransaction pooledFrameBlobTx = new(new MempoolTransaction(frameBlobTx, new ShardBlobNetworkWrapper([], [], [], wrapperVersion)));

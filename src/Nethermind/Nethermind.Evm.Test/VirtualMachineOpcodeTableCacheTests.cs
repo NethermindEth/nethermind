@@ -7,6 +7,7 @@ using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
+using Nethermind.Specs.Forks;
 using NUnit.Framework;
 
 namespace Nethermind.Evm.Test;
@@ -14,6 +15,32 @@ namespace Nethermind.Evm.Test;
 public class VirtualMachineOpcodeTableCacheTests : VirtualMachineTestsBase
 {
     private sealed class TransientSpec(IReleaseSpec spec) : ReleaseSpecDecorator(spec);
+
+    private sealed class HotAndColdIstanbul() : ReleaseSpecDecorator(Istanbul.Instance)
+    {
+        public override bool IsEip2929Enabled => true;
+    }
+
+    [Test]
+    public void Metered_sstore_uses_current_gas_costs_after_a_fork_switch()
+    {
+        IReleaseSpec first = new HotAndColdIstanbul();
+        ulong slot = 1;
+        foreach (IReleaseSpec spec in new[] { first, Berlin.Instance, first })
+        {
+            // Slot zero stays unchanged. Each transaction creates and rewrites a fresh slot.
+            byte[] code = Prepare.EvmCode.SSTORE(0, [0]).SSTORE(slot, [1]).SSTORE(slot, [2]).Done;
+            (Block block, Transaction transaction) = PrepareTx(Activation, 100_000UL, code);
+            TestAllTracerWithOutput tracer = CreateTracer();
+
+            _processor.Execute(transaction, new BlockExecutionContext(block.Header, spec), tracer);
+
+            ulong accessCost = spec.UseHotAndColdStorage ? 2 * GasCostOf.ColdSLoad : 0;
+            AssertGas(tracer, GasCostOf.Transaction + 6 * GasCostOf.VeryLow + GasCostOf.SSet +
+                accessCost + 2 * spec.GasCosts.NetMeteredSStoreCost);
+            slot++;
+        }
+    }
 
     [Test]
     public void Opcode_table_cache_does_not_root_transient_specs()

@@ -6,7 +6,6 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Runtime.Intrinsics.X86;
 using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Buffers;
@@ -132,9 +131,8 @@ namespace Nethermind.Trie
             {
                 seqBefore = Volatile.Read(ref _rlpSeqAndLength);
                 if ((seqBefore >> 32 & 1) != 0) { spin.SpinOnce(); continue; }
-                if (!Sse.IsSupported) Interlocked.MemoryBarrier();
                 array = _rlpArray;
-                if (!Sse.IsSupported) Interlocked.MemoryBarrier();
+                Volatile.ReadBarrier();
                 seqAfter = Volatile.Read(ref _rlpSeqAndLength);
                 if (seqBefore == seqAfter) break;
                 spin.SpinOnce();

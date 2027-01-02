@@ -81,7 +81,8 @@ public class EthereumGasPolicyTests
     }
 
     [Test]
-    public void Address_hints_respect_journal_removals_and_value_equal_addresses()
+    public void Address_hints_respect_journal_removals_and_value_equal_addresses(
+        [Values] bool demoteBeforeRestore, [Values] bool refreshAfterRestore)
     {
         using StackAccessTracker tracker = new();
         Address first = Address.FromNumber(1);
@@ -91,12 +92,14 @@ public class EthereumGasPolicyTests
         int snapshot = addresses.TakeSnapshot();
         foreach (bool expected in new[] { true, false })
             Assert.That(tracker.WarmUp(collision), Is.EqualTo(expected));
+        if (demoteBeforeRestore) Assert.That(tracker.WarmUp(first), Is.False);
         addresses.Restore(snapshot);
+        if (refreshAfterRestore) Assert.That(tracker.WarmUp(first), Is.False);
         Assert.That(tracker.WarmUp(collision), Is.True);
         Address alias = Address.FromNumber(1);
         Assert.That(tracker.WarmUp(alias), Is.False);
         addresses.Clear();
-        Assert.That(tracker.WarmUp(first), Is.True);
+        Assert.That(tracker.WarmUp(alias), Is.True);
     }
 
     /// <summary>Returning a tracker to the pool must drop the remembered warm cell, or the next rental
@@ -116,6 +119,7 @@ public class EthereumGasPolicyTests
             {
                 Assert.That(first.IsCold(in cell), Is.False, "sets the memo");
                 Assert.That(first.WarmUp(TestItem.AddressA), Is.True);
+                Assert.That(first.WarmUp(TestItem.AddressA), Is.False);
             }
         }
 

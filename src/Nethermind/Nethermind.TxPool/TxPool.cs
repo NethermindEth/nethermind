@@ -2049,6 +2049,13 @@ namespace Nethermind.TxPool
                     wrapper?.ReturnPooledBuffers();
                     return AcceptTxResult.Syncing.WithMessage("Transaction pool is disposed.");
                 }
+                if (tx.Type == TxType.FrameTx && FrameTxValidation.HashingError(tx) is { } hashingError)
+                {
+                    Metrics.PendingTransactionsMalformed++;
+                    Metrics.PendingTransactionsDiscarded++;
+                    wrapper?.ReturnPooledBuffers();
+                    return AcceptTxResult.Invalid.WithMessage(hashingError);
+                }
                 IReleaseSpec headSpec = _specProvider.GetCurrentHeadSpec();
                 // Observation and insertion share the head lock so an A -> B -> A transition cannot cross a validation publish unseen.
                 ObserveHeadSpec(headSpec);

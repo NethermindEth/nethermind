@@ -3,12 +3,16 @@
 
 namespace Nethermind.Specs.Forks;
 
-/// <summary>Fork preserving the Amsterdam Engine API surface.</summary>
+/// <summary>Fork enabling EIP-8483 post-quantum registration requests on top of Amsterdam.</summary>
 /// <remarks>
-/// EIP-8141 frame transactions are not bundled here. A chain enabling EIP-8141
-/// alongside Bogota must schedule <c>eip8141TransitionTimestamp</c> separately.
+/// Preserves the Amsterdam Engine API surface. EIP-8141 frame transactions are not bundled here;
+/// a chain enabling EIP-8141 alongside Bogota must schedule <c>eip8141TransitionTimestamp</c> separately.
 /// </remarks>
 public class Bogota() : NamedReleaseSpec<Bogota>(Amsterdam.Instance)
 {
-    public override void Apply(NamedReleaseSpec spec) => spec.Name = "Bogota";
+    public override void Apply(NamedReleaseSpec spec)
+    {
+        spec.Name = "Bogota";
+        spec.IsEip8483Enabled = true;
+    }
 }

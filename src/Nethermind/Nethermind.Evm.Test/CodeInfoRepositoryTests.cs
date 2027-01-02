@@ -91,10 +91,8 @@ public class CodeInfoRepositoryTests
 
     /// <summary>Replacing an account's code must be visible immediately, not answered from the memo.</summary>
     /// <remarks>
-    /// <see cref="CacheCodeInfoRepository"/> remembers the code it last resolved so a repeated query skips
-    /// the shared cache's probe. The memo is keyed on the code hash, which is re-read from the world state
-    /// on every call, so a changed or reverted deployment misses it — this pins that, since a stale hit
-    /// would run the wrong bytecode.
+    /// <see cref="CacheCodeInfoRepository"/> can hold both versions of the code. It must use the hash
+    /// re-read from world state on every call, including after restoring a snapshot.
     /// </remarks>
     [Test]
     public void Changed_code_is_not_answered_from_the_last_resolved_code()
@@ -113,9 +111,54 @@ public class CodeInfoRepositoryTests
         Assert.That(repository.GetCachedCodeInfo(TestItem.AddressA, false, _releaseSpec, out _).CodeSpan, Is.SequenceEqualTo(first));
         Assert.That(repository.GetCachedCodeInfo(TestItem.AddressA, false, _releaseSpec, out _).CodeSpan, Is.SequenceEqualTo(first));
 
+        Snapshot snapshot = stateProvider.TakeSnapshot();
         stateProvider.InsertCode(TestItem.AddressA, second, _releaseSpec);
-
         Assert.That(repository.GetCachedCodeInfo(TestItem.AddressA, false, _releaseSpec, out _).CodeSpan, Is.SequenceEqualTo(second));
+
+        stateProvider.Restore(snapshot);
+        Assert.That(repository.GetCachedCodeInfo(TestItem.AddressA, false, _releaseSpec, out _).CodeSpan, Is.SequenceEqualTo(first));
+    }
+
+    [Test]
+    public void Alternating_contracts_refresh_the_shared_cache_independently()
+    {
+        IWorldState state = TestWorldStateFactory.CreateForTest();
+        using IDisposable scope = state.BeginScope(IWorldState.PreGenesis);
+        ICodeCache cache = Substitute.For<ICodeCache>();
+        CacheCodeInfoRepository repository = new(state, NoPrecompiles(), cache);
+        ValueHash256 first = AddCode(TestItem.AddressA, [(byte)Instruction.STOP]);
+        ValueHash256 second = AddCode(TestItem.AddressB, [(byte)Instruction.JUMPDEST]);
+
+        // Keep the two ticker refreshes one hit apart.
+        const int RefreshInterval = 64;
+        Resolve(TestItem.AddressA);
+        for (int i = 1; i < RefreshInterval; i++)
+        {
+            Resolve(TestItem.AddressA);
+            Resolve(TestItem.AddressB);
+        }
+
+        cache.Received(1).Get(in first);
+        cache.Received(1).Get(in second);
+        Resolve(TestItem.AddressA);
+        Resolve(TestItem.AddressB);
+        cache.Received(2).Get(in first);
+        cache.Received(1).Get(in second);
+        Resolve(TestItem.AddressB);
+        cache.Received(2).Get(in second);
+
+        void Resolve(Address address) => repository.GetCachedCodeInfo(address, false, _releaseSpec, out _);
+
+        ValueHash256 AddCode(Address address, byte[] body)
+        {
+            state.CreateAccount(address, 0);
+            state.InsertCode(address, body, _releaseSpec);
+            ValueHash256 hash = state.GetCodeHash(address);
+            CodeInfo code = new(body);
+            code.StampCodeHash(in hash);
+            cache.Get(in hash).Returns(code);
+            return hash;
+        }
     }
 
     /// <summary>Two accounts sharing a code hash share its body; a different one must not be confused.</summary>
@@ -144,8 +187,6 @@ public class CodeInfoRepositoryTests
             Assert.That(repository.GetCachedCodeInfo(TestItem.AddressC, false, _releaseSpec, out _).CodeSpan, Is.SequenceEqualTo(other));
             Assert.That(repository.GetCachedCodeInfo(TestItem.AddressB, false, _releaseSpec, out _).CodeSpan, Is.SequenceEqualTo(shared));
             Assert.That(repository.GetCachedCodeInfo(TestItem.AddressC, false, _releaseSpec, out _).CodeSpan, Is.SequenceEqualTo(other));
-            // Alternating never produces a memo hit; repeating the last address is what pins that a hit
-            // answers for the right address rather than only that a miss is not confused.
             Assert.That(repository.GetCachedCodeInfo(TestItem.AddressC, false, _releaseSpec, out _).CodeSpan, Is.SequenceEqualTo(other));
         }
     }

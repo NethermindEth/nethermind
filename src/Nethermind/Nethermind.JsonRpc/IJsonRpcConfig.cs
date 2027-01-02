@@ -218,6 +218,11 @@ public interface IJsonRpcConfig : IConfig
     [ConfigItem(Description = "The maximum number of `eth_call`, `eth_callBundle`, `eth_estimateGas` and `eth_createAccessList` requests that execute at a time, with or without overrides. A request above this number waits for a free slot for up to `JsonRpc.Timeout` and then fails with a `ModuleTimeout` JSON-RPC error. Waiting requests do not hold a thread and count toward `JsonRpc.RequestQueueLimit`; a request that would exceed it fails at once with a `LimitExceeded` JSON-RPC error. `0` or negative disables the limit. Defaults to four times the number of logical processors.")]
     int? EthCallMaxConcurrentRequests { get; set; }
 
+    /// <summary>Whether read-only calls run hot code in basic blocks. Defaults to false.</summary>
+    /// <remarks>Plugins that omit this option use ordinary dispatch.</remarks>
+    [ConfigItem(Description = "Whether to enable the experimental EVM basic block runner for read-only calls, including `eth_call`, `eth_estimateGas` and `eth_createAccessList`.", DefaultValue = "false", HiddenFromDocs = true)]
+    bool EnableBasicBlockRunner { get => false; set { } }
+
     [ConfigItem(Description = "The path to the JWT secret file required for the Engine API authentication.", DefaultValue = "null", IsSensitiveWhenMasked = true)]
     public string? JwtSecretFile { get; set; }
 

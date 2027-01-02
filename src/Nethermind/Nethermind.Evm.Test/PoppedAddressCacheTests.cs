@@ -117,6 +117,7 @@ public class PoppedAddressCacheTests
             .Where(bytes => SlotOf(bytes) == SlotOf(AddressA) && !bytes.AsSpan().SequenceEqual(AddressA))
             .Take(2).ToArray();
         Address first = cache.GetOrCreate(AddressA);
+        cache.GetOrCreate(AddressB);
         Address second = cache.GetOrCreate(colliding[0]);
         Assert.That(cache.GetOrCreate(AddressA), Is.SameAs(first));
 

@@ -191,7 +191,8 @@ public class Eip8141ScenarioTests
     public void ChargedGas_IncludesValueTransferCost_ForAnExternalValueFrame()
     {
         DeployContract(Sender, ApproveCode(FrameFlags.ApproveExecutionAndPayment), 1.Ether);
-        DeployContract(Recipient, [], 1);
+        // Memory expansion keeps both transfers above the calldata floor so their intrinsic gas difference is visible.
+        DeployContract(Recipient, Prepare.EvmCode.PushData(0xFFFF).Op(Instruction.MLOAD).Op(Instruction.STOP).Done, 1);
 
         Transaction zeroValue = FrameTx(Sender, nonce: 0,
             SelfVerifyFrame(),
@@ -293,7 +294,7 @@ public class Eip8141ScenarioTests
         _stateProvider.CommitTree(0);
 
         // Sized so the floor lands between the gross charge and the gross charge net of the refund.
-        byte[] frameData = new byte[160];
+        byte[] frameData = new byte[80];
         Transaction tx = FrameTx(Sender, nonce: 0,
             SelfVerifyFrame(),
             new TxFrame(FrameMode.Default, 0, Recipient, gasLimit: 200_000, UInt256.Zero, frameData));
@@ -1024,8 +1025,8 @@ public class Eip8141ScenarioTests
         ulong floorGas = (ulong)Eip8141Constants.IntrinsicGasCost;
         foreach (TxFrame frame in tx.Frames!)
         {
-            ulong proofBytes = Eip8141Constants.IsProofFloorPriced(frame) ? (ulong)frame.Proof.Length : 0;
-            floorGas += Eip8141Constants.FloorGasPerByte * ((ulong)frame.EncodedLength - proofBytes) + Eip8141Constants.ProofFloorGasPerByte * proofBytes;
+            ulong proofBytes = Eip8141Constants.IsProofFloorPriced(frame, tx.SenderAddress) ? (ulong)frame.Proof.Length : 0;
+            floorGas += Eip8141Constants.FloorGasPerByte * (70UL + (ulong)frame.Data.Length - proofBytes) + Eip8141Constants.ProofFloorGasPerByte * proofBytes;
         }
 
         return floorGas;

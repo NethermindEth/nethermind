@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 using System.Threading;
 using Nethermind.Core.Collections;
@@ -24,7 +25,9 @@ public sealed partial class AssociativeKeyCache<TKey>
     private const int Ways = 8;
     private const int WayShift = 3;
 
-    private readonly Entry[] _entries;
+    private readonly long[] _headers;
+    private readonly long[] _tickers;
+    private readonly TKey[] _keys;
     private readonly int _setMask;
     private readonly int _setCount;
     private readonly int _hashShift;
@@ -39,7 +42,9 @@ public sealed partial class AssociativeKeyCache<TKey>
 
         if (maxCapacity == 0)
         {
-            _entries = [];
+            _headers = [];
+            _tickers = [];
+            _keys = [];
             _setGates = [];
             _setMask = 0;
             _setCount = 0;
@@ -48,7 +53,10 @@ public sealed partial class AssociativeKeyCache<TKey>
         _setCount = (int)BitOperations.RoundUpToPowerOf2((uint)((maxCapacity + Ways - 1) / Ways));
         _setMask = _setCount - 1;
         _hashShift = BitOperations.Log2((uint)_setCount);
-        _entries = new Entry[_setCount * Ways];
+        int totalSlots = _setCount * Ways;
+        _headers = new long[totalSlots];
+        _tickers = new long[totalSlots];
+        _keys = new TKey[totalSlots];
         // Gate integers are packed (16 per cache line). Writers to different sets on the same
         // cache line cause false sharing, but writes are infrequent relative to lock-free reads,
         // so the memory cost of 64-byte padding per gate is not justified for current usage.
@@ -56,17 +64,18 @@ public sealed partial class AssociativeKeyCache<TKey>
     }
 
     /// <summary>Lookup that refreshes the eviction ticker on hit.</summary>
+    [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool Get(in TKey key) => GetCore<OnFlag>(in key);
+    public bool Get(in TKey key) => GetCore(in key, refreshTicker: true);
 
     /// <summary>Lookup without refreshing the eviction ticker. Use for Set-then-Get patterns.</summary>
+    [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool GetNoRefresh(in TKey key) => GetCore<OffFlag>(in key);
+    public bool GetNoRefresh(in TKey key) => GetCore(in key, refreshTicker: false);
 
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool GetCore<TRefreshTicker>(in TKey key)
-        where TRefreshTicker : struct, IFlag
+    private bool GetCore(in TKey key, bool refreshTicker)
     {
         if (_setCount == 0) return false;
 
@@ -77,44 +86,74 @@ public sealed partial class AssociativeKeyCache<TKey>
         long epochTag = ReadEpoch(ref _epochAndCount);
         long hashPart = ExtractHashPart(hashCode, _hashShift);
         long expectedTag = epochTag | hashPart | OccupiedBit;
+        const long UnlockedTagMask = TagMask | LockMarker;
 
-        ref Entry entries = ref MemoryMarshal.GetArrayDataReference(_entries);
+        ref long setHeaders = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_headers), baseIdx);
+
+        if (Avx512F.IsSupported || Avx2.IsSupported)
+        {
+            uint mask = FindMatchingWaysX86(ref setHeaders, expectedTag, UnlockedTagMask);
+            while (mask != 0)
+            {
+                int i = BitOperations.TrailingZeroCount(mask);
+                mask &= mask - 1;
+                ref long headerRef = ref Unsafe.Add(ref setHeaders, i);
+                long h1 = Volatile.Read(ref headerRef);
+                if ((h1 & UnlockedTagMask) != expectedTag) continue;
+                if (TryReadMatchedWay(ref headerRef, h1, baseIdx, i, in key, refreshTicker))
+                    return true;
+            }
+            return false;
+        }
+
+        if (AdvSimd.Arm64.IsSupported)
+        {
+            ulong byteMask = FindMatchingWaysArm64(ref setHeaders, expectedTag, UnlockedTagMask);
+            while (byteMask != 0)
+            {
+                int shift = BitOperations.TrailingZeroCount(byteMask);
+                byteMask ^= 0xFFUL << shift;
+                int i = shift >> 3;
+                ref long headerRef = ref Unsafe.Add(ref setHeaders, i);
+                long h1 = Volatile.Read(ref headerRef);
+                if ((h1 & UnlockedTagMask) != expectedTag) continue;
+                if (TryReadMatchedWay(ref headerRef, h1, baseIdx, i, in key, refreshTicker))
+                    return true;
+            }
+            return false;
+        }
 
         for (int i = 0; i < Ways; i++)
         {
-            ref Entry e = ref Unsafe.Add(ref entries, baseIdx + i);
-            long h1 = Volatile.Read(ref e.Header);
-
-            if ((h1 & (TagMask | LockMarker)) != expectedTag) continue;
-
-            TKey storedKey = e.Key;
-            if (!Sse.IsSupported) Interlocked.MemoryBarrier();
-
-            long h2 = Volatile.Read(ref e.Header);
-            if (h1 == h2 && storedKey.Equals(in key))
-            {
-                // JIT eliminates this branch entirely per TRefreshTicker instantiation.
-                // Eviction age uses the high-resolution clock rather than a shared counter: a
-                // per-hit Interlocked on a cache-wide field is a serialized cross-core RMW under
-                // concurrent readers (and it dirtied the line _epochAndCount lives on, which
-                // every Get reads first). Single-threaded the clock read loses a few ns to the
-                // old Interlocked (and more on hosts whose clocksource is not TSC), but it writes
-                // only this entry's own line, so hits scale with reader count — the regime that
-                // motivated the change. Do not flip back to a shared counter for the ns.
-                // Ticker store without the set gate is safe: 8-byte aligned long is atomic on
-                // x64/ARM64 hardware. A race with a concurrent Set only affects eviction ranking,
-                // not key/value correctness — the "losing" ticker value is simply slightly stale.
-                if (TRefreshTicker.IsActive)
-                {
-                    bool newest = false;
-                    CheckNewestInSet(ref entries, baseIdx, i, e.Ticker, ref newest);
-                    if (!newest) e.Ticker = Stopwatch.GetTimestamp();
-                }
+            ref long headerRef = ref Unsafe.Add(ref setHeaders, i);
+            long h1 = Volatile.Read(ref headerRef);
+            if ((h1 & UnlockedTagMask) != expectedTag) continue;
+            if (TryReadMatchedWay(ref headerRef, h1, baseIdx, i, in key, refreshTicker))
                 return true;
-            }
         }
 
         return false;
+    }
+
+    [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryReadMatchedWay(ref long headerRef, long h1, int baseIdx, int way, in TKey key, bool refreshTicker)
+    {
+        TKey storedKey = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_keys), baseIdx + way);
+        Volatile.ReadBarrier();
+
+        long h2 = Volatile.Read(ref headerRef);
+        if (h1 != h2 || !storedKey.Equals(in key)) return false;
+
+        if (refreshTicker)
+        {
+            ref long setTickers = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_tickers), baseIdx);
+            ref long tickerRef = ref Unsafe.Add(ref setTickers, way);
+            bool newest = false;
+            CheckNewestInSet(ref setTickers, way, tickerRef, ref newest);
+            if (!newest) tickerRef = Stopwatch.GetTimestamp();
+        }
+        return true;
     }
 
     public bool Set(in TKey key)
@@ -140,6 +179,10 @@ public sealed partial class AssociativeKeyCache<TKey>
 
     private bool SetCore(in TKey key, int baseIdx, long hashPart)
     {
+        ref long setHeaders = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_headers), baseIdx);
+        ref long setTickers = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_tickers), baseIdx);
+        ref TKey setKeys = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_keys), baseIdx);
+
         // Retry with fresh epoch if Clear() races at any point — never drop an insert.
         while (true)
         {
@@ -147,28 +190,26 @@ public sealed partial class AssociativeKeyCache<TKey>
             long tagToStore = epochTag | hashPart | OccupiedBit;
             long epochOccTag = epochTag | OccupiedBit;
 
-            ref Entry entries = ref MemoryMarshal.GetArrayDataReference(_entries);
-
             int bestEmpty = -1;
             int bestStale = -1;
 
             for (int i = 0; i < Ways; i++)
             {
-                ref Entry e = ref Unsafe.Add(ref entries, baseIdx + i);
-                long h = Volatile.Read(ref e.Header);
+                ref long headerRef = ref Unsafe.Add(ref setHeaders, i);
+                long h = Volatile.Read(ref headerRef);
 
                 bool occupied = (h & OccupiedBit) != 0;
                 bool currentEpoch = (h & EpochMask) == epochTag;
 
                 if (occupied && currentEpoch)
                 {
-                    if ((h & HashMask) == hashPart && e.Key.Equals(in key))
+                    if ((h & HashMask) == hashPart && Unsafe.Add(ref setKeys, i).Equals(in key))
                     {
                         // Key already present — just refresh the eviction ticker.
                         // Unlike AssociativeCache.SetCore (which calls WriteEntry to update the value),
                         // the key-only variant has nothing to write, so a bare ticker store suffices.
                         // The seqlock header is unchanged, which is correct: readers see a stable entry.
-                        e.Ticker = Stopwatch.GetTimestamp();
+                        Unsafe.Add(ref setTickers, i) = Stopwatch.GetTimestamp();
                         return false;
                     }
                 }
@@ -189,14 +230,14 @@ public sealed partial class AssociativeKeyCache<TKey>
                 ? bestEmpty
                 : bestStale >= 0
                     ? bestStale
-                    : Pick3RandomEvictEntry(ref entries, baseIdx, timestamp, ++_evictProbe);
+                    : Pick3RandomEvictEntry(ref setTickers, timestamp, ++_evictProbe);
 
-            ref Entry te = ref Unsafe.Add(ref entries, baseIdx + target);
-            long existing = Volatile.Read(ref te.Header);
+            ref long targetHeader = ref Unsafe.Add(ref setHeaders, target);
+            long existing = Volatile.Read(ref targetHeader);
 
             bool evictingLive = (existing & EpochOccMask) == epochOccTag;
 
-            WriteEntry(ref te, existing, in key, tagToStore, timestamp);
+            WriteEntry(ref targetHeader, ref Unsafe.Add(ref setTickers, target), ref Unsafe.Add(ref setKeys, target), existing, in key, tagToStore, timestamp);
             if (!evictingLive) AdjustCountIfEpoch(ref _epochAndCount, epochTag, 1);
 
             // Final check: if Clear() raced after the write, the entry has a stale epoch
@@ -232,29 +273,30 @@ public sealed partial class AssociativeKeyCache<TKey>
     private bool DeleteCore(in TKey key, int baseIdx, long hashPart)
     {
         long epochTag = ReadEpoch(ref _epochAndCount);
-        ref Entry entries = ref MemoryMarshal.GetArrayDataReference(_entries);
+        long expectedTag = epochTag | hashPart | OccupiedBit;
+        ref long setHeaders = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_headers), baseIdx);
+        ref TKey setKeys = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_keys), baseIdx);
 
         for (int i = 0; i < Ways; i++)
         {
-            ref Entry e = ref Unsafe.Add(ref entries, baseIdx + i);
-            long h = Volatile.Read(ref e.Header);
+            ref long headerRef = ref Unsafe.Add(ref setHeaders, i);
+            long h = Volatile.Read(ref headerRef);
 
-            if ((h & OccupiedBit) == 0) continue;
-            if ((h & EpochMask) != epochTag) continue;
-            if ((h & HashMask) != hashPart) continue;
+            if ((h & TagMask) != expectedTag) continue;
 
-            if (e.Key.Equals(in key))
+            ref TKey storedKey = ref Unsafe.Add(ref setKeys, i);
+            if (storedKey.Equals(in key))
             {
                 long newSeq = ((h & SeqMask) + SeqInc) & SeqMask;
                 long lockedHeader = (h & EpochMask) | newSeq | LockMarker;
 
-                Volatile.Write(ref e.Header, lockedHeader);
-                if (!Sse.IsSupported) Interlocked.MemoryBarrier();
+                Volatile.Write(ref headerRef, lockedHeader);
+                Volatile.WriteBarrier();
 
-                e.Key = default;
-                e.Ticker = 0;
+                storedKey = default;
+                Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_tickers), baseIdx + i) = 0;
 
-                Volatile.Write(ref e.Header, (h & EpochMask) | newSeq);
+                Volatile.Write(ref headerRef, (h & EpochMask) | newSeq);
 
                 AdjustCountIfEpoch(ref _epochAndCount, epochTag, -1);
                 return true;
@@ -294,7 +336,9 @@ public sealed partial class AssociativeKeyCache<TKey>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void ClearEntries(long currentEpoch)
     {
-        ref Entry entries = ref MemoryMarshal.GetArrayDataReference(_entries);
+        ref long headers = ref MemoryMarshal.GetArrayDataReference(_headers);
+        ref long tickers = ref MemoryMarshal.GetArrayDataReference(_tickers);
+        ref TKey keys = ref MemoryMarshal.GetArrayDataReference(_keys);
         ref int gates = ref MemoryMarshal.GetArrayDataReference(_setGates);
 
         for (int s = 0; s < _setCount; s++)
@@ -306,21 +350,21 @@ public sealed partial class AssociativeKeyCache<TKey>
                 int baseIdx = s << WayShift;
                 for (int i = 0; i < Ways; i++)
                 {
-                    ref Entry e = ref Unsafe.Add(ref entries, baseIdx + i);
-                    long h = Volatile.Read(ref e.Header);
+                    ref long headerRef = ref Unsafe.Add(ref headers, baseIdx + i);
+                    long h = Volatile.Read(ref headerRef);
 
                     if ((h & OccupiedBit) == 0) continue;
                     if (!IsEpochOlderThan(h & EpochMask, currentEpoch)) continue;
 
                     // Seqlock write: lock → null Key → unlock (clears OccupiedBit)
                     long newSeq = ((h & SeqMask) + SeqInc) & SeqMask;
-                    Volatile.Write(ref e.Header, (h & EpochMask) | newSeq | LockMarker);
-                    if (!Sse.IsSupported) Interlocked.MemoryBarrier();
+                    Volatile.Write(ref headerRef, (h & EpochMask) | newSeq | LockMarker);
+                    Volatile.WriteBarrier();
 
-                    e.Key = default;
-                    e.Ticker = 0;
+                    Unsafe.Add(ref keys, baseIdx + i) = default;
+                    Unsafe.Add(ref tickers, baseIdx + i) = 0;
 
-                    Volatile.Write(ref e.Header, (h & EpochMask) | newSeq);
+                    Volatile.Write(ref headerRef, (h & EpochMask) | newSeq);
                 }
             }
             finally
@@ -330,6 +374,7 @@ public sealed partial class AssociativeKeyCache<TKey>
         }
     }
 
+    [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool Contains(in TKey key) => Get(in key);
 
@@ -349,42 +394,34 @@ public sealed partial class AssociativeKeyCache<TKey>
     /// contend on. The zkEVM guest runs single-threaded, where the scan only adds work, so without an implementation the
     /// compiler drops the call and every hit refreshes.
     /// </remarks>
-    static partial void CheckNewestInSet(ref Entry entries, int baseIdx, int way, long ticker, ref bool newest);
+    static partial void CheckNewestInSet(ref long setTickers, int way, long ticker, ref bool newest);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static int Pick3RandomEvictEntry(ref Entry entries, int baseIdx, long now, int probe)
+    private static int Pick3RandomEvictEntry(ref long setTickers, long now, int probe)
     {
         (int a, int b, int c) = Pick3Indices(now + probe);
 
-        long ta = Unsafe.Add(ref entries, baseIdx + a).Ticker;
-        long tb = Unsafe.Add(ref entries, baseIdx + b).Ticker;
-        long tc = Unsafe.Add(ref entries, baseIdx + c).Ticker;
+        long ta = Unsafe.Add(ref setTickers, a);
+        long tb = Unsafe.Add(ref setTickers, b);
+        long tc = Unsafe.Add(ref setTickers, c);
 
         return Pick3RandomEvict(ta, tb, tc, a, b, c);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void WriteEntry(ref Entry entry, long existing, in TKey key, long tagToStore, long ticker)
+    private static void WriteEntry(ref long header, ref long tickerSlot, ref TKey keySlot, long existing, in TKey key, long tagToStore, long ticker)
     {
         long newSeq = ((existing & SeqMask) + SeqInc) & SeqMask;
         long lockedHeader = tagToStore | newSeq | LockMarker;
 
         // STLR on ARM64 is release-only: subsequent stores can move before it.
-        // Barrier ensures Key/Ticker stores stay after the lock.
-        Volatile.Write(ref entry.Header, lockedHeader);
-        if (!Sse.IsSupported) Interlocked.MemoryBarrier();
+        // Write barrier keeps Key/Ticker stores ordered after the lock store.
+        Volatile.Write(ref header, lockedHeader);
+        Volatile.WriteBarrier();
 
-        entry.Key = key;
-        entry.Ticker = ticker;
+        keySlot = key;
+        tickerSlot = ticker;
 
-        Volatile.Write(ref entry.Header, tagToStore | newSeq);
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Entry
-    {
-        public long Header;
-        public long Ticker;
-        public TKey Key;
+        Volatile.Write(ref header, tagToStore | newSeq);
     }
 }

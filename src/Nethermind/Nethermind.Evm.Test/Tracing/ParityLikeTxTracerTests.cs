@@ -119,7 +119,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
     [Test]
     public void Materialized_frame_vmtrace_is_only_written_when_it_fits_the_output_limit([Values(16, 4096)] int limit)
     {
-        Transaction tx = Build.A.Transaction.WithType(TxType.FrameTx).TestObject;
+        Transaction tx = Build.A.Transaction.WithType(TxType.FrameTx).WithSenderAddress(TestItem.AddressA).TestObject;
         Block block = Build.A.Block.WithTransactions(tx).TestObject;
         using Utf8JsonWriter writer = new(new ArrayBufferWriter<byte>());
         StreamingParityLikeTxTracer tracer = new(block, tx, ParityTraceTypes.VmTrace, writer, null, default, fillVmTraceSlot: true)

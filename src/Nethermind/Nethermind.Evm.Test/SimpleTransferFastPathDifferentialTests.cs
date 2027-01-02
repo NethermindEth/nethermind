@@ -53,7 +53,10 @@ public class SimpleTransferFastPathDifferentialTests
         None,
         AllOn,
         ActionsNoState,
-        ActionsNoAccess
+        ActionsNoAccess,
+        ReceiptOnly,
+        ReceiptWithoutLogs,
+        LogsOnly
     }
 
     public enum Coinbase
@@ -99,6 +102,10 @@ public class SimpleTransferFastPathDifferentialTests
 
     private static IEnumerable<TestCaseData> PragueScenarios()
     {
+        yield return Case(1_000_000, RecipientKind.Existing, eip7708: true, dataLength: 0, TracerShape.ReceiptOnly, Mode.Execute);
+        yield return Case(1_000_000, RecipientKind.Existing, eip7708: true, dataLength: 0, TracerShape.ReceiptWithoutLogs, Mode.Execute);
+        yield return Case(1_000_000, RecipientKind.Existing, eip7708: true, dataLength: 0, TracerShape.LogsOnly, Mode.Execute);
+
         RecipientKind[] valueTransferKinds = [RecipientKind.Existing, RecipientKind.ExistingEmpty, RecipientKind.Nonexistent, RecipientKind.Self, RecipientKind.Delegated];
         foreach (RecipientKind kind in valueTransferKinds)
         {
@@ -464,11 +471,16 @@ public class SimpleTransferFastPathDifferentialTests
         public List<long> Refunds { get; } = [];
         public ReceiptCapture? Receipt { get; private set; }
 
+        public override bool IsCollectingLogs { get; }
+
         public RecordingTracer(TracerShape shape)
         {
-            IsTracingReceipt = true;
+            IsTracingReceipt = shape != TracerShape.LogsOnly;
+            IsCollectingLogs = IsTracingReceipt && shape != TracerShape.ReceiptWithoutLogs;
+            IsTracingLogs = shape is not (TracerShape.ReceiptOnly or TracerShape.ReceiptWithoutLogs);
+            if (shape is TracerShape.ReceiptOnly or TracerShape.ReceiptWithoutLogs or TracerShape.LogsOnly) return;
+
             IsTracingActions = true;
-            IsTracingLogs = true;
             IsTracingAccess = shape is not TracerShape.ActionsNoAccess;
             IsTracingFees = true;
             IsTracingRefunds = true;

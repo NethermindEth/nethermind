@@ -17,12 +17,12 @@ using NUnit.Framework;
 namespace Nethermind.Evm.Test;
 
 /// <summary>
-/// SHL, SHR and SUB through the interpreter with a tracer that does not trace instructions, so dispatch runs the
-/// untraced handlers a node runs (the VM tests use TestAllTracerWithOutput, which selects the traced ones).
+/// Exercises shifts, arithmetic and comparisons through the untraced handlers a node runs.
+/// The other VM tests use TestAllTracerWithOutput, which selects the traced handlers.
 /// </summary>
 public class UntracedShiftSubtractTests : VirtualMachineTestsBase
 {
-    // SHL and SHR arrive with Constantinople (EIP-145).
+    // SHL, SHR and SAR arrive with Constantinople (EIP-145).
     protected override ulong BlockNumber => 1;
 
     protected override ISpecProvider SpecProvider => new CustomSpecProvider(
@@ -85,18 +85,37 @@ public class UntracedShiftSubtractTests : VirtualMachineTestsBase
     }
 
     [Test]
+    public void Untraced_sign_extension_matches_BigInteger()
+    {
+        List<(Instruction Op, UInt256 First, UInt256 Second, UInt256 Expected)> cases = [];
+        foreach (UInt256 value in Values())
+        {
+            byte[] bytes = value.ToBigEndian();
+            foreach (UInt256 index in Amounts())
+            {
+                int start = 31 - (int)BigInteger.Min((BigInteger)index, 31);
+                BigInteger signed = new(bytes.AsSpan(start), isUnsigned: false, isBigEndian: true);
+                cases.Add((Instruction.SIGNEXTEND, index, value, (UInt256)(signed & Mask)));
+            }
+        }
+
+        Run(cases);
+    }
+
+    [Test]
     public void Untraced_shifts_match_BigInteger()
     {
         List<(Instruction Op, UInt256 First, UInt256 Second, UInt256 Expected)> cases = [];
         foreach (UInt256 value in Values())
         {
+            BigInteger x = (BigInteger)value;
+            BigInteger signed = x >= (BigInteger.One << 255) ? x - (BigInteger.One << 256) : x;
             foreach (UInt256 amount in Amounts())
             {
-                BigInteger x = (BigInteger)value;
-                bool big = !amount.IsUint64 || amount.u0 >= 256;
-                int n = big ? 0 : (int)amount.u0;
-                cases.Add((Instruction.SHL, amount, value, big ? UInt256.Zero : (UInt256)((x << n) & Mask)));
-                cases.Add((Instruction.SHR, amount, value, big ? UInt256.Zero : (UInt256)(x >> n)));
+                int n = (int)BigInteger.Min((BigInteger)amount, 256);
+                cases.Add((Instruction.SHL, amount, value, (UInt256)((x << n) & Mask)));
+                cases.Add((Instruction.SHR, amount, value, (UInt256)(x >> n)));
+                cases.Add((Instruction.SAR, amount, value, (UInt256)((signed >> n) & Mask)));
             }
         }
 
@@ -125,6 +144,34 @@ public class UntracedShiftSubtractTests : VirtualMachineTestsBase
                 cases.Add((Instruction.SUB, a, b, (UInt256)(((BigInteger)a - (BigInteger)b) & Mask)));
             }
         }
+
+        Run(cases);
+    }
+
+    [Test]
+    public void Untraced_binary_operations_match_BigInteger(
+        [Values(Instruction.LT, Instruction.GT, Instruction.SLT, Instruction.SGT, Instruction.EQ, Instruction.MUL, Instruction.DIV, Instruction.SDIV, Instruction.MOD)] Instruction op)
+    {
+        bool signed = op is Instruction.SLT or Instruction.SGT or Instruction.SDIV;
+        BigInteger Decode(UInt256 word) => new(word.ToBigEndian(), isUnsigned: !signed, isBigEndian: true);
+        UInt256 signBit = UInt256.One << 255;
+        UInt256[] operands = [.. Values(), 7UL, 1UL << 63, (UInt256.One << 64) + UInt256.One, signBit - UInt256.One, signBit + UInt256.One];
+        List<(Instruction Op, UInt256 First, UInt256 Second, UInt256 Expected)> cases = [];
+        foreach (UInt256 a in operands)
+            foreach (UInt256 b in operands)
+            {
+                BigInteger x = Decode(a), y = Decode(b);
+                BigInteger expected = op switch
+                {
+                    Instruction.EQ => x == y ? 1 : 0,
+                    Instruction.MUL => x * y,
+                    Instruction.DIV or Instruction.SDIV => y.IsZero ? 0 : x / y,
+                    Instruction.MOD => y.IsZero ? 0 : x % y,
+                    Instruction.LT or Instruction.SLT => x < y ? 1 : 0,
+                    _ => x > y ? 1 : 0,
+                };
+                cases.Add((op, a, b, (UInt256)(expected & Mask)));
+            }
 
         Run(cases);
     }

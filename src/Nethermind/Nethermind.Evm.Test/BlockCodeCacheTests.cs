@@ -4,6 +4,7 @@
 using System;
 using System.Runtime.CompilerServices;
 using System.Threading;
+using System.Threading.Tasks;
 using Nethermind.Core.Crypto;
 using Nethermind.Evm.CodeAnalysis;
 using NUnit.Framework;
@@ -14,7 +15,35 @@ namespace Nethermind.Evm.Test;
 public class BlockCodeCacheTests
 {
     private const int LargeCodeLength = StaticCodeCache.MediumCodeSize + 1;
-    private const long LargeCodeCharge = LargeCodeLength + (LargeCodeLength >> 3) + BlockCodeCache.EntryOverheadBytes;
+    private const long LargeCodeCharge = 2 * LargeCodeLength + (LargeCodeLength >> 3)
+        + BlockCodeCache.EntryOverheadBytes + CodeInfo.ExecutionPadding;
+
+    [TestCase(0, false)]
+    [TestCase(2, false)]
+    [TestCase(3, true)]
+    [TestCase(BasicBlockProgram.MaxCodeLength, true)]
+    [TestCase(BasicBlockProgram.MaxCodeLength + 1, false)]
+    public void Retention_reserves_one_padded_map_for_eligible_code(int length, bool eligible)
+    {
+        long charge = length + (length >> 3) + BlockCodeCache.EntryOverheadBytes;
+        if (eligible) charge += length + CodeInfo.ExecutionPadding;
+        StaticCodeCache inner = new(maxCapacity: 64);
+        BlockCodeCache cache = new(inner, maxBytes: charge);
+        CodeInfo code = new(new byte[length]);
+        ValueHash256 hash = ValueKeccak.Compute(code.CodeSpan);
+
+        cache.WithLimit(charge - 1).Set(in hash, code);
+        Assert.That(cache.Bytes, Is.Zero);
+
+        cache.Set(in hash, code);
+        cache.Set(in hash, code);
+        inner.Clear();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(cache.Bytes, Is.EqualTo(charge));
+            Assert.That(cache.Get(in hash), Is.SameAs(code));
+        }
+    }
 
     [Test]
     public void A_cycle_over_more_code_than_the_process_wide_cache_holds_is_loaded_once()
@@ -47,6 +76,51 @@ public class BlockCodeCacheTests
             }
 
             Assert.That(cache.Bytes, Is.EqualTo(10 * LargeCodeCharge));
+        }
+    }
+
+    [Test]
+    public void Concurrent_loads_of_the_same_contracts_do_not_evict_code_that_fits()
+    {
+        const int Count = 16;
+        const long Limit = Count * LargeCodeCharge;
+        BlockCodeCache cache = new(NoopCodeCache.Instance, maxBytes: Limit);
+        CodeInfo[] codes = Load(cache, Count);
+        ValueHash256[] hashes = new ValueHash256[Count];
+        for (int i = 0; i < Count; i++) hashes[i] = Hash(i);
+
+        for (int block = 0; block < 512; block++)
+        {
+            cache.ClearBlock();
+            // Two transactions load each group of contracts.
+            Parallel.For(0, 8, worker =>
+            {
+                using BlockCodeCache.TransactionScope scope = cache.BeginTransaction();
+                for (int i = worker % 4; i < Count; i += 4)
+                    cache.Set(in hashes[i], codes[i]);
+            });
+            Assert.That(cache.Bytes, Is.EqualTo(Limit));
+        }
+
+        for (int i = 0; i < Count; i++)
+            Assert.That(cache.Get(in hashes[i]), Is.SameAs(codes[i]));
+    }
+
+    [Test]
+    public void A_transaction_cannot_evict_warmed_code_for_an_entry_larger_than_the_cap()
+    {
+        BlockCodeCache cache = new(NoopCodeCache.Instance, maxBytes: LargeCodeCharge);
+        CodeInfo warmed = Load(cache, count: 1)[0];
+        ValueHash256 resident = Hash(0);
+        ValueHash256 oversized = Hash(1);
+
+        using (cache.BeginTransaction()) cache.Set(in oversized, new CodeInfo(new byte[LargeCodeLength + 1]));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(cache.Get(in resident), Is.SameAs(warmed));
+            Assert.That(cache.Get(in oversized), Is.Null);
+            Assert.That(cache.Bytes, Is.EqualTo(LargeCodeCharge));
         }
     }
 
@@ -285,6 +359,37 @@ public class BlockCodeCacheTests
         }
 
         AssertCollected(evicted);
+    }
+
+    [Test]
+    public void Code_evicted_during_a_concurrent_hit_is_not_kept_alive()
+    {
+        BlockCodeCache[] caches = new BlockCodeCache[1024];
+        WeakReference evicted = RaceHitsAndEvictions(caches);
+        AssertCollected(evicted);
+        GC.KeepAlive(caches);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference RaceHitsAndEvictions(BlockCodeCache[] caches)
+    {
+        CodeInfo first = new(new byte[LargeCodeLength]);
+        CodeInfo next = new(new byte[LargeCodeLength]);
+        ValueHash256 hash = Hash(0);
+        ValueHash256 replacement = Hash(1);
+        for (int i = 0; i < caches.Length; i++)
+        {
+            BlockCodeCache cache = caches[i] = new(NoopCodeCache.Instance, maxBytes: LargeCodeCharge);
+            cache.Set(in hash, first);
+            Parallel.Invoke(
+                () => { using (cache.BeginTransaction()) cache.Get(in hash); },
+                () => { using (cache.BeginTransaction()) cache.Set(in replacement, next); });
+
+            // If the hit protected the entry, finish the eviction now that both users have returned.
+            using (cache.BeginTransaction()) cache.Set(in replacement, next);
+        }
+
+        return new WeakReference(first);
     }
 
     [Test]

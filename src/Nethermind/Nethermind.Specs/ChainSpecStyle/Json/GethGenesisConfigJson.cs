@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using System.Text.Json.Serialization;
 using Nethermind.Core;
 using Nethermind.Int256;
 using Nethermind.Specs.Forks;
@@ -62,7 +63,7 @@ public class GethGenesisConfigJson : IHasNamedForks
     public ulong? Bpo1Time { get => GetTime(); set => SetTime(value); }
     public ulong? Bpo2Time { get => GetTime(); set => SetTime(value); }
     public ulong? AmsterdamTime { get => GetTime(); set => SetTime(value); }
-    // Ordinary consensus fork on top of Amsterdam; it does not activate EIP-7805.
+    /// <summary>Activation time for Bogota (EIP-8483), in Unix timestamp seconds; <c>null</c> leaves it unscheduled.</summary>
     public ulong? BogotaTime { get => GetTime(); set => SetTime(value); }
     public ulong? Bpo3Time { get => GetTime(); set => SetTime(value); }
     public ulong? Bpo4Time { get => GetTime(); set => SetTime(value); }
@@ -79,10 +80,12 @@ public class GethGenesisConfigJson : IHasNamedForks
     public ulong? Eip4758PrototypeTime { get => GetTime(); set => SetTime(value); }
     /// <summary>Activation time for EIP-7805 inclusion lists, in Unix timestamp seconds; <c>null</c> leaves it unscheduled.</summary>
     public ulong? Eip7805PrototypeTime { get => GetTime(); set => SetTime(value); }
-    /// <summary>Activation time for EIP-8483 post-quantum registration requests, in Unix timestamp seconds; <c>null</c> leaves them unscheduled.</summary>
-    public ulong? Eip8483PrototypeTime { get => GetTime(); set => SetTime(value); }
     /// <summary>Activation time for the bogota-devnet-2 EIP set, in Unix timestamp seconds; <c>null</c> leaves it unscheduled.</summary>
     public ulong? BogotaDevnet2Time { get => GetTime(); set => SetTime(value); }
+
+    /// <summary>Retired label read only to direct old genesis files to <see cref="BogotaTime"/>.</summary>
+    [JsonInclude]
+    internal ulong? Eip8483PrototypeTime { get; set; }
 
     public UInt256? TerminalTotalDifficulty { get; set; }
     public bool? TerminalTotalDifficultyPassed { get; set; }

@@ -4124,6 +4124,7 @@ namespace Nethermind.TxPool.Test
                 .WithMaxPriorityFeePerGas(1.GWei)
                 .WithGasLimit(100_000)
                 .WithTo(TestItem.AddressB)
+                .WithSenderAddress(TestItem.AddressA)
                 .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).TestObject;
             EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
 
@@ -5216,6 +5217,46 @@ namespace Nethermind.TxPool.Test
                 Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo(1));
                 Assert.That(legacyResult, Is.EqualTo(AcceptTxResult.SenderIsContract));
             }
+        }
+
+        [Test]
+        public void SubmitTx_rejects_a_malformed_proof_claim_with_a_supplied_hash()
+        {
+            _txPool = CreatePool(new TxPoolConfig(), new TestSpecProvider(Eip8141Prototype.Instance));
+            Transaction tx = SelfVerifyFrameTx();
+            tx.Frames = [FrameTxTestFrames.Secp256k1Proof(Address.Zero), SelfVerifyPrefixFrame()];
+
+            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Invalid));
+        }
+
+        [Test]
+        public void SubmitTx_rejects_fees_of_2_to_the_128_before_hashing()
+        {
+            _txPool = CreatePool(new TxPoolConfig(), new TestSpecProvider(Eip8141Prototype.Instance));
+            Transaction tx = SelfVerifyFrameTx();
+            tx.MaxFee = UInt256.One << 128;
+
+            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Invalid));
+        }
+
+        [Test]
+        public void SubmitTx_rejects_a_malformed_blob_versioned_hash_before_hashing([Values] bool missing)
+        {
+            _txPool = CreatePool(new TxPoolConfig(), new TestSpecProvider(Eip8141Prototype.Instance));
+            Transaction tx = SelfVerifyFrameTx();
+            tx.BlobVersionedHashes = [missing ? null : new byte[41]];
+
+            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Invalid));
+        }
+
+        [Test]
+        public void SubmitTx_rejects_a_missing_sender_before_hashing()
+        {
+            _txPool = CreatePool(new TxPoolConfig(), new TestSpecProvider(Eip8141Prototype.Instance));
+            Transaction tx = SelfVerifyFrameTx();
+            tx.SenderAddress = null;
+
+            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Invalid));
         }
 
         // A claim a protocol verifier refutes is invalid for every future chain state, so pooling one and
@@ -8121,7 +8162,7 @@ namespace Nethermind.TxPool.Test
             _stateProvider.InsertCode([0x60, 0x00], TestItem.AddressD);
 
             // Exactly one self-paying transaction's worth, so a reservation left behind refuses the next one.
-            // The retargeted shape is the dearer of the two, so the plain resubmission below fits it.
+            // The varied shape is not the cheaper of the two, so the plain resubmission below fits it.
             Transaction selfPaying = SelfPayingFrameTx(nonce: 0, feePerGas: 2, distinctHash: true);
             EnsureSenderBalance(TestItem.PrivateKeyA.Address, MaxCostOf(selfPaying));
 
@@ -8160,14 +8201,15 @@ namespace Nethermind.TxPool.Test
         {
             Transaction tx = BuildFrameTx(nonce, TestItem.PrivateKeyA.Address, deadline: null,
                 maxPriorityFeePerGas: feePerGas, maxFeePerGas: feePerGas, nonceKeys: nonceKeys);
-            // Naming the sender explicitly is still a self_verify frame, so this varies the hash; the
-            // target costs 12 more intrinsic gas, so the retargeted shape reserves slightly more.
+            // The hash commits the resolved target, so naming the sender would not vary it; the frame gas limit does.
             if (distinctHash)
             {
                 int i = Array.FindIndex(tx.Frames!, f => f.Flags == FrameFlags.ApproveExecutionAndPayment);
-                Assert.That(i, Is.GreaterThanOrEqualTo(0), "the helper must still build a self_verify frame to retarget");
+                Assert.That(i, Is.GreaterThanOrEqualTo(0), "the helper must still build a self_verify frame to vary");
                 TxFrame frame = tx.Frames![i];
-                tx.Frames[i] = new TxFrame(frame.Mode, frame.Flags, TestItem.PrivateKeyA.Address, frame.GasLimit, frame.Value, frame.Data);
+                Hash256 originalHash = tx.CalculateHash();
+                tx.Frames[i] = new TxFrame(frame.Mode, frame.Flags, frame.Target, frame.GasLimit + 1, frame.Value, frame.Data);
+                Assert.That(tx.CalculateHash(), Is.Not.EqualTo(originalHash), "the varied transaction must not be the same payload");
             }
             SignFrameTx(tx);
             // As FrameTxDecoder sets it: the frame-gas sum, so the sender-balance filters price below the

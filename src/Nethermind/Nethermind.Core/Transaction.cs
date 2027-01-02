@@ -297,12 +297,28 @@ namespace Nethermind.Core
             public UInt256[]? NonceKeys;
             public Hash256? SigHash;
             public Hash256? FullHash;
+            public FrameTxRootCache? RootCache;
             public (int ZeroBytes, int NonZeroBytes) FrameCalldataStats;
 
             public FrameData Copy() => (FrameData)MemberwiseClone();
         }
 
         private FrameData? _frameData;
+
+        internal FrameTxRootCache? FrameRootCache
+        {
+            get => _frameData?.RootCache;
+            set => EnsureFrameData().RootCache = value;
+        }
+
+        /// <summary>Copies the cached 40-byte SSZ root if it still matches this transaction and the destination is large enough.</summary>
+        public bool TryGetFrameRoot(Span<byte> root) =>
+            FrameRootCache is { } cache && cache.Matches(this) && cache.Root.TryCopyTo(root);
+
+        /// <summary>Copies the leading bytes of the cached 40-byte signature hash if it still matches this transaction and the destination is no longer than it.</summary>
+        public bool TryGetFrameWideSigHash(Span<byte> output) =>
+            FrameRootCache is { } cache && cache.Matches(this) && output.Length <= cache.WideSigHash.Length
+            && cache.WideSigHash[..output.Length].TryCopyTo(output);
 
         private FrameData EnsureFrameData() => _frameData ?? Interlocked.CompareExchange(ref _frameData, new FrameData(), null) ?? _frameData!;
 
@@ -331,7 +347,7 @@ namespace Nethermind.Core
             }
         }
 
-        /// <summary>The EIP-8141 full hash, <c>keccak(FRAME_TX_TYPE || rlp(payload))</c>, memoized once computed.</summary>
+        /// <summary>The EIP-8141 payload hash, the first 32 bytes of the SSZ transaction root including proofs.</summary>
         /// <remarks>Dropped with <see cref="FrameSigHash"/>. Read it through <c>FrameTxHash.GetFullHash</c>, which computes it when absent.</remarks>
         public Hash256? FullHash
         {

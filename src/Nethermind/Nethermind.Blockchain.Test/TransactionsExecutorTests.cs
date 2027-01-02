@@ -19,6 +19,7 @@ using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Logging;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.Evm.State;
@@ -499,7 +500,7 @@ namespace Nethermind.Blockchain.Test
                 BlockBuildingSession session = txExecutor.OpenSession(blockToProduce, receiptsTracer.OtherTracer)
                     ?? throw new AssertionException("Expected a payload session.");
                 Assert.That(session.Entries.Length, Is.EqualTo(1));
-                Assert.That(session.Entries[0].Hash, Is.EqualTo(first.Hash));
+                Assert.That(session.Entries[0].FullHash, Is.EqualTo(first.Hash));
             }
 
             using (Assert.EnterMultipleScope())
@@ -527,6 +528,79 @@ namespace Nethermind.Blockchain.Test
                 .WithGasLimit(gasLimit)
                 .SignedAndResolved(sender)
                 .TestObject;
+        }
+
+        [Test]
+        public void Frame_transaction_proof_replacement_invalidates_execution_and_encoding_checkpoints()
+        {
+            Transaction original = WithProof(1);
+            Transaction replacement = WithProof(2);
+            BlockBuildingSession session = new();
+            session.Add(original, new([], []), null, 0, 0, new TxReceipt(), 0, 0, 0, 0);
+            PayloadTransactions first = new([original], session.Entries);
+            PayloadTransactions next = new([replacement], session.Entries);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(replacement.Hash, Is.EqualTo(original.Hash));
+                Assert.That(next.Root, Is.Not.EqualTo(first.Root));
+                Assert.That(next.Matches(first.Encoded), Is.False);
+                Assert.That(session.Match(0, original), Is.Not.Null);
+                Assert.That(session.Match(0, replacement), Is.Null);
+            }
+
+            static Transaction WithProof(byte proof)
+            {
+                Transaction tx = FrameTxTestFrames.FrameTx(
+                    FrameTxTestFrames.Proof(TestItem.AddressB, [1], default, [proof], 100_000),
+                    FrameTxTestFrames.SelfVerify());
+                tx.Hash = tx.CalculateHash();
+                return tx;
+            }
+        }
+
+        [Test]
+        public void Frame_transaction_copied_hash_with_replaced_proof_is_not_reused([Values] bool recordReplacement)
+        {
+            Transaction original = FrameTxTestFrames.FrameTx(
+                FrameTxTestFrames.Proof(TestItem.AddressB, [1], default, [1], 100_000),
+                FrameTxTestFrames.SelfVerify());
+            FrameTxHash.SetHashes(original);
+            Transaction replacement = new();
+            original.CopyTo(replacement, copyHash: true);
+            replacement.Frames = FrameTxTestFrames.FrameTx(
+                FrameTxTestFrames.Proof(TestItem.AddressB, [1], default, [2], 100_000),
+                FrameTxTestFrames.SelfVerify()).Frames;
+            Hash256 fresh = FrameTxHash.ComputeFullHash(replacement);
+            BlockBuildingSession session = new();
+            session.Add(recordReplacement ? replacement : original, new([], []), null, 0, 0, new TxReceipt(), 0, 0, 0, 0);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(FrameTxHash.ComputeFullHash(original), Is.Not.EqualTo(fresh));
+                Assert.That(session.Entries[0].FullHash, recordReplacement ? Is.EqualTo(fresh) : Is.Not.EqualTo(fresh));
+                Assert.That(session.Entries[0].MatchesPayload(replacement), Is.EqualTo(recordReplacement));
+                Assert.That(new PayloadTransactions([replacement], session.Entries).Root,
+                    Is.EqualTo(new PayloadTransactions([replacement]).Root));
+            }
+        }
+
+        [Test]
+        public void Frame_transaction_payload_match_does_not_allocate()
+        {
+            Transaction tx = FrameTxTestFrames.FrameTx(
+                FrameTxTestFrames.Proof(TestItem.AddressB, [1], default, [1], 100_000),
+                FrameTxTestFrames.SelfVerify());
+            FrameTxHash.SetHashes(tx);
+            BlockBuildingSession session = new();
+            session.Add(tx, new([], []), null, 0, 0, new TxReceipt(), 0, 0, 0, 0);
+            BlockBuildingSession.Entry entry = session.Entries[0];
+            Assert.That(entry.MatchesPayload(tx), Is.True);
+
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 1_000; i++) entry.MatchesPayload(tx);
+
+            Assert.That(GC.GetAllocatedBytesForCurrentThread() - before, Is.Zero);
         }
 
         /// <summary>Executes the transaction, then reports it as failed — a processor failure after its receipt.</summary>
