@@ -357,7 +357,7 @@ public partial class EthRpcModuleTests
         if (mode >= 3)
         {
             ReceiptsRegenerator regenerator = new(null!, chain.SpecProvider, null!, null!, null!, Nethermind.Logging.LimboLogs.Instance);
-            finder = new RegeneratingReceiptFinder(finder, chain.ReceiptStorage, chain.BlockFinder, regenerator);
+            finder = new RegeneratingReceiptFinder(finder, chain.BlockFinder, regenerator);
         }
         IEthCapabilitiesProvider caps = Substitute.For<IEthCapabilitiesProvider>();
         caps.GetCapabilities().Returns(new EthCapabilities(new ChainHead(tip, chain.BlockTree.Head.Hash!),
@@ -649,7 +649,6 @@ public partial class EthRpcModuleTests
             return inner.Get(block, recover, recoverSender);
         }
         public TxReceipt[] Get(Hash256 blockHash, bool recover = true) => inner.Get(blockHash, recover);
-        public bool CanGetReceiptsByHash(ulong blockNumber) => inner.CanGetReceiptsByHash(blockNumber);
         public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator)
         {
             onRead(blockNumber);
@@ -676,7 +675,6 @@ public partial class EthRpcModuleTests
             return inner.Get(block, recover, recoverSender);
         }
         public TxReceipt[] Get(Hash256 blockHash, bool recover = true) => inner.Get(blockHash, recover);
-        public bool CanGetReceiptsByHash(ulong blockNumber) => inner.CanGetReceiptsByHash(blockNumber);
         public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator)
         {
             if (blockNumber >= slowFromBlock) Thread.Sleep(delayMs);
@@ -693,7 +691,6 @@ public partial class EthRpcModuleTests
             return inner.Get(block, recover, recoverSender);
         }
         public TxReceipt[] Get(Hash256 blockHash, bool recover = true) => inner.Get(blockHash, recover);
-        public bool CanGetReceiptsByHash(ulong blockNumber) => inner.CanGetReceiptsByHash(blockNumber);
         public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator)
         {
             if (blockNumber >= slowFromBlock) Thread.Sleep(delayMs);
@@ -704,6 +701,7 @@ public partial class EthRpcModuleTests
         public void Insert(Block block, TxReceipt[]? txReceipts, IReleaseSpec spec, bool ensureCanonical, WriteFlags writeFlags = WriteFlags.None, ulong? lastBlockNumber = null) =>
             inner.Insert(block, txReceipts, spec, ensureCanonical, writeFlags, lastBlockNumber);
         public bool HasBlock(ulong blockNumber, Hash256 hash) => inner.HasBlock(blockNumber, hash);
+        public void Flush() => inner.Flush();
         public void RemoveReceipts(Block block) => inner.RemoveReceipts(block);
         public long RemovalVersion => inner.RemovalVersion;
         public event System.EventHandler<BlockReplacementEventArgs>? NewCanonicalReceipts { add => inner.NewCanonicalReceipts += value; remove => inner.NewCanonicalReceipts -= value; }
@@ -1429,7 +1427,6 @@ public partial class EthRpcModuleTests
         public Hash256? FindBlockHash(Hash256 txHash) => inner.FindBlockHash(txHash);
         public TxReceipt[] Get(Block block, bool recover = true, bool recoverSender = true) => inner.Get(block, recover, recoverSender);
         public TxReceipt[] Get(Hash256 blockHash, bool recover = true) => inner.Get(blockHash, recover);
-        public bool CanGetReceiptsByHash(ulong blockNumber) => inner.CanGetReceiptsByHash(blockNumber);
         public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator) => inner.TryGetReceiptsIterator(blockNumber, blockHash, out iterator);
         public void Insert(Block block, TxReceipt[]? txReceipts, bool ensureCanonical, WriteFlags writeFlags = WriteFlags.None, ulong? lastBlockNumber = null) =>
             inner.Insert(block, txReceipts, ensureCanonical, writeFlags, lastBlockNumber);
@@ -1440,6 +1437,7 @@ public partial class EthRpcModuleTests
             HasBlockCalls++;
             return inner.HasBlock(blockNumber, hash);
         }
+        public void Flush() => inner.Flush();
         public void RemoveReceipts(Block block) => inner.RemoveReceipts(block);
         public event System.EventHandler<BlockReplacementEventArgs>? NewCanonicalReceipts { add => inner.NewCanonicalReceipts += value; remove => inner.NewCanonicalReceipts -= value; }
         public event System.EventHandler<ReceiptsEventArgs>? ReceiptsInserted { add => inner.ReceiptsInserted += value; remove => inner.ReceiptsInserted -= value; }
@@ -2283,7 +2281,6 @@ public partial class EthRpcModuleTests
             Nethermind.Logging.LimboLogs.Instance);
         RegeneratingReceiptFinder regeneratingFinder = new(
             chain.ReceiptStorage,
-            chain.ReceiptStorage,
             prunableFinder,
             regenerator);
 
@@ -2388,7 +2385,6 @@ public partial class EthRpcModuleTests
 
         RegeneratingReceiptFinder regeneratingFinder = new(
             chain.ReceiptStorage,
-            chain.ReceiptStorage,
             chain.BlockFinder,
             regenerator);
 
@@ -2478,7 +2474,6 @@ public partial class EthRpcModuleTests
             Nethermind.Logging.LimboLogs.Instance);
         RegeneratingReceiptFinder regeneratingFinder = new(
             ephemeralStorage,
-            ephemeralStorage,
             chain.BlockFinder,
             regenerator);
 
@@ -2541,7 +2536,7 @@ public partial class EthRpcModuleTests
             return true;
         });
         durableStorage.Get(Arg.Any<Block>(), Arg.Any<bool>(), Arg.Any<bool>()).Returns(ci => chain.ReceiptStorage.Get(ci.Arg<Block>()));
-        RegeneratingReceiptFinder durableRegenFinder = new(durableStorage, durableStorage, chain.BlockFinder, regenerator);
+        RegeneratingReceiptFinder durableRegenFinder = new(durableStorage, chain.BlockFinder, regenerator);
         IQueryRpcModule durableModule = new QueryRpcModule(
             chain.BlockFinder,
             bridge,
@@ -2610,7 +2605,6 @@ public partial class EthRpcModuleTests
         ulong bodyOldest = 0;
         IBlockFinder prunableBlockFinder = new PrunableBodyBlockFinder(chain.BlockFinder, () => bodyOldest);
         RegeneratingReceiptFinder regeneratingFinder = new(
-            chain.ReceiptStorage,
             chain.ReceiptStorage,
             prunableBlockFinder,
             regenerator);

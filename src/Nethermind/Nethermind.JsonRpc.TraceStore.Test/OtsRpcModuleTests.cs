@@ -2428,8 +2428,8 @@ public class OtsRpcModuleTests
         using ILifetimeScope restrictedScope = chain.Container.BeginLifetimeScope(b =>
         {
             b.RegisterInstance(restrictedBridge).As<IBlockchainBridge>();
-            b.RegisterInstance(Substitute.For<Nethermind.State.OverridableEnv.IOverridableEnv<Nethermind.Consensus.Tracing.ITracer>>())
-                .As<Nethermind.State.OverridableEnv.IOverridableEnv<Nethermind.Consensus.Tracing.ITracer>>();
+            b.RegisterInstance(Substitute.For<Nethermind.State.OverridableEnv.IOverridableEnv<TraceRpcModule.BlockProcessingComponents>>())
+                .As<Nethermind.State.OverridableEnv.IOverridableEnv<TraceRpcModule.BlockProcessingComponents>>();
             b.RegisterType<TraceRpcModule>().AsSelf();
         });
         TraceRpcModule restrictedTraceRpc = restrictedScope.Resolve<TraceRpcModule>();

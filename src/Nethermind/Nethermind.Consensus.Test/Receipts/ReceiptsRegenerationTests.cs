@@ -298,8 +298,6 @@ public class ReceiptsRegenerationTests
         Block empty = await AddBlock([]);
 
         IReceiptFinder inner = new PrefetchRecordingReceiptFinder();
-        IReceiptStorage storage = Substitute.For<IReceiptStorage>();
-        storage.HasBlock(Arg.Any<ulong>(), Arg.Any<Hash256>()).Returns(false);
 
         // Header-only view: headers are retained, bodies are pruned (FindBlock returns null).
         IBlockFinder headerOnlyFinder = Substitute.For<IBlockFinder>();
@@ -308,7 +306,7 @@ public class ReceiptsRegenerationTests
         headerOnlyFinder.FindHeader(nonempty.Hash!, Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>()).Returns(nonempty.Header);
         headerOnlyFinder.FindHeader(empty.Hash!, Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>()).Returns(empty.Header);
 
-        RegeneratingReceiptFinder finder = new(inner, storage, headerOnlyFinder, _regenerator);
+        RegeneratingReceiptFinder finder = new(inner, headerOnlyFinder, _regenerator);
 
         using (Assert.EnterMultipleScope())
         {
