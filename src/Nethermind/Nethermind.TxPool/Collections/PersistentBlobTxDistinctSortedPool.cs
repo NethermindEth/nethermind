@@ -492,10 +492,10 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
             for (int i = 0; i < requestedBlobVersionedHashes.Length; i++)
             {
                 byte[] requestedBlobVersionedHash = requestedBlobVersionedHashes[i];
-                if (!BlobIndex.TryGetValue(requestedBlobVersionedHash, out List<Hash256>? txHashes))
+                if (!BlobIndex.TryGetValue(requestedBlobVersionedHash, out HashSet<Hash256>? txHashes))
                     continue;
 
-                foreach (Hash256 hash in CollectionsMarshal.AsSpan(txHashes))
+                foreach (Hash256 hash in txHashes)
                 {
                     if (!TryGetFullBlobCandidateNonLocked(hash, requestedBlobVersionedHash, out _, out int indexOfBlob))
                         continue;
@@ -521,7 +521,7 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
                 }
 
                 int dbCandidateCount = 0;
-                foreach (Hash256 hash in CollectionsMarshal.AsSpan(txHashes))
+                foreach (Hash256 hash in txHashes)
                 {
                     if (TryGetFullBlobCandidateNonLocked(
                         hash,
@@ -833,14 +833,14 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
         hasV1Candidate = false;
         using (McsLock.Disposable lockRelease = Lock.Acquire())
         {
-            if (!BlobIndex.TryGetValue(requestedBlobVersionedHash, out List<Hash256>? txHashes))
+            if (!BlobIndex.TryGetValue(requestedBlobVersionedHash, out HashSet<Hash256>? txHashes))
             {
                 loadedCandidates = null;
                 return false;
             }
 
             BlobCellMask capturedMask = BlobCellMask.Empty;
-            foreach (Hash256 hash in CollectionsMarshal.AsSpan(txHashes))
+            foreach (Hash256 hash in txHashes)
             {
                 if (!base.TryGetValueNonLocked(hash, out MempoolTransaction? lightTx)
                     || lightTx.Transaction is not LightTransaction { ProofVersion: ProofVersion.V1 } lightBlobTx

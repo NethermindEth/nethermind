@@ -42,7 +42,7 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
 
     protected override string ShortPoolName => "BlobPool";
 
-    internal readonly Dictionary<byte[], List<Hash256>> BlobIndex = [with(Bytes.EqualityComparer)];
+    internal readonly Dictionary<byte[], HashSet<Hash256>> BlobIndex = [with(Bytes.EqualityComparer)];
 
     // The sorted pool holds light records; the full transactions they stand for are kept here.
     private readonly Dictionary<ValueHash256, MempoolTransaction> _mempoolTransactions = [];
@@ -73,9 +73,9 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
     {
         using McsLock.Disposable lockRelease = Lock.Acquire();
 
-        if (BlobIndex.TryGetValue(requestedBlobVersionedHash, out List<Hash256>? txHashes))
+        if (BlobIndex.TryGetValue(requestedBlobVersionedHash, out HashSet<Hash256>? txHashes))
         {
-            foreach (Hash256 hash in CollectionsMarshal.AsSpan(txHashes))
+            foreach (Hash256 hash in txHashes)
             {
                 if (TryGetMempoolTransactionNonLocked(hash, out MempoolTransaction? blobTx) && blobTx.BlobVersionedHashes?.Length > 0)
                 {
@@ -121,10 +121,10 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
         for (int i = 0; i < requestedBlobVersionedHashes.Length; i++)
         {
             byte[] requestedBlobVersionedHash = requestedBlobVersionedHashes[i];
-            if (!BlobIndex.TryGetValue(requestedBlobVersionedHash, out List<Hash256>? txHashes))
+            if (!BlobIndex.TryGetValue(requestedBlobVersionedHash, out HashSet<Hash256>? txHashes))
                 continue;
 
-            foreach (Hash256 hash in CollectionsMarshal.AsSpan(txHashes))
+            foreach (Hash256 hash in txHashes)
             {
                 if (!TryGetMempoolTransactionNonLocked(hash, out MempoolTransaction? blobTx)
                     || blobTx.Transaction.BlobVersionedHashes is not { Length: > 0 } blobVersionedHashes)
@@ -193,9 +193,9 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
             {
                 if (blobVersionedHash?.Length == Eip4844Constants.BytesPerBlobVersionedHash)
                 {
-                    ref List<Hash256>? list = ref CollectionsMarshal.GetValueRefOrAddDefault(BlobIndex, blobVersionedHash, out _);
-                    list ??= [];
-                    list.Add(blobTx.Hash!);
+                    ref HashSet<Hash256>? txHashes = ref CollectionsMarshal.GetValueRefOrAddDefault(BlobIndex, blobVersionedHash, out _);
+                    txHashes ??= [];
+                    txHashes.Add(blobTx.Hash!);
                 }
             }
         }
@@ -448,14 +448,14 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
 
     private ArrayPoolList<BlobCellsCandidate>? FindBlobCellsCandidatesNonLocked(byte[] requestedBlobVersionedHash, BlobCellMask requestedMask)
     {
-        if (!BlobIndex.TryGetValue(requestedBlobVersionedHash, out List<Hash256>? txHashes))
+        if (!BlobIndex.TryGetValue(requestedBlobVersionedHash, out HashSet<Hash256>? txHashes))
         {
             return null;
         }
 
         ArrayPoolList<BlobCellsCandidate> candidates = [with(Math.Min(txHashes.Count, requestedMask.Count + 1))];
         BlobCellMask capturedMask = BlobCellMask.Empty;
-        foreach (Hash256 hash in CollectionsMarshal.AsSpan(txHashes))
+        foreach (Hash256 hash in txHashes)
         {
             if (!TryGetMempoolTransactionNonLocked(hash, out MempoolTransaction? blobTx)
                 || blobTx.NetworkWrapper is not ShardBlobNetworkWrapper { Version: ProofVersion.V1 } currentWrapper
@@ -680,16 +680,12 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
         {
             foreach (byte[]? blobVersionedHash in blobTx.BlobVersionedHashes)
             {
-                if (blobVersionedHash is not null && BlobIndex.TryGetValue(blobVersionedHash, out List<Hash256>? txHashes))
+                if (blobVersionedHash is not null
+                    && BlobIndex.TryGetValue(blobVersionedHash, out HashSet<Hash256>? txHashes)
+                    && txHashes.Remove(blobTx.Hash!)
+                    && txHashes.Count == 0)
                 {
-                    if (txHashes.Count < 2)
-                    {
-                        BlobIndex.Remove(blobVersionedHash, out _);
-                    }
-                    else
-                    {
-                        txHashes.Remove(blobTx.Hash!);
-                    }
+                    BlobIndex.Remove(blobVersionedHash);
                 }
             }
         }
