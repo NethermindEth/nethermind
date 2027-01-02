@@ -58,3 +58,19 @@ public interface IStoredTraceSource
             cancellationToken.ThrowIfCancellationRequested();
     }
 }
+
+/// <summary>Replays canonical blocks in a private execution scope to materialize complete query traces.</summary>
+public interface IQueryTraceReplayer
+{
+    /// <summary>Returns whether full parent state is available to replay <paramref name="header"/>.</summary>
+    bool CanReplayForQuery(BlockHeader header);
+
+    /// <summary>Replays <paramref name="block"/> with precompile capture enabled.</summary>
+    List<ParityLikeTxTrace>? ReplayForQuery(Block block, CancellationToken cancellationToken);
+}
+
+/// <summary>Creates an isolated <see cref="IQueryTraceReplayer"/> owning a private execution scope.</summary>
+public interface IQueryTraceReplayerFactory
+{
+    IQueryTraceReplayer Create();
+}

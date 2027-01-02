@@ -44,10 +44,10 @@ public sealed class StoredTraceSource(
     ISpecProvider specProvider,
     TraceAddressIndex? addressIndex = null,
     ITraceStoreConfig? traceStoreConfig = null,
-    IRpcModuleFactory<ITraceRpcModule>? traceFactory = null,
+    IQueryTraceReplayerFactory? replayerFactory = null,
     IEthCapabilitiesProvider? capabilitiesProvider = null) : IStoredTraceSource
 {
-    private readonly Lazy<ITraceRpcModule?> _replay = new(() => traceFactory?.Create());
+    private readonly Lazy<IQueryTraceReplayer?> _replay = new(() => replayerFactory?.Create());
     private readonly SemaphoreSlim _replayLock = new(1, 1);
     private readonly int _maxDepth = traceStoreConfig?.MaxDepth is > 0 and var d ? d : ParityLikeTraceSerializer.DefaultDepth;
     private readonly JsonSerializerOptions _traceJsonOptions = new(EthereumJsonSerializer.JsonOptions)
@@ -133,19 +133,12 @@ public sealed class StoredTraceSource(
         }
     }
 
-    private TraceRpcModule? GetReplayModule()
-    {
-        ITraceRpcModule? module = _replay.Value;
-        if (module is TraceStoreRpcModule store) module = store.Inner;
-        return module as TraceRpcModule;
-    }
-
     private bool CanReplay(BlockHeader header, CancellationToken cancellationToken)
     {
         _replayLock.Wait(cancellationToken);
         try
         {
-            return GetReplayModule() is { } rpc && rpc.CanReplayForQuery(header);
+            return _replay.Value is { } replayer && replayer.CanReplayForQuery(header);
         }
         finally
         {
@@ -156,7 +149,7 @@ public sealed class StoredTraceSource(
     private List<ParityLikeTxTrace>? Complete(Block block, List<ParityLikeTxTrace> traces, CancellationToken token)
     {
         if (OtsTraceReader.Validate(block, traces, token) is not null) return null;
-        if (traces.Exists(t => t.TransactionHash is not null && t.Precompiles is null))
+        if (traces.Exists(t => t.TransactionHash is not null && !t.HasCapturedPrecompiles()))
         {
             // Legacy traces cannot tell us whether any call was omitted. Replay the block
             // against its own parent, serializing access to the private execution environment.
@@ -164,7 +157,7 @@ public sealed class StoredTraceSource(
             try
             {
                 token.ThrowIfCancellationRequested();
-                if (GetReplayModule() is not { } rpc || rpc.ReplayForQuery(block, token) is not { } replayed ||
+                if (_replay.Value is not { } replayer || replayer.ReplayForQuery(block, token) is not { } replayed ||
                     OtsTraceReader.Validate(block, replayed, token) is not null) return null;
                 traces = replayed;
             }
@@ -177,53 +170,9 @@ public sealed class StoredTraceSource(
         foreach (ParityLikeTxTrace trace in traces)
         {
             if (trace.TransactionHash is null) continue;
-            if (trace.Precompiles is not { } calls) return null;
-            if (calls.Count == 0) continue;
-            int next = 0;
-            Merge(trace.Action!, calls, ref next);
-            if (next != calls.Count) return null;
-            Renumber(trace.Action!);
-            calls.Clear();
+            if (!trace.TryMergeCapturedPrecompiles()) return null;
         }
         return traces;
-    }
-
-    // Excluded leaves have the position of the next visible sibling. Merge in execution
-    // order using the original paths before assigning the full tree's trace addresses.
-    private static void Merge(ParityTraceAction parent, List<ParityTraceAction> calls, ref int next)
-    {
-        List<ParityTraceAction> children = parent.Subtraces;
-        List<ParityTraceAction>? merged = null;
-        for (int i = 0; i <= children.Count; i++)
-        {
-            while (next < calls.Count)
-            {
-                ParityTraceAction leaf = calls[next];
-                ReadOnlySpan<int> path = leaf.TraceAddress.AsSpan();
-                if (path.IsEmpty || path[^1] != i || !path[..^1].SequenceEqual(parent.TraceAddress.AsSpan())) break;
-                merged ??= children.GetRange(0, i);
-                leaf.IncludeInTrace = true;
-                merged.Add(leaf);
-                next++;
-            }
-            if (i == children.Count) break;
-            ParityTraceAction child = children[i];
-            if (next < calls.Count) Merge(child, calls, ref next);
-            merged?.Add(child);
-        }
-        if (merged is not null) parent.Subtraces = merged;
-    }
-
-    private static void Renumber(ParityTraceAction parent)
-    {
-        for (int i = 0; i < parent.Subtraces.Count; i++)
-        {
-            ParityTraceAction child = parent.Subtraces[i];
-            Span<int> path = child.TraceAddress.AsSpan();
-            parent.TraceAddress.AsSpan().CopyTo(path);
-            path[^1] = i;
-            Renumber(child);
-        }
     }
 
     public IEnumerable<(BlockHeader Header, List<QueryFrame> Frames)> ReadFrames(ulong low, ulong high, bool descending, QueryTraceFilter filter, CancellationToken cancellationToken)
@@ -1150,7 +1099,7 @@ public sealed class StoredTraceSource(
             else if (caps.Blocks.OldestBlock is { } oldestBlock) bodyRetentionFloor = Math.Max(bodyRetentionFloor, oldestBlock);
         }
         ulong retentionFloor = Math.Max(traceRetentionFloor, bodyRetentionFloor);
-        bool canTrustCachedReplay = caps is not null && !caps.State.Disabled && caps.State.OldestBlock is not null && GetReplayModule() is not null;
+        bool canTrustCachedReplay = caps is not null && !caps.State.Disabled && caps.State.OldestBlock is not null && _replay.Value is not null;
         ulong stateFloor = canTrustCachedReplay ? caps!.State.OldestBlock!.Value : ulong.MaxValue;
 
         List<(ulong Start, ulong End)> gaps = ComputeUncoveredGaps(low, high, canonicalVersion, currentHead, hasFiniteRetention, retentionFloor, canTrustCachedReplay, stateFloor);
@@ -1526,12 +1475,12 @@ public sealed class StoredTraceSource(
                 if (block is null)
                 {
                     valid = traces is not null && traces.Count > 0;
-                    isLegacy = valid && traces!.Exists(t => t.TransactionHash is not null && t.Precompiles is null);
+                    isLegacy = valid && traces!.Exists(t => t.TransactionHash is not null && !t.HasCapturedPrecompiles());
                 }
                 else
                 {
                     valid = traces is not null && OtsTraceReader.Validate(block, traces, cancellationToken) is null;
-                    isLegacy = valid && traces!.Exists(t => t.TransactionHash is not null && t.Precompiles is null);
+                    isLegacy = valid && traces!.Exists(t => t.TransactionHash is not null && !t.HasCapturedPrecompiles());
                 }
             }
         }

@@ -143,7 +143,7 @@ public sealed class QueryFrame
     public static bool ConsumesAllGas(string? error) => error is not
         (null or "Reverted" or "Insufficient balance for transfer" or "Max call depth exceeded" or ParityLikeTxTracer.SkippedFrameError);
 
-    internal static bool IsFrameRolledBack(List<int>? rolledBackFrames, int frameIndex)
+    public static bool IsFrameRolledBack(List<int>? rolledBackFrames, int frameIndex)
     {
         if (rolledBackFrames is null) return false;
         for (int i = 0; i + 1 < rolledBackFrames.Count; i += 2)

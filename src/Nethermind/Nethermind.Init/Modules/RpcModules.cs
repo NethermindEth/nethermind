@@ -137,6 +137,8 @@ public class RpcModules(IJsonRpcConfig jsonRpcConfig) : Module
             // created on demand up to the capacity, or all at startup with JsonRpc.PreloadRpcModules.
             .RegisterBoundedJsonRpcModule<ITraceRpcModule, TraceModuleFactory>(jsonRpcConfig.GetTraceModuleConcurrentInstances(), jsonRpcConfig.Timeout)
                 .AddScoped<ITraceRpcModule, TraceRpcModule>()
+                .AddScoped<IQueryTraceReplayer, TraceRpcModule>()
+                .AddSingleton<IQueryTraceReplayerFactory>(ctx => ctx.Resolve<TraceModuleFactory>())
 
             // Debug
             .AddSingleton<IBatchConcurrencyStrategy, DebugTraceBatchConcurrency>()

@@ -1287,6 +1287,62 @@ public class OtsRpcModuleTests
     }
 
     [Test]
+    public async Task Stored_trace_source_replays_legacy_block_despite_extra_trace_rpc_module_decorator()
+    {
+        TraceStoreConfig traceConfig = new() { Enabled = true, BlocksToKeep = 0, CapturePrecompiles = false };
+        JsonRpcConfig rpcConfig = new();
+        ITraceRpcModule? extraDecorator = null;
+        using BasicTestBlockchain chain = await BasicTestBlockchain.Create(builder =>
+        {
+            builder
+                .AddSingleton<ISpecProvider>(new TestSpecProvider(Osaka.Instance))
+                .AddSingleton<ITraceStoreConfig>(traceConfig)
+                .AddSingleton<IJsonRpcConfig>(rpcConfig)
+                .AddDecorator<ITraceRpcModule>((_, inner) => extraDecorator = Substitute.For<ITraceRpcModule>())
+                .AddModule(new TraceStorePlugin(traceConfig, rpcConfig).Module);
+        });
+
+        Address identity = PrecompiledAddresses.Identity;
+        byte[] payload = [0xde, 0xad, 0xbe, 0xef];
+        byte[] runtime = Prepare.EvmCode
+            .PushData(payload)
+            .PushData(0)
+            .Op(Instruction.MSTORE)
+            .PushData(payload.Length)
+            .PushData(0)
+            .PushData(payload.Length)
+            .PushData(32 - payload.Length)
+            .PushData(0)
+            .PushData(identity)
+            .PushData(50_000)
+            .Op(Instruction.CALL)
+            .Op(Instruction.STOP)
+            .Done;
+        Block deployment = await chain.AddBlock(ExecutionTransaction(0, null, Prepare.EvmCode.ForInitOf(runtime).Done, 0));
+        Address caller = chain.ReceiptStorage.Get(deployment)[0].ContractAddress!;
+        Block block = await chain.AddBlock(ExecutionTransaction(1, caller, [], 0));
+
+        // Confirm the extra decorator wraps ITraceRpcModule before TraceStoreRpcModule does.
+        ITraceRpcModule decoratedRpc = chain.Container.Resolve<IRpcModuleFactory<ITraceRpcModule>>().Create();
+        IStoredTraceSource source = chain.Container.Resolve<IStoredTraceSource>();
+        QueryTraceFilter filter = new(null, null, null, true, false, null);
+
+        source.EnsureRangeAvailable(block.Number, block.Number, CancellationToken.None);
+        List<QueryFrame> frames = source.ReadFrames(block.Number, block.Number, false, filter, CancellationToken.None).Single().Frames;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(decoratedRpc, Is.InstanceOf<TraceStoreRpcModule>());
+            Assert.That(extraDecorator, Is.Not.Null);
+            Assert.That(ReadExecutionTrace(chain, block).HasCapturedPrecompiles(), Is.False);
+            Assert.That(frames, Has.Count.EqualTo(2));
+            Assert.That(frames[1].To, Is.EqualTo(identity.ToString()));
+            Assert.That(frames[1].Input, Is.EqualTo("0xdeadbeef"));
+            Assert.That(frames[1].Output, Is.EqualTo("0xdeadbeef"));
+        }
+    }
+
+    [Test]
     public async Task Query_preserves_exceptional_gas([Values] bool compressed)
     {
         await using Fixture f = new(positions: compressed);
@@ -2021,7 +2077,7 @@ public class OtsRpcModuleTests
             serializer,
             chain.SpecProvider,
             traceStoreConfig: new TraceStoreConfig { Enabled = true, BlocksToKeep = 0, DeserializationParallelization = 1 },
-            traceFactory: chain.Container.Resolve<IRpcModuleFactory<ITraceRpcModule>>(),
+            replayerFactory: chain.Container.Resolve<IQueryTraceReplayerFactory>(),
             capabilitiesProvider: caps);
 
         // 1. Certify legacyBlock..tip while parent state (legacyBlock - 1) is available.
@@ -2080,7 +2136,7 @@ public class OtsRpcModuleTests
             serializer,
             chain.SpecProvider,
             traceStoreConfig: new TraceStoreConfig { Enabled = true, BlocksToKeep = 0, DeserializationParallelization = 1 },
-            traceFactory: chain.Container.Resolve<IRpcModuleFactory<ITraceRpcModule>>(),
+            replayerFactory: chain.Container.Resolve<IQueryTraceReplayerFactory>(),
             capabilitiesProvider: caps);
 
         // Certify all-legacy run b1..b4 while state 0 is available.
@@ -2266,7 +2322,7 @@ public class OtsRpcModuleTests
             b.RegisterType<TraceRpcModule>().AsSelf();
         });
         TraceRpcModule restrictedTraceRpc = restrictedScope.Resolve<TraceRpcModule>();
-        IRpcModuleFactory<ITraceRpcModule> factory = Substitute.For<IRpcModuleFactory<ITraceRpcModule>>();
+        IQueryTraceReplayerFactory factory = Substitute.For<IQueryTraceReplayerFactory>();
         factory.Create().Returns(restrictedTraceRpc);
 
         StoredTraceSource source = new(
@@ -2275,7 +2331,7 @@ public class OtsRpcModuleTests
             serializer,
             chain.SpecProvider,
             traceStoreConfig: new TraceStoreConfig { Enabled = true, BlocksToKeep = 0, DeserializationParallelization = 1 },
-            traceFactory: factory);
+            replayerFactory: factory);
 
         // Even though completeBlock has modern traces, certifying legacyBlock..completeBlock MUST fail with -32001.
         using (Assert.EnterMultipleScope())

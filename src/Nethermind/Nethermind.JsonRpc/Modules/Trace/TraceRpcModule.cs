@@ -37,6 +37,7 @@ using Nethermind.Int256;
 using Nethermind.JsonRpc.Data;
 using Nethermind.JsonRpc.Exceptions;
 using Nethermind.JsonRpc.Modules.Eth;
+using Nethermind.JsonRpc.Modules.Eth.Query;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
 using Nethermind.Serialization.Rlp;
@@ -66,7 +67,7 @@ namespace Nethermind.JsonRpc.Modules.Trace
         IRewardCalculator? rewardCalculator,
         ILogManager logManager,
         IParallelBlockTracer? parallelTracer = null)
-        : ITraceRpcModule, ICancellableBlockTracer
+        : ITraceRpcModule, ICancellableBlockTracer, IQueryTraceReplayer
     {
         public TraceRpcModule(
             IReceiptFinder receiptFinder,
@@ -974,12 +975,12 @@ namespace Nethermind.JsonRpc.Modules.Trace
                 : ExecuteBlock(parent, block, new ParityLikeBlockTracer(types, specProvider) { DataBudget = budget }, cancellationToken: token);
         }
 
-        internal bool CanReplayForQuery(BlockHeader header) =>
+        public bool CanReplayForQuery(BlockHeader header) =>
             header.ParentHash is { } parentHash
             && blockFinder.FindHeader(parentHash) is { } parent
             && blockchainBridge.HasFullStateForBlock(parent);
 
-        internal List<ParityLikeTxTrace>? ReplayForQuery(Block block, CancellationToken token)
+        public List<ParityLikeTxTrace>? ReplayForQuery(Block block, CancellationToken token)
         {
             BlockHeader? parent = blockFinder.FindHeader(block.Header.ParentHash!);
             if (parent is null || !blockchainBridge.HasFullStateForBlock(parent)) return null;

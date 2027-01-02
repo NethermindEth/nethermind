@@ -45,7 +45,7 @@ public partial class ParityLikeTxTracer : IFrameTxReceiptTracer
     /// <summary>The error recorded for an EIP-8141 frame that was skipped after an earlier failure.</summary>
     internal const string SkippedFrameError = "frame skipped";
 
-    internal static bool IsFrameTxAggregateRootError(string? error) =>
+    public static bool IsFrameTxAggregateRootError(string? error) =>
         error is FrameTxFailedError or AssertFrameRevertedError;
 
     /// <summary>Roots an EIP-8141 frame transaction's trace in one synthetic transaction call whose children are its frames.</summary>
