@@ -20,13 +20,13 @@ internal abstract class JsonlProcessor<T>(FilePos[] sources, ITargetBlock<T> tar
     {
         foreach (FilePos startLocation in sources)
         {
-            int fileLineN = 1;
+            int fileLineN = 0;
             await foreach (string line in File.ReadLinesAsync(startLocation.FilePath, ct))
             {
                 if (++_lineN % LogPerLines == 0)
                     await Console.Out.WriteLineAsync($"Reading line #{_lineN}".AsMemory(), ct);
 
-                if (fileLineN++ < startLocation.LineNumber) continue;
+                if (++fileLineN < startLocation.LineNumber) continue;
                 if (string.IsNullOrWhiteSpace(line)) continue;
 
                 FilePos pos = startLocation with { LineNumber = fileLineN };
