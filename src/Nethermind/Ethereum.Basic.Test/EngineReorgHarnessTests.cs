@@ -5,6 +5,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Ethereum.Test.Base;
@@ -40,6 +41,22 @@ public class EngineReorgHarnessTests : BlockchainTestBase
         AssertionException exception = (await Assert.CatchAsync<AssertionException>(() => RunEngineReorgTest(Load(fixture))))!;
 
         Assert.That(exception.Message, Does.Contain(message));
+    }
+
+    [Test]
+    public async Task Syncs_missing_parent_from_fixture_peer()
+    {
+        EngineReorgTest test = Load(await ReadFixture());
+        test.Steps =
+        [
+            JsonElement.Parse("""{"type":"newPayload","block":"a2","expect":[{"id":"syncing","status":"SYNCING","latestValidHash":"null"}]}"""),
+            JsonElement.Parse("""{"type":"forkchoiceUpdated","head":"a2","safe":"genesis","finalized":"genesis","version":"2","expect":[{"id":"syncing","status":"SYNCING","latestValidHash":"null"}]}"""),
+            JsonElement.Parse("""{"type":"servePeer","head":"a2"}"""),
+            JsonElement.Parse("""{"type":"awaitHead","latest":"a2"}"""),
+            JsonElement.Parse("""{"type":"assertCanonical","blocks":{"0x1":"a1","0x2":"a2"}}""")
+        ];
+
+        Assert.That((await RunEngineReorgTest(test)).Pass, Is.True);
     }
 
     private static async Task<JsonNode> ReadFixture() => JsonNode.Parse(await File.ReadAllTextAsync(Fixture))!;
