@@ -33,6 +33,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
     private readonly ILogManager _logManager;
     private readonly bool _isReadOnly;
     private readonly bool _trieless;
+    private bool _historicalStateChanged;
     // Taken before the block's first trie write and handed to its snapshot at commit, so every node the block writes stays readable.
     private INodeRecordBufferPin? _bufferPin;
 
@@ -236,7 +237,9 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
     /// <summary>A trie-less scope never rehashes storage, so an account it wrote storage to keeps its old root.</summary>
     public bool StorageRootsAreAuthoritative => !_trieless;
 
-    /// <remarks>The root is current after every write batch.</remarks>
+    public bool IsStateRootKnown => !_historicalStateChanged;
+
+    /// <remarks>The root is current after every write batch on a trie-backed scope.</remarks>
     public void UpdateRootHash() { }
 
     public Account? Get(Address address)
@@ -807,6 +810,10 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
         _hintWarmStorages?.Clear();
         _warmupWriteSet = null;
         _prefetchedBal = null;
+
+        // Once a historical scope changes state it cannot recover the root, even if later blocks leave it unchanged.
+        if (_trieless && !_historicalStateChanged)
+            _historicalStateChanged = _snapshotBundle.HasBufferedStateChanges();
 
         StateId newStateId = new(blockNumber, RootHash);
         bool shouldAddSnapshot = !_isReadOnly && _currentStateId != newStateId;

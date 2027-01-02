@@ -56,6 +56,9 @@ public interface IWorldStateScopeProvider
 
         bool StorageRootsAreAuthoritative => true;
 
+        /// <summary>Whether <see cref="RootHash"/> represents the state at the last commit.</summary>
+        bool IsStateRootKnown => StorageRootsAreAuthoritative;
+
         void UpdateRootHash();
 
         /// <summary>

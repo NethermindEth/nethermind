@@ -41,6 +41,7 @@ public sealed class OverlaidScopeProvider(IWorldStateScopeProvider inner, StateR
 
         public Hash256 RootHash => inner.RootHash;
         public bool StorageRootsAreAuthoritative => inner.StorageRootsAreAuthoritative;
+        public bool IsStateRootKnown => inner.IsStateRootKnown;
 
         public IWorldStateScopeProvider.ICodeDb CodeDb => _codeDb;
 

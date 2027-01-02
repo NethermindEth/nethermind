@@ -40,6 +40,7 @@ public abstract class WorldStateDecorator(IWorldState state) : IWorldState
     public bool SupportsPrefetch => State.SupportsPrefetch;
 
     public bool IsTrieBacked => State.IsTrieBacked;
+    public bool IsStateRootKnown => State.IsStateRootKnown;
 
     /// <inheritdoc/>
     /// <remarks>Decorators that supply storage outside the wrapped state must account for those values here.</remarks>

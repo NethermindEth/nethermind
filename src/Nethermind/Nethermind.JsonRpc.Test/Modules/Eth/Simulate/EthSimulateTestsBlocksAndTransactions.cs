@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
@@ -11,6 +12,7 @@ using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
 using Nethermind.Config;
+using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -19,6 +21,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Encoding;
+using Nethermind.Core.Test.Modules;
 using Nethermind.Crypto;
 using Nethermind.Db;
 using Nethermind.Evm;
@@ -29,14 +32,23 @@ using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Facade.Proxy.Models.Simulate;
 using Nethermind.Facade.Simulate;
 using Nethermind.Int256;
+using Nethermind.JsonRpc.Modules;
+using Nethermind.JsonRpc.Modules.DebugModule;
 using Nethermind.JsonRpc.Modules.Eth;
+using Nethermind.JsonRpc.Modules.Trace;
+using Nethermind.Logging;
 using Nethermind.Serialization.Json;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
+using Nethermind.State;
+using Nethermind.State.Flat;
+using Nethermind.State.Flat.History;
+using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Proofs;
 using Nethermind.State.Repositories;
+using Nethermind.Trie.Pruning;
 using NUnit.Framework;
 using ResultType = Nethermind.Facade.Proxy.Models.Simulate.ResultType;
 
@@ -882,15 +894,33 @@ public class EthSimulateTestsBlocksAndTransactions
     public async Task Simulated_header_matches_the_canonical_encoding(IReleaseSpec spec)
     {
         using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(new GenesisOnlyRpcBlockchain()).Build(new TestSpecProvider(spec));
-        // NUMBER PUSH1 2 SWAP1 SUB BLOCKHASH PUSH1 0 MSTORE PUSH1 32 PUSH1 0 LOG0 PUSH1 32 PUSH1 0 RETURN: logs and returns the hash of the block two back.
-        const string GrandparentHashReader = "{\"stateOverrides\":{\"0xc100000000000000000000000000000000000000\":{\"code\":\"0x43600290034060005260206000a060206000f3\"}}," + Calls + "}";
         string response = await chain.TestEthRpc("eth_simulateV1", SimulatePayloadJson("{\"calls\":[]},{\"calls\":[]}," + GrandparentHashReader), "latest");
         Assert.That(ErrorCode(response), Is.Null, response);
         using JsonDocument document = JsonDocument.Parse(response);
         JsonElement block = document.RootElement.GetProperty("result")[0];
         JsonElement child = document.RootElement.GetProperty("result")[1];
         JsonElement grandchild = document.RootElement.GetProperty("result")[2];
+        byte[] header = EncodeHeader(block, spec);
 
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(block.TryGetProperty("baseFeePerGas", out JsonElement baseFee) ? baseFee.GetString() : null,
+                Is.EqualTo(spec.IsEip1559Enabled ? "0x0" : null));
+            Assert.That(block.GetProperty("hash").GetString(), Is.EqualTo(Keccak.Compute(header).ToString()));
+            // The block is [header, transactions, uncles], both lists empty.
+            Assert.That(Quantity(block, "size"), Is.EqualTo((ulong)Rlp.LengthOfSequence(header.Length + 2)));
+            Assert.That(child.GetProperty("parentHash").GetString(), Is.EqualTo(block.GetProperty("hash").GetString()));
+            Assert.That(grandchild.GetProperty("calls")[0].GetProperty("returnData").GetString(), Is.EqualTo(block.GetProperty("hash").GetString()));
+            Assert.That(grandchild.GetProperty("calls")[0].GetProperty("logs")[0].GetProperty("blockHash").GetString(), Is.EqualTo(grandchild.GetProperty("hash").GetString()));
+        }
+    }
+
+    // NUMBER PUSH1 2 SWAP1 SUB BLOCKHASH PUSH1 0 MSTORE PUSH1 32 PUSH1 0 LOG0 PUSH1 32 PUSH1 0 RETURN: logs and returns the hash of the block two back.
+    private const string GrandparentHashReader = "{\"stateOverrides\":{\"0xc100000000000000000000000000000000000000\":{\"code\":\"0x43600290034060005260206000a060206000f3\"}}," + Calls + "}";
+
+    /// <summary>Encodes the header that a block in a simulation response describes, for a fork up to Paris.</summary>
+    private static byte[] EncodeHeader(JsonElement block, IReleaseSpec spec)
+    {
         List<byte[]> fields =
         [
             Rlp.Encode(new Hash256(block.GetProperty("parentHash").GetString()!)),
@@ -900,31 +930,269 @@ public class EthSimulateTestsBlocksAndTransactions
             Rlp.Encode(new Hash256(block.GetProperty("transactionsRoot").GetString()!)),
             Rlp.Encode(new Hash256(block.GetProperty("receiptsRoot").GetString()!)),
             Rlp.Encode(Bytes.FromHexString(block.GetProperty("logsBloom").GetString()!)),
-            Rlp.Encode(Quantity("difficulty")),
-            Rlp.Encode(Quantity("number")),
-            Rlp.Encode(Quantity("gasLimit")),
-            Rlp.Encode(Quantity("gasUsed")),
-            Rlp.Encode(Quantity("timestamp")),
+            Rlp.Encode(Quantity(block, "difficulty")),
+            Rlp.Encode(Quantity(block, "number")),
+            Rlp.Encode(Quantity(block, "gasLimit")),
+            Rlp.Encode(Quantity(block, "gasUsed")),
+            Rlp.Encode(Quantity(block, "timestamp")),
             Rlp.Encode(Bytes.FromHexString(block.GetProperty("extraData").GetString()!)),
             Rlp.Encode(new Hash256(block.GetProperty("mixHash").GetString()!)),
             Rlp.Encode(Bytes.FromHexString(block.GetProperty("nonce").GetString()!)),
         ];
-        if (spec.IsEip1559Enabled) fields.Add(Rlp.Encode(Quantity("baseFeePerGas")));
-        byte[] header = RlpTestHelper.EncodeSequence([.. fields]);
+        if (spec.IsEip1559Enabled) fields.Add(Rlp.Encode(Quantity(block, "baseFeePerGas")));
+        return RlpTestHelper.EncodeSequence([.. fields]);
+    }
 
+    private static ulong Quantity(JsonElement block, string name) => Convert.ToUInt64(block.GetProperty(name).GetString(), 16);
+
+    /// <summary>
+    /// A flat state served from history has the base block's values and root, but not the trie needed to compute a new
+    /// root after state writes. The returned root also determines the block's hash, the next block's parent hash and BLOCKHASH.
+    /// </summary>
+    [Test]
+    public async Task Simulated_state_root_is_zero_only_over_state_without_trie(
+        [Values("eth_simulateV1", "debug_simulateV1", "trace_simulateV1")] string method, [Values] bool withoutTrie,
+        [Values("Berlin", "London", "Paris")] string fork)
+    {
+        bool postMerge = fork == "Paris";
+        IReleaseSpec spec = postMerge ? Paris.Instance : fork == "London" ? London.Instance : Berlin.Instance;
+        await using IContainer container = CreateFlatSimulationContainer(spec);
+        (Block old, Block head) = SetUpFlatSimulationBlocks(container, postMerge);
+        Block baseBlock = withoutTrie ? old : head;
+        Assert.That(container.Resolve<IWorldStateManager>().GlobalStateReader.HasStateForBlock(baseBlock.Header), Is.True, "precondition: the base state is readable");
+
+        Address funded = new("0xc200000000000000000000000000000000000000");
+        const string empty = "{\"calls\":[]}";
+        // Paris has neither mining rewards nor system writes here: only the third block changes state.
+        JsonElement payload = SimulatePayloadJson(postMerge
+            ? $"{empty},{empty},{GrandparentHashReader},{empty}"
+            : $"{{\"stateOverrides\":{{\"{funded}\":{{\"balance\":\"0x1\"}}}},\"calls\":[]}},{{{Calls}}},{GrandparentHashReader}");
+        string number = $"0x{baseBlock.Number:x}";
+        string response = await (method switch
+        {
+            "debug_simulateV1" => RpcTest.TestSerializedRequest(container.Resolve<IRpcModuleFactory<IDebugRpcModule>>().Create(), method, payload, number),
+            "trace_simulateV1" => RpcTest.TestSerializedRequest(container.Resolve<IRpcModuleFactory<ITraceRpcModule>>().Create(), method, payload, number, new[] { "trace" }),
+            _ => RpcTest.TestSerializedRequest(container.Resolve<IRpcModuleFactory<IEthRpcModule>>().Create(), method, payload, number),
+        });
+
+        Assert.That(ErrorCode(response), Is.Null, response);
+        using JsonDocument document = JsonDocument.Parse(response);
+        JsonElement[] blocks = [.. document.RootElement.GetProperty("result").EnumerateArray()];
+        string[] roots = [.. blocks.Select(static block => block.GetProperty("stateRoot").GetString()!)];
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(block.TryGetProperty("baseFeePerGas", out JsonElement baseFee) ? baseFee.GetString() : null,
-                Is.EqualTo(spec.IsEip1559Enabled ? "0x0" : null));
-            Assert.That(block.GetProperty("hash").GetString(), Is.EqualTo(Keccak.Compute(header).ToString()));
-            // The block is [header, transactions, uncles], both lists empty.
-            Assert.That(Quantity("size"), Is.EqualTo((ulong)Rlp.LengthOfSequence(header.Length + 2)));
-            Assert.That(child.GetProperty("parentHash").GetString(), Is.EqualTo(block.GetProperty("hash").GetString()));
-            Assert.That(grandchild.GetProperty("calls")[0].GetProperty("returnData").GetString(), Is.EqualTo(block.GetProperty("hash").GetString()));
-            Assert.That(grandchild.GetProperty("calls")[0].GetProperty("logs")[0].GetProperty("blockHash").GetString(), Is.EqualTo(grandchild.GetProperty("hash").GetString()));
+            if (postMerge)
+            {
+                Assert.That(roots[..2], Is.All.EqualTo(baseBlock.StateRoot!.ToString()), "the first two blocks preserve the base state");
+                if (withoutTrie)
+                    Assert.That(roots[2..], Is.All.EqualTo(Keccak.Zero.ToString()), "after the first write the root stays unknown");
+                else
+                {
+                    Assert.That(roots[2], Is.Not.EqualTo(roots[1]).And.Not.EqualTo(Keccak.Zero.ToString()));
+                    Assert.That(roots[3], Is.EqualTo(roots[2]), "the last block preserves the new state");
+                }
+            }
+            else if (withoutTrie)
+            {
+                Assert.That(roots, Is.All.EqualTo(Keccak.Zero.ToString()), "each block changes state without a trie");
+            }
+            else
+            {
+                StateTree fundedOnly = new();
+                fundedOnly.Set(funded, new Account(UInt256.One));
+                fundedOnly.UpdateRootHash();
+                Assert.That(roots[0], Is.EqualTo(fundedOnly.RootHash.ToString()), "the root of the base state with the override");
+                Assert.That(roots, Is.Unique.And.None.EqualTo(Keccak.Zero.ToString()), "every block changes the state");
+            }
+
+            Assert.That(blocks[0].GetProperty("parentHash").GetString(), Is.EqualTo(baseBlock.Hash!.ToString()));
+            for (int i = 0; i < blocks.Length; i++)
+            {
+                Assert.That(blocks[i].GetProperty("hash").GetString(), Is.EqualTo(Keccak.Compute(EncodeHeader(blocks[i], spec)).ToString()), $"hash of block {i}");
+                if (i > 0) Assert.That(blocks[i].GetProperty("parentHash").GetString(), Is.EqualTo(blocks[i - 1].GetProperty("hash").GetString()), $"parent of block {i}");
+            }
+
+            // The call in the last block returns what BLOCKHASH gives for the first: as returnData, returnValue or output.
+            Assert.That(blocks[2].GetRawText(), Does.Contain(blocks[0].GetProperty("hash").GetString()![2..]), "BLOCKHASH of the first simulated block");
+            if (method == "eth_simulateV1")
+            {
+                JsonElement call = blocks[2].GetProperty("calls")[0];
+                Assert.That(call.GetProperty("status").GetString(), Is.EqualTo("0x1"));
+                Assert.That(call.GetProperty("logs")[0].GetProperty("blockHash").GetString(), Is.EqualTo(blocks[2].GetProperty("hash").GetString()));
+            }
+        }
+    }
+
+    [TestCase(0, "state", -1, false, false)]
+    [TestCase(1, "state", -1, false, true)]
+    [TestCase(0, "state", 1, false, true)]
+    [TestCase(1, "state", 1, false, false)]
+    [TestCase(1, "state", 1, true, true)]
+    [TestCase(1, "state", 2, false, true)]
+    [TestCase(1, "state", 0, false, true)]
+    [TestCase(0, "stateDiff", 0, false, false)]
+    [TestCase(1, "stateDiff", 1, false, false)]
+    [TestCase(1, "stateDiff", 0, false, true)]
+    [TestCase(1, "stateDiff", 2, false, true)]
+    [TestCase(0, "balance", 1, false, false)]
+    [TestCase(0, "balance", 2, false, true)]
+    public async Task Historical_simulation_keeps_root_for_no_op_overrides(int originalSlot, string field, int value, bool hasSecondSlot, bool changedState)
+    {
+        await using IContainer container = CreateFlatSimulationContainer(Paris.Instance);
+        (Block historical, _) = SetUpFlatSimulationBlocks(container, postMerge: true);
+        Address address = TestItem.AddressA;
+        UInt256 secondIndex = new(2);
+        byte secondValue = hasSecondSlot ? (byte)3 : (byte)0;
+        HistoryRowFormat rowFormat = container.Resolve<HistoryRowFormat>();
+        IColumnsDb<FlatHistoryColumns> columns = container.Resolve<IColumnsDb<FlatHistoryColumns>>();
+        ValueHash256 accountPath = address.ToAccountPath;
+        StorageTree storageTree = new(NullTrieStore.Instance, LimboLogs.Instance);
+        SeedSlot(UInt256.One, (byte)originalSlot);
+        SeedSlot(secondIndex, secondValue);
+        storageTree.UpdateRootHash();
+        Account account = new(1, UInt256.One, storageTree.RootHash, Keccak.OfAnEmptyString);
+        byte[] key = new byte[HistoryKeyLayout.AccountKeyLength + sizeof(ulong)];
+        accountPath.Bytes.CopyTo(key);
+        rowFormat.EncodeSuffixBlock(key.AsSpan(HistoryKeyLayout.AccountKeyLength), historical.Number);
+        columns.GetColumnDb(FlatHistoryColumns.AccountHistory).Set(key, AccountDecoder.Slim.Encode(account));
+
+        IStateReader reader = container.Resolve<IWorldStateManager>().GlobalStateReader;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reader.TryGetAccount(historical.Header, address, out AccountStruct stored) ? stored.StorageRoot : (ValueHash256?)null,
+                Is.EqualTo(storageTree.RootHash.ValueHash256));
+            reader.GetStorage(historical.Header, address, UInt256.One, out UInt256 storedSlot);
+            Assert.That(storedSlot, Is.EqualTo(new UInt256((ulong)originalSlot)));
+            reader.GetStorage(historical.Header, address, secondIndex, out UInt256 storedSecondSlot);
+            Assert.That(storedSecondSlot, Is.EqualTo(new UInt256(secondValue)));
         }
 
-        ulong Quantity(string name) => Convert.ToUInt64(block.GetProperty(name).GetString(), 16);
+        const string empty = "{\"calls\":[]}";
+        const string slot = "0x0000000000000000000000000000000000000000000000000000000000000001";
+        string overrideValue = field == "balance" ? $"\"0x{value:x}\"" : value < 0 ? "{}" : $"{{\"{slot}\":\"0x{value:x64}\"}}";
+        string overridden = $"{{\"stateOverrides\":{{\"{address}\":{{\"{field}\":{overrideValue}}}}},\"calls\":[]}}";
+        IEthRpcModule rpc = container.Resolve<IRpcModuleFactory<IEthRpcModule>>().Create();
+        string blockNumber = $"0x{historical.Number:x}";
+        using JsonDocument baseline = await Simulate($"{empty},{empty}");
+        using JsonDocument simulation = await Simulate($"{overridden},{empty}");
+        JsonElement expected = baseline.RootElement.GetProperty("result");
+        JsonElement actual = simulation.RootElement.GetProperty("result");
+        for (int i = 0; i < 2; i++)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(actual[i].GetProperty("stateRoot").GetString(),
+                    Is.EqualTo((changedState ? Keccak.Zero : historical.StateRoot!).ToString()));
+                Assert.That(actual[i].GetProperty("hash").GetString() == expected[i].GetProperty("hash").GetString(),
+                    Is.EqualTo(!changedState));
+            }
+        }
+
+        void SeedSlot(in UInt256 index, byte slotValue)
+        {
+            if (slotValue == 0) return;
+            // History stores [4B address path | hashed slot | remaining 16B address key | block suffix].
+            byte[] storageKey = new byte[HistoryKeyLayout.Storage.FlatKeyLength + sizeof(ulong)];
+            accountPath.Bytes[..4].CopyTo(storageKey);
+            ValueHash256 slotHash = ValueKeccak.Zero;
+            StorageTree.ComputeKeyWithLookup(index, ref slotHash);
+            slotHash.Bytes.CopyTo(storageKey.AsSpan(4));
+            accountPath.Bytes[4..HistoryKeyLayout.ScopeKeyLength].CopyTo(storageKey.AsSpan(4 + Hash256.Size));
+            rowFormat.EncodeSuffixBlock(storageKey.AsSpan(HistoryKeyLayout.Storage.FlatKeyLength), historical.Number);
+            byte[] valueBytes = [slotValue];
+            columns.GetColumnDb(FlatHistoryColumns.StorageHistory).Set(storageKey, valueBytes);
+            storageTree.Set(index, valueBytes);
+        }
+
+        async Task<JsonDocument> Simulate(string blockCalls)
+        {
+            string response = await RpcTest.TestSerializedRequest(rpc, "eth_simulateV1", SimulatePayloadJson(blockCalls), blockNumber);
+            Assert.That(ErrorCode(response), Is.Null, response);
+            return JsonDocument.Parse(response);
+        }
+    }
+
+    [Test]
+    public async Task Historical_simulation_requires_unretained_storage_only_when_execution_reads_it([Values] bool overrideSlot)
+    {
+        await using IContainer container = CreateFlatSimulationContainer(Paris.Instance, windowed: true);
+        (Block historical, Block head) = SetUpFlatSimulationBlocks(container, postMerge: true);
+        Address address = TestItem.AddressA;
+        HistoryRowFormat rowFormat = container.Resolve<HistoryRowFormat>();
+        IColumnsDb<FlatHistoryColumns> columns = container.Resolve<IColumnsDb<FlatHistoryColumns>>();
+
+        // The account existed before the clear at head. An over-cap clear records the account and clear
+        // but omits per-slot pre-values, so the slot can't be read from the retained base.
+        byte[] key = new byte[HistoryKeyLayout.AccountKeyLength + sizeof(ulong)];
+        address.ToAccountPath.Bytes.CopyTo(key);
+        rowFormat.EncodeSuffixBlock(key.AsSpan(HistoryKeyLayout.AccountKeyLength), head.Number);
+        columns.GetColumnDb(FlatHistoryColumns.AccountHistory).Set(key,
+            AccountDecoder.Slim.Encode(new Account(1, UInt256.One, TestItem.KeccakA, Keccak.OfAnEmptyString)));
+        BinaryPrimitives.WriteUInt64BigEndian(key.AsSpan(HistoryKeyLayout.AccountKeyLength), head.Number);
+        columns.GetColumnDb(FlatHistoryColumns.StorageClears).PutSpan(key, "poisoned"u8);
+
+        // Apply the blind write in its own block so a code change cannot short-circuit the root comparison.
+        string firstBlock = overrideSlot
+            ? $"{{\"stateOverrides\":{{\"{address}\":{{\"stateDiff\":{{\"{Hash256.Zero}\":\"0x{42:x64}\"}}}}}},\"calls\":[]}}"
+            : "{\"calls\":[]}";
+        // PUSH1 0 SLOAD PUSH1 0 MSTORE PUSH1 32 PUSH1 0 RETURN
+        string secondBlock = $"{{\"stateOverrides\":{{\"{address}\":{{\"code\":\"0x60005460005260206000f3\"}}}},\"calls\":[{{\"to\":\"{address}\"}}]}}";
+        IEthRpcModule rpc = container.Resolve<IRpcModuleFactory<IEthRpcModule>>().Create();
+        string response = await RpcTest.TestSerializedRequest(rpc, "eth_simulateV1",
+            SimulatePayloadJson($"{firstBlock},{secondBlock}"), $"0x{historical.Number:x}");
+
+        if (!overrideSlot)
+        {
+            AssertError(response, ErrorCodes.InternalError, $"Historical state for block {historical.Number} is unavailable");
+            return;
+        }
+
+        Assert.That(ErrorCode(response), Is.Null, response);
+        using JsonDocument document = JsonDocument.Parse(response);
+        JsonElement result = document.RootElement.GetProperty("result");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result[0].GetProperty("stateRoot").GetString(), Is.EqualTo(Keccak.Zero.ToString()));
+            Assert.That(result[1].GetProperty("calls")[0].GetProperty("returnData").GetString(), Is.EqualTo($"0x{42:x64}"));
+        }
+    }
+
+    private static IContainer CreateFlatSimulationContainer(IReleaseSpec spec, bool windowed = false) => new ContainerBuilder()
+        .AddModule(new TestNethermindModule(new FlatDbConfig
+        {
+            Enabled = true,
+            HistoryEnabled = true,
+            Layout = FlatLayout.Flat,
+            HistoryRetention = windowed ? HistoryRetentionMode.Rolling : HistoryRetentionMode.None,
+            HistoryRetentionBlocks = windowed ? 100UL : 0UL,
+        }))
+        .AddSingleton<ISpecProvider>(new TestSpecProvider(spec))
+        .Build();
+
+    private static (Block Historical, Block Head) SetUpFlatSimulationBlocks(IContainer container, bool postMerge)
+    {
+        container.Resolve<IBlockProcessingPauseControl>().Pause();
+        IBlockTree blockTree = container.Resolve<IBlockTree>();
+        Block genesis = Build.A.Block.WithNumber(0).TestObject;
+        // History serves the old block. The head is the persisted state: no accounts, and the trie of none.
+        BlockBuilder oldBuilder = Build.A.Block.WithParent(genesis).WithStateRoot(TestItem.KeccakB);
+        Block old = (postMerge ? oldBuilder.WithDifficulty(UInt256.Zero) : oldBuilder).TestObject;
+        BlockBuilder headBuilder = Build.A.Block.WithParent(old).WithStateRoot(Keccak.EmptyTreeHash);
+        Block head = (postMerge ? headBuilder.WithDifficulty(UInt256.Zero) : headBuilder).TestObject;
+        foreach (Block block in new[] { genesis, old, head })
+        {
+            blockTree.SuggestBlock(block);
+            blockTree.TryUpdateMainChain(block.Header, wereProcessed: true, forceUpdateHeadBlock: true, block);
+        }
+
+        container.Resolve<IPersistence>().CreateWriteBatch(StateId.PreGenesis, new StateId(head.Header)).Dispose();
+        byte format = container.Resolve<HistoryRowFormat>().FormatVersion;
+        using (IColumnsWriteBatch<FlatHistoryColumns> batch = container.Resolve<IColumnsDb<FlatHistoryColumns>>().StartWriteBatch())
+        {
+            HistoryAvailability.MarkBlock(batch.GetColumnBatch(FlatHistoryColumns.AvailableBlocks), old.Number, old.StateRoot!, format);
+        }
+        container.Resolve<HistoryAvailability>().PublishWatermark(head.Number, format);
+        return (old, head);
     }
 
     [Test]

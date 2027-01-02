@@ -66,6 +66,7 @@ public class WorldStateMetricsScopeProvider(IWorldStateScopeProvider baseProvide
 
         public Hash256 RootHash => baseScope.RootHash;
         public bool StorageRootsAreAuthoritative => baseScope.StorageRootsAreAuthoritative;
+        public bool IsStateRootKnown => baseScope.IsStateRootKnown;
 
         public void UpdateRootHash() => baseScope.UpdateRootHash();
 

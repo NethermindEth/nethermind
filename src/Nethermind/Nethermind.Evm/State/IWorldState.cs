@@ -146,6 +146,9 @@ public interface IWorldState : IJournal<Snapshot>, IReadOnlyStateProvider
     /// </remarks>
     bool IsTrieBacked => true;
 
+    /// <summary>Whether the state root is known after the most recent tree commit.</summary>
+    bool IsStateRootKnown => IsTrieBacked;
+
     /// <summary>Whether this account may have slot writes or clears that its account storage root does not reflect.</summary>
     bool MayHavePendingStorage(Address address) => true;
 

@@ -370,7 +370,8 @@ namespace Nethermind.Facade
             try
             {
                 SimulateBridgeHelper.ExecutionEnvironment execution = new(env.WorldState, env.SpecProvider, env.CodeInfoRepository,
-                    env.SimulateRequestState, env.BlockProcessor);
+                    env.SimulateRequestState, env.BlockProcessor)
+                { UseZeroForUnknownStateRoot = true };
                 return _simulateBridgeHelper.TrySimulate(header, payload, tracer, execution, gasCapLimit, cancellationToken, blockTree: env.BlockTree);
             }
             finally
