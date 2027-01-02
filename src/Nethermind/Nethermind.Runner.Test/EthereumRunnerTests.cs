@@ -616,6 +616,75 @@ public class EthereumRunnerTests
         Assert.That(warmMetrics.DrainAsync().IsCompletedSuccessfully, Is.True);
     }
 
+    // The warm node's LimboLogs reports Warn on, so a warm capture that set the switch would turn the counting on for live
+    // work whose SlowBlocks logger is muted; a muted warm logger would turn it off under a live logger at Warn.
+    [Test]
+    public void Startup_pipeline_warmup_stats_leave_the_trie_commit_switch_to_the_live_stats()
+    {
+        bool wasEnabled = TrieCommitMetrics.IsEnabled;
+        try
+        {
+            IStateReader stateReader = Substitute.For<IStateReader>();
+            ILogger statsLogger = LimboLogs.Instance.GetClassLogger<ProcessingStats>();
+            ProcessingStats mutedLive = new(stateReader, statsLogger, NullLogger.Instance, slowBlockThresholdMs: 0);
+            ProcessingStats warnLive = new(stateReader, statsLogger, statsLogger, slowBlockThresholdMs: 0);
+            IProcessingStats warm = new StartupPipelineWarmer.WarmProcessingStats(stateReader, LimboLogs.Instance,
+                new BlocksConfig { SlowBlockThresholdMs = 0 }, new StartupPipelineWarmer.WarmMetrics());
+            ILogManager mutedLogs = Substitute.For<ILogManager>();
+            mutedLogs.GetLogger("SlowBlocks").Returns(NullLogger.Instance);
+            mutedLogs.GetClassLogger<ProcessingStats>().Returns(statsLogger);
+            IProcessingStats mutedWarm = new StartupPipelineWarmer.WarmProcessingStats(stateReader, mutedLogs,
+                new BlocksConfig { SlowBlockThresholdMs = 0 }, new StartupPipelineWarmer.WarmMetrics());
+
+            TrieCommitMetrics.SetEnabled(true);
+            bool[] switched = [Capture(mutedLive), Capture(warm), Capture(warnLive), Capture(warm), Capture(mutedWarm)];
+
+            Assert.That(switched, Is.EqualTo(new[] { false, false, true, true, true }));
+        }
+        finally
+        {
+            TrieCommitMetrics.SetEnabled(wasEnabled);
+        }
+
+        static bool Capture(IProcessingStats stats)
+        {
+            stats.CaptureStartStats();
+            return TrieCommitMetrics.IsEnabled;
+        }
+    }
+
+    [Test]
+    public void Startup_pipeline_warmup_stats_report_their_trie_window()
+    {
+        bool wasEnabled = TrieCommitMetrics.IsEnabled;
+        using BlockingCollection<string> records = [];
+        InterfaceLogger slowBlockLogger = Substitute.For<InterfaceLogger>();
+        slowBlockLogger.IsWarn.Returns(true);
+        slowBlockLogger.When(l => l.Warn(Arg.Any<string>())).Do(call => records.Add(call.Arg<string>()));
+        ILogger slowBlocks = new(slowBlockLogger);
+        ILogManager logManager = Substitute.For<ILogManager>();
+        logManager.GetLogger("SlowBlocks").Returns(slowBlocks);
+        logManager.GetClassLogger<ProcessingStats>().Returns(LimboLogs.Instance.GetClassLogger<ProcessingStats>());
+        IProcessingStats warm = new StartupPipelineWarmer.WarmProcessingStats(Substitute.For<IStateReader>(), logManager,
+            new BlocksConfig { SlowBlockThresholdMs = 0 }, new StartupPipelineWarmer.WarmMetrics());
+        try
+        {
+            TrieCommitMetrics.SetEnabled(true);
+            TrieCommitMetrics.ReportWriteBatchStart(1);
+            warm.CaptureStartStats();
+            TrieCommitMetrics.ReportWriteBatchStart(1);
+            warm.UpdateStats([Nethermind.Core.Test.Builders.Build.A.Block.WithNumber(2).TestObject], null, 1_000);
+
+            Assert.That(records.TryTake(out string? record, RunnerTimeout), Is.True);
+            using JsonDocument json = JsonDocument.Parse(record!);
+            Assert.That(json.RootElement.GetProperty("commit_trie").GetProperty("write_batches").GetInt64(), Is.EqualTo(1), "the batch after the capture");
+        }
+        finally
+        {
+            TrieCommitMetrics.SetEnabled(wasEnabled);
+        }
+    }
+
     [TestCase(2UL, new ulong[] { 10 }, 0UL, 10UL, TestName = "Warm metric value is replaced by the live value")]
     [TestCase(9UL, new ulong[] { 10 }, 0UL, 9UL, TestName = "Live metric value published after the warm one is kept")]
     [TestCase(2UL, new ulong[] { 10, 11 }, 0UL, 11UL, TestName = "Live head moving during the metric swap is followed")]

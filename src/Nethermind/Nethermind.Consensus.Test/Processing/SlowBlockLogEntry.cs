@@ -21,6 +21,7 @@ public record SlowBlockLogEntry
     [JsonPropertyName("state_writes")] public StateWritesInfo StateWrites { get; init; } = new();
     [JsonPropertyName("cache")] public CacheInfo Cache { get; init; } = new();
     [JsonPropertyName("evm")] public EvmInfo Evm { get; init; } = new();
+    [JsonPropertyName("commit_trie")] public CommitTrieInfo CommitTrie { get; init; }
 
     public record BlockInfo
     {
@@ -93,5 +94,42 @@ public record SlowBlockLogEntry
         [JsonPropertyName("self_destructs")] public long SelfDestructs { get; init; }
         [JsonPropertyName("contracts_analyzed")] public long ContractsAnalyzed { get; init; }
         [JsonPropertyName("cached_contracts_used")] public long CachedContractsUsed { get; init; }
+    }
+
+    public record CommitTrieInfo
+    {
+        [JsonPropertyName("write_batches")] public long WriteBatches { get; init; }
+        [JsonPropertyName("outstanding_warmups")] public long OutstandingWarmups { get; init; }
+        [JsonPropertyName("state_bulk_set_ms")] public double StateBulkSetMs { get; init; }
+        [JsonPropertyName("sync_loads")] public SyncLoadsInfo SyncLoads { get; init; } = new();
+        [JsonPropertyName("late_hints")] public LateHintsInfo LateHints { get; init; } = new();
+        [JsonPropertyName("early_apply")] public EarlyApplyInfo EarlyApply { get; init; } = new();
+    }
+
+    public record SyncLoadsInfo
+    {
+        [JsonPropertyName("state")] public long State { get; init; }
+        [JsonPropertyName("state_ms")] public double StateMs { get; init; }
+        [JsonPropertyName("storage")] public long Storage { get; init; }
+        [JsonPropertyName("storage_ms")] public double StorageMs { get; init; }
+        [JsonPropertyName("main_thread_ms")] public double MainThreadMs { get; init; }
+    }
+
+    public record LateHintsInfo
+    {
+        [JsonPropertyName("accounts")] public long Accounts { get; init; }
+        [JsonPropertyName("slots")] public long Slots { get; init; }
+        [JsonPropertyName("replayed_mempool")] public long ReplayedMempool { get; init; }
+        [JsonPropertyName("replayed_block")] public long ReplayedBlock { get; init; }
+        [JsonPropertyName("executed")] public long Executed { get; init; }
+        [JsonPropertyName("tail")] public long Tail { get; init; }
+    }
+
+    public record EarlyApplyInfo
+    {
+        [JsonPropertyName("applied")] public long Applied { get; init; }
+        [JsonPropertyName("reused")] public long Reused { get; init; }
+        [JsonPropertyName("restored")] public long Restored { get; init; }
+        [JsonPropertyName("abandoned")] public long Abandoned { get; init; }
     }
 }

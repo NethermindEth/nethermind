@@ -12,6 +12,7 @@ using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Threading;
 using Nethermind.Db;
+using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Int256;
 using Nethermind.Logging;
@@ -178,11 +179,13 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
         return bal is null || bal.GetAccountChanges(address)?.HasStateChanges == true;
     }
 
-    private void QueueStateTrieWarmup(Address address, int sequenceId)
+    /// <returns>Whether a warm-up job was asked for.</returns>
+    private bool QueueStateTrieWarmup(Address address, int sequenceId)
     {
-        if (!NeedsStateTrieWarmup(address)) return;
+        if (!NeedsStateTrieWarmup(address)) return false;
         Interlocked.Increment(ref _outstandingWarmups);
         if (!_warmer.PushAddressJob(this, address, sequenceId)) CompleteWarmup();
+        return true;
     }
 
     // Exposed for tests to observe when the wait loop is entered.
@@ -705,8 +708,8 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
     public void HintWarmAccount(Address address)
     {
         if (!_warmsTries || IsDisposed || _pausePrewarmer) return;
-        if (_snapshotBundle.ShouldQueuePrewarm(address))
-            QueueStateTrieWarmup(address, _hintSequenceId);
+        if (_snapshotBundle.ShouldQueuePrewarm(address) && QueueStateTrieWarmup(address, _hintSequenceId) && TrieCommitMetrics.IsEnabled)
+            TrieCommitMetrics.IncrementLateAccountHint();
     }
 
     public void HintWarmSlot(Address address, in UInt256 index)
@@ -717,6 +720,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
         FlatStorageTree? tree = GetOrCreateHintWarmStorageTree(address);
         if (tree is not null)
         {
+            if (TrieCommitMetrics.IsEnabled) TrieCommitMetrics.IncrementLateSlotHint();
             Interlocked.Increment(ref _outstandingWarmups);
             // Not marked when the shared queue is full, so the block's own write of the slot can still queue it.
             if (!_warmer.PushSlotJobMpmc(tree, index, _hintSequenceId, isDelete: false))
@@ -781,6 +785,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
     {
         if (!_readingParentSlots) CancelHintBal();
         _earlyApplyClosed = true;
+        if (_snapshotBundle.IsMainBlockProcessing && TrieCommitMetrics.IsEnabled) TrieCommitMetrics.ReportWriteBatchStart(OutstandingWarmups);
         // Pinned before the batch writes any storage trie node.
         if (!_trieless) _ = StateTrie;
         return new WriteBatch(this, estimatedAccountNum, _logManager.GetClassLogger<WriteBatch>());
@@ -843,6 +848,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
         int reused = Interlocked.Exchange(ref _earlyReusedSlots, 0);
         int restored = Interlocked.Exchange(ref _earlyRestoredSlots, 0);
         int abandoned = Interlocked.Exchange(ref _earlyAbandonedTrees, 0);
+        if (TrieCommitMetrics.IsEnabled) TrieCommitMetrics.AddEarlyApply(applied, reused, restored, abandoned);
         ILogger logger = _logManager.GetClassLogger<FlatWorldStateScope>();
         if (logger.IsDebug) logger.Debug($"Early storage apply block={blockNumber} applied={applied} reused={reused} restored={restored} abandoned={abandoned}");
 
@@ -998,7 +1004,10 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
                 if (!_scope._trieless && _dirtyAccounts.Count > 0)
                 {
                     using ArrayPoolListRef<PatriciaTree.BulkSetEntry> entries = StateTree.CreateAccountEntries(_dirtyAccounts);
+                    bool timed = _scope._snapshotBundle.IsMainBlockProcessing && TrieCommitMetrics.IsEnabled;
+                    long start = timed ? Stopwatch.GetTimestamp() : 0;
                     _scope._stateTrie!.BulkSet(entries, canParallelize: true);
+                    if (timed) TrieCommitMetrics.AddStateBulkSetTicks(Stopwatch.GetElapsedTime(start).Ticks);
                 }
             }
             finally
