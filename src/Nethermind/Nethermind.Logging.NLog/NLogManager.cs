@@ -6,7 +6,6 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using NLog;
 using NLog.Common;
 using NLog.Config;
@@ -185,10 +184,10 @@ public partial class NLogManager : ILogManager, IDisposable
     /// </remarks>
     private static void RemoveOverriddenRules(IList<LoggingRule> configurationLoggingRules, LoggingRule loggingRule)
     {
-        string regexPattern = $"^{loggingRule.LoggerNamePattern.Replace(".", "\\.").Replace("*", ".*")}$";
         for (int j = 0; j < configurationLoggingRules.Count;)
         {
-            if (Regex.IsMatch(configurationLoggingRules[j].LoggerNamePattern, regexPattern) && !configurationLoggingRules[j].Targets.Any(WritesToSeq))
+            LoggingRule existing = configurationLoggingRules[j];
+            if (MatchesExistingRule(loggingRule, existing.LoggerNamePattern) && !existing.Targets.Any(WritesToSeq))
             {
                 configurationLoggingRules.RemoveAt(j);
             }
@@ -197,6 +196,18 @@ public partial class NLogManager : ILogManager, IDisposable
                 j++;
             }
         }
+    }
+
+    private static bool MatchesExistingRule(LoggingRule rule, string pattern)
+    {
+        // NameMatches treats its argument as a logger name. "Worker?" matches the '*' in
+        // "Worker*" even though the latter also covers "Worker", so only replace identical patterns here.
+        if (rule.LoggerNamePattern.Contains('?') && pattern.Contains('*'))
+        {
+            return rule.LoggerNamePattern == pattern;
+        }
+
+        return rule.NameMatches(pattern);
     }
 
     private static bool WritesToSeq(Target target) => WritesToSeq(target, []);
