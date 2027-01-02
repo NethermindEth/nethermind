@@ -36,6 +36,7 @@ using Nethermind.Network.Test.Builders;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
+using Nethermind.Specs.Test;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
 using Nethermind.Synchronization;
@@ -57,6 +58,7 @@ public class Eth75ProtocolHandlerTests
     private SparseBlobPoolPeerRegistry _registry = null!;
     private ProofWrapperRelay _relay = null!;
     private ITxPool _txPool = null!;
+    private OverridableReleaseSpec _relaySpec = null!;
 
     [SetUp]
     public void Setup()
@@ -86,7 +88,8 @@ public class Eth75ProtocolHandlerTests
         _txPool.When(static pool => pool.AssignTransactionHash(Arg.Any<Transaction>())).Do(static call => FrameTxId.Assign(call.Arg<Transaction>(), stable: true));
         _txPool.ValidateTxForBlobSampling(default!).ReturnsForAnyArgs(AcceptTxResult.Accepted);
         _registry = new SparseBlobPoolPeerRegistry(_txPool, custody, RunImmediatelyScheduler.Instance, LimboLogs.Instance);
-        _relay = new ProofWrapperRelay(_txPool, new DependencyProofCache(new AcceptingVerifier(), LimboLogs.Instance), new TestSingleReleaseSpecProvider(Eip8288Prototype.Instance),
+        _relaySpec = new(Eip8288Prototype.Instance);
+        _relay = new ProofWrapperRelay(_txPool, new DependencyProofCache(new AcceptingVerifier(), LimboLogs.Instance), new TestSingleReleaseSpecProvider(_relaySpec),
             Substitute.For<IBlockTree>(), Timestamper.Default, new BlocksConfig { DependencyProofAggregation = DependencyProofAggregation.Mempool }, LimboLogs.Instance);
         _handler = new Eth75ProtocolHandler(_session, _serializer, new NodeStatsManager(Substitute.For<ITimerFactory>(), LimboLogs.Instance),
             syncServer, RunImmediatelyScheduler.Instance, _txPool, Substitute.For<IGossipPolicy>(), new ForkInfo(specProvider, syncServer),
@@ -140,6 +143,20 @@ public class Eth75ProtocolHandlerTests
         }
 
         static byte StaticVersion<T>() where T : IStaticProtocolInfo => T.Version;
+    }
+
+    [Test]
+    public void Wrapper_requests_are_ignored_before_activation()
+    {
+        _relaySpec.IsEip8288Enabled = false;
+        Handle(new GetProofWrappersMessage(5, [TestItem.KeccakF.ValueHash256], compact: false), Eth75MessageCode.GetProofWrappers);
+        Handle(new GetProofWrapperManifestsMessage([TestItem.KeccakF.ValueHash256]), Eth75MessageCode.GetProofWrapperManifests);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Delivered<ProofWrappersMessage>(), Is.Empty);
+            Assert.That(Delivered<ProofWrapperManifestsMessage>(), Is.Empty);
+        }
     }
 
     [Test]

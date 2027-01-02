@@ -821,6 +821,7 @@ public class ProofWrapperRelayTests
         FakePeer other = context.Peer();
 
         await context.Relay.OnAnnouncement(context.Peer(wrapper), [Announcement(wrapper)]);
+        context.Relay.Prune();
         bool announcedWhileAwaiting = other.Announced.Count != 0;
         context.TxPool.NewPending += Raise.Event<EventHandler<TxEventArgs>>(context.TxPool, new TxEventArgs(blob.Transaction));
 
@@ -1084,6 +1085,25 @@ public class ProofWrapperRelayTests
             context.TxPool.DidNotReceiveWithAnyArgs().SubmitTx(default!, default);
             Assert.That(context.Relay.TryGetHeld(wrapper.Hash.ValueHash256, out _), Is.True);
         }
+    }
+
+    [Test]
+    public async Task Prune_releases_a_wrapper_when_sampling_ends_without_admission()
+    {
+        using Context context = new();
+        ProofWrapper wrapper = context.Wrapper(FrameTxTestFrames.LeanSphincsBlobTx(0));
+        await context.Relay.OnAnnouncement(context.Peer(wrapper), [Announcement(wrapper)]);
+
+        context.Relay.Prune();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(context.Relay.TryGetHeld(wrapper.Hash.ValueHash256, out _), Is.True);
+            Assert.That(context.Peer().Announced, Is.Empty);
+        }
+
+        context.Registry.Clear(wrapper.Manifest.Single().ValueHash256);
+        context.Relay.Prune();
+        Assert.That(context.Relay.TryGetHeld(wrapper.Hash.ValueHash256, out _), Is.False);
     }
 
     /// <summary>A blob-carrying transaction awaiting its cells is not admitted: the wrapper is held, but neither announced

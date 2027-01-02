@@ -97,6 +97,9 @@ public class Eth75ProtocolHandler(
 
     protected override bool HandleMessageCore(ZeroPacket message)
     {
+        if (message.PacketType is >= Eth75MessageCode.NewProofWrapperHashes and <= Eth75MessageCode.ProofWrapperManifests && !relay.IsActive)
+            return true;
+
         switch (message.PacketType)
         {
             case Eth75MessageCode.NewProofWrapperHashes:
