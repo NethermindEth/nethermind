@@ -33,6 +33,8 @@ var repeated = Diagnostics(Timestamp + "\e[31mfailed Parses(1) (15ms)\e[m", Core
 Test("repeated_test_proceeds", Decide(new() { [Core] = repeated }, failure) == "proceed");
 Test("different_test_skips", Decide(new() { [Core] = ["failed Other"] }, failure) != "proceed");
 var jobs = new Failures(failure) { ["Build"] = Diagnostics("Foo.cs(4,5): error CS0103: unknown", "Build") };
+Test("cleared_flake_keeps_repeat", Decide(new() { ["Build"] = jobs["Build"] }, jobs) == "proceed");
+Test("new_diagnostic_skips", Decide(new() { ["Build"] = [.. jobs["Build"], "failed New"] }, jobs) != "proceed");
 JsonElement Pull(string branch) => JsonSerializer.SerializeToElement(new { head = new { @ref = branch },
     body = $"<!-- master-red-fix: {Signature(jobs)} -->", title = "fix(master): build" });
 Test("duplicate_open_pr_skips_regardless_of_job_order", CompetingFix(jobs.Reverse().ToDictionary(), [Pull("master-red-fix/42")], []).Contains("signature"));

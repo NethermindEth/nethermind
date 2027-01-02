@@ -149,8 +149,8 @@ sealed partial class MasterRed(string repo, string temp, Func<string[], string> 
             return "infrastructure failure or no recognized code diagnostic";
         if (!failures.Any(job => Verifiable(job.Key, excluded)))
             return "no failing job that the verification job can recheck on ubuntu-latest";
-        if (previous is not null && (previous.Count != failures.Count || failures.Any(job =>
-            !previous.TryGetValue(job.Key, out var lines) || !lines.ToHashSet().SetEquals(job.Value))))
+        if (previous is not null && failures.Any(job =>
+            !previous.TryGetValue(job.Key, out var lines) || !job.Value.ToHashSet().IsSubsetOf(lines)))
             return "the same failure did not repeat";
         return "proceed";
     }
