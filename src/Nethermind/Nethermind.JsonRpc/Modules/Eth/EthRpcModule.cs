@@ -650,10 +650,13 @@ public partial class EthRpcModule(
             return ResultWrapper<FillTransactionResult>.Fail(attachError, ErrorCodes.InvalidInput);
         }
 
-        return ResultWrapper<FillTransactionResult>.Success(new FillTransactionResult
-        {
-            Tx = ToRpcModel(tx, sidecar, null)
-        });
+        TransactionForRpcContext? context = tx.SupportsFrames
+            ? TransactionForRpcContext.ForPending(_specProvider, head, _secondsPerSlot)
+            : null;
+        TransactionForRpc filled = ToRpcModel(tx, sidecar, context);
+        if (filled is FrameTransactionForRpc frame) frame.GasPrice = null;
+
+        return ResultWrapper<FillTransactionResult>.Success(new FillTransactionResult { Tx = filled });
     }
 
     /// <summary>Fills the fees and gas <paramref name="rpcTx"/> leaves out, as geth does for a transaction to build.</summary>

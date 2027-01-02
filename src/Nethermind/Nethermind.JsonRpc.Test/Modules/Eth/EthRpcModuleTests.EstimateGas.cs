@@ -145,7 +145,8 @@ public partial class EthRpcModuleTests
 
         JToken parsed = JToken.Parse(response);
         Assert.That(parsed["error"], Is.Null, response);
-        JToken frames = parsed["result"]!["tx"]!["frames"]!;
+        JToken tx = parsed["result"]?["tx"] ?? throw new AssertionException(response);
+        JToken frames = tx["frames"] ?? throw new AssertionException(response);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(frames[0]!["executionGas"]!.Value<string>(), Is.EqualTo($"0x{FrameTxTestFrames.Secp256k1ProofGas:x}"), "a proof frame is sized to its verifier");
@@ -157,12 +158,16 @@ public partial class EthRpcModuleTests
             Assert.That(request.Frames![1].ExecutionGas, Is.Null, "RPC serialization must not mutate the caller's request");
         }
 
-        FrameTransactionForRpc filled = FrameGasRequest();
-        for (int i = 0; i < filled.Frames!.Length; i++)
+        FrameTransactionForRpc filled = ctx.Test.JsonSerializer.Deserialize<FrameTransactionForRpc>(tx.ToString())
+            ?? throw new AssertionException(response);
+        Result<Transaction> signable = filled.ToSignableTransaction(Eip8141Prototype.Instance);
+        Transaction transaction = signable.Data ?? throw new AssertionException(signable.Error ?? response);
+        using (Assert.EnterMultipleScope())
         {
-            filled.Frames[i].ExecutionGas = Convert.ToUInt64(frames[i]!["executionGas"]!.Value<string>(), 16);
-            filled.Frames[i].StateGas = Convert.ToUInt64(frames[i]!["stateGas"]!.Value<string>(), 16);
+            Assert.That(FrameTxValidation.TryCalculateGasBudget(transaction, Eip8141Prototype.Instance, out _, out _, out ulong maxGas), Is.True);
+            Assert.That(filled.Gas, Is.EqualTo(maxGas));
         }
+
         string estimated = await ctx.Test.TestEthRpc("eth_estimateGas", request, "latest");
         string explicitEstimate = await ctx.Test.TestEthRpc("eth_estimateGas", filled, "latest");
         Assert.That(JToken.Parse(estimated)["result"]!.Value<string>(), Is.EqualTo(JToken.Parse(explicitEstimate)["result"]!.Value<string>()), estimated);
