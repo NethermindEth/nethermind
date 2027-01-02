@@ -5,6 +5,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Ethereum.Test.Base;
@@ -25,6 +26,16 @@ public class EngineReorgHarnessTests : BlockchainTestBase
     [Test]
     public async Task Unchanged_fixture_passes() =>
         Assert.That((await RunEngineReorgTest(Load(await ReadFixture()))).Pass, Is.True);
+
+    [Test]
+    public async Task Repeated_log_assertions_reuse_rpc_modules()
+    {
+        EngineReorgTest test = Load(await ReadFixture());
+        JsonElement step = JsonElement.Parse("""{"type":"assertLogs","blocks":[]}""");
+        test.Steps = [.. Enumerable.Repeat(step, Environment.ProcessorCount + 1)];
+
+        Assert.That((await RunEngineReorgTest(test)).Pass, Is.True);
+    }
 
     [TestCase("5", "latest", "a1", "step 5 (assertHead): latest block", TestName = "{m}(assertHead)")]
     [TestCase("1/branches/applied/0", "latest", "genesis", "step applied/0 (assertHead): latest block", TestName = "{m}(assertHead in a branch)")]
