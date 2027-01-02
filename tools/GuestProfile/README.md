@@ -32,7 +32,9 @@ cd src/Nethermind/Nethermind.Stateless.ZiskGuest
 make build GUEST_PROFILE=<path to the profile>
 ```
 
-Without `GUEST_PROFILE` the guest is built without a profile, except in CI, which builds it with `profile/mainnet.nmgp`. A profile changes the ELF, and so the guest's verification key: rebuilding a released guest takes the profile of its tag.
+Without `GUEST_PROFILE` the guest is built without a profile, except in CI, which builds it with `GUEST_PROFILE=mainnet`: the profile the guest's `Makefile` pins. A profile changes the ELF, and so the guest's verification key: rebuilding a released guest takes the profile pinned at its tag.
+
+The pinned profile is a release of [nethermind-profiles](https://github.com/NethermindEth/nethermind-profiles), next to the statistics it was selected from. To update it, publish a new release there, never replacing an old one, and change `MAINNET_PROFILE_VERSION` and `MAINNET_PROFILE_SHA256` in the `Makefile`. `select` gives the same bytes for the same statistics and options, so anyone can check a release against its statistics.
 
 The build generates the compiled traces and the known-code table from the profile, and links the known-code bytes from `known-codes.bin` through `known-codes.S`. Check the ROM with `ziskemu -X`: `ROM USAGE` must stay below 4,194,304 rows. Compare the row count, not the percentage, which is rounded up to 100.00% before the ROM is full.
 
