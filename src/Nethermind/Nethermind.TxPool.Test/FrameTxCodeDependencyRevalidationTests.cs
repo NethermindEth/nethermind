@@ -57,7 +57,7 @@ public class FrameTxCodeDependencyRevalidationTests
     [Test]
     public async Task Touching_a_shared_delegate_without_changing_its_code_simulates_nothing([Values] Touch touch)
     {
-        FrameTxRevalidationChain chain = CreateChain(state => InstallDelegatedSenders(state, Senders, Delegate));
+        using FrameTxRevalidationChain chain = CreateChain(state => InstallDelegatedSenders(state, Senders, Delegate));
         await using FrameTxRevalidationNode node = await CreateNode(chain, SelfPayingTxs(Senders));
 
         int simulations = await node.Next(state => Apply(touch, state, Delegate));
@@ -73,7 +73,7 @@ public class FrameTxCodeDependencyRevalidationTests
     [Test]
     public async Task Changing_the_code_of_a_shared_delegate_simulates_every_dependent_and_evicts_the_invalid([Values] bool stillValid)
     {
-        FrameTxRevalidationChain chain = CreateChain(state => InstallDelegatedSenders(state, Senders, Delegate));
+        using FrameTxRevalidationChain chain = CreateChain(state => InstallDelegatedSenders(state, Senders, Delegate));
         await using FrameTxRevalidationNode node = await CreateNode(chain, SelfPayingTxs(Senders));
 
         int changed = await node.Next(state => SetCode(state, Delegate, stillValid ? [.. Approve(SelfPay), .. Invalid] : Invalid));
@@ -90,7 +90,7 @@ public class FrameTxCodeDependencyRevalidationTests
     [Test]
     public async Task Head_that_changes_the_rules_simulates_every_pending_transaction([Values] bool delegateTouched)
     {
-        FrameTxRevalidationChain chain = CreateChain(static state => InstallDelegatedSenders(state, 3, Delegate, EcRecoverAndApprove), ForkSpec());
+        using FrameTxRevalidationChain chain = CreateChain(static state => InstallDelegatedSenders(state, 3, Delegate, EcRecoverAndApprove), ForkSpec());
         await using FrameTxRevalidationNode node = await CreateNode(chain, SelfPayingTxs(3));
 
         int simulations = await node.Next(state => Apply(Touch.Balance, state, delegateTouched ? Delegate : TestItem.AddressA), timestamp: ForkTimestamp);
@@ -105,7 +105,7 @@ public class FrameTxCodeDependencyRevalidationTests
     [Test]
     public async Task Rule_change_whose_simulation_reached_no_verdict_stays_unjudged([Values] bool carried)
     {
-        FrameTxRevalidationChain chain = CreateChain(static state => InstallDelegatedSenders(state, 1, Delegate, EcRecoverAndApprove), ForkSpec());
+        using FrameTxRevalidationChain chain = CreateChain(static state => InstallDelegatedSenders(state, 1, Delegate, EcRecoverAndApprove), ForkSpec());
         await using FrameTxRevalidationNode node = await CreateNode(chain, new TxPoolConfig { FrameTxRevalidationDeferralBudget = carried ? 1 : 0 }, null,
             FrameTx(Sender(0)));
 
@@ -125,7 +125,7 @@ public class FrameTxCodeDependencyRevalidationTests
     [Test]
     public async Task Reorganisation_back_across_the_fork_requires_another_recheck_when_the_rules_change_again()
     {
-        FrameTxRevalidationChain chain = CreateChain(static state => InstallDelegatedSenders(state, 1, Delegate), ForkSpec());
+        using FrameTxRevalidationChain chain = CreateChain(static state => InstallDelegatedSenders(state, 1, Delegate), ForkSpec());
         await using FrameTxRevalidationNode node = await CreateNode(chain, FrameTx(Sender(0)));
         Block parent = node.Head;
         Block fork = chain.Extend(parent, static state => Apply(Touch.Balance, state, TestItem.AddressA), timestamp: ForkTimestamp);
@@ -146,7 +146,7 @@ public class FrameTxCodeDependencyRevalidationTests
     [Test]
     public async Task Delegate_storage_touch_after_the_fork_simulates_nothing()
     {
-        FrameTxRevalidationChain chain = CreateChain(static state => InstallDelegatedSenders(state, 1, Delegate), ForkSpec());
+        using FrameTxRevalidationChain chain = CreateChain(static state => InstallDelegatedSenders(state, 1, Delegate), ForkSpec());
         await using FrameTxRevalidationNode node = await CreateNode(chain, FrameTx(Sender(0)));
 
         int crossed = await node.Next(static state => Apply(Touch.Balance, state, TestItem.AddressA), timestamp: ForkTimestamp);
@@ -162,7 +162,7 @@ public class FrameTxCodeDependencyRevalidationTests
     [Test]
     public async Task Delegate_that_delegates_or_loses_its_code_invalidates_its_senders([Values] bool delegates)
     {
-        FrameTxRevalidationChain chain = CreateChain(static state =>
+        using FrameTxRevalidationChain chain = CreateChain(static state =>
         {
             InstallDelegatedSenders(state, 2, Delegate);
             SetCode(state, OtherDelegate, Approve(SelfPay));
@@ -181,7 +181,7 @@ public class FrameTxCodeDependencyRevalidationTests
     [Test]
     public async Task Touching_a_delegate_still_evicts_a_transaction_beyond_its_paymasters_width()
     {
-        FrameTxRevalidationChain chain = CreateChain(static state =>
+        using FrameTxRevalidationChain chain = CreateChain(static state =>
         {
             InstallDelegatedSenders(state, 2, Delegate, Approve(FrameFlags.ApproveExecution));
             SetCode(state, Paymaster, Approve(FrameFlags.ApprovePayment));
@@ -207,7 +207,7 @@ public class FrameTxCodeDependencyRevalidationTests
     {
         byte[] code = Prepare.EvmCode.PushData(PrecompiledAddresses.Identity).Op(Instruction.EXTCODEHASH).Op(Instruction.ISZERO)
             .PushData((byte)FrameFlags.ApprovePayment).Op(Instruction.MUL).PushData(0).PushData(0).Op(Instruction.APPROVE).Done;
-        FrameTxRevalidationChain chain = CreateChain(state =>
+        using FrameTxRevalidationChain chain = CreateChain(state =>
         {
             InstallDelegatedSenders(state, 1, Delegate, Approve(FrameFlags.ApproveExecution));
             SetCode(state, Paymaster, code);
@@ -232,7 +232,7 @@ public class FrameTxCodeDependencyRevalidationTests
     {
         byte[] code = Prepare.EvmCode.Op(Instruction.ADDRESS).PushData(Delegate).Op(Instruction.EQ).Op(Instruction.ISZERO)
             .PushData((byte)FrameFlags.ApprovePayment).Op(Instruction.ADD).PushData(0).PushData(0).Op(Instruction.APPROVE).Done;
-        FrameTxRevalidationChain chain = CreateChain(state =>
+        using FrameTxRevalidationChain chain = CreateChain(state =>
         {
             InstallDelegatedSenders(state, 2, Delegate);
             SetCode(state, Delegate, code);
@@ -254,7 +254,7 @@ public class FrameTxCodeDependencyRevalidationTests
     [Test]
     public async Task Delegate_that_also_sends_is_a_dependency_beyond_its_code_only_for_the_transaction_it_sends()
     {
-        FrameTxRevalidationChain chain = CreateChain(static state => InstallDelegatedSenders(state, 1, Delegate, ApproveUnlessLocked));
+        using FrameTxRevalidationChain chain = CreateChain(static state => InstallDelegatedSenders(state, 1, Delegate, ApproveUnlessLocked));
         Transaction sentByDelegate = FrameTx(Delegate);
         Transaction sentThroughDelegate = FrameTx(Sender(0));
         await using FrameTxRevalidationNode node = await CreateNode(chain, sentByDelegate, sentThroughDelegate);
@@ -271,7 +271,7 @@ public class FrameTxCodeDependencyRevalidationTests
     [Test]
     public async Task Sender_that_delegates_elsewhere_follows_the_code_of_its_new_delegate_only()
     {
-        FrameTxRevalidationChain chain = CreateChain(static state =>
+        using FrameTxRevalidationChain chain = CreateChain(static state =>
         {
             InstallDelegatedSenders(state, 1, Delegate);
             SetCode(state, OtherDelegate, Approve(SelfPay));
@@ -293,7 +293,7 @@ public class FrameTxCodeDependencyRevalidationTests
     [Test]
     public async Task Delegate_code_restored_by_a_reorganisation_is_judged_again()
     {
-        FrameTxRevalidationChain chain = CreateChain(static state => InstallDelegatedSenders(state, 1, Delegate));
+        using FrameTxRevalidationChain chain = CreateChain(static state => InstallDelegatedSenders(state, 1, Delegate));
         await using FrameTxRevalidationNode node = await CreateNode(chain, FrameTx(Sender(0)));
         Block parent = node.Head;
         Block changing = chain.Extend(parent, static state => SetCode(state, Delegate, [.. Approve(SelfPay), .. Invalid]));
@@ -314,7 +314,7 @@ public class FrameTxCodeDependencyRevalidationTests
     [Test]
     public async Task Code_changed_between_the_simulation_and_the_indexing_is_not_taken_as_judged([Values] bool atAdmission)
     {
-        FrameTxRevalidationChain chain = CreateChain(static state => InstallDelegatedSenders(state, 1, Delegate));
+        using FrameTxRevalidationChain chain = CreateChain(static state => InstallDelegatedSenders(state, 1, Delegate));
         await using FrameTxRevalidationNode node = await CreateNode(chain, atAdmission ? [] : [FrameTx(Sender(0))]);
         Block judged = atAdmission ? node.Head : chain.Extend(node.Head, static state => SetCode(state, Delegate, [.. Approve(SelfPay), .. Invalid]));
         Block changing = chain.Extend(judged, static state => SetCode(state, Delegate, Invalid));
@@ -334,7 +334,7 @@ public class FrameTxCodeDependencyRevalidationTests
     [Test]
     public async Task Code_change_whose_simulation_reached_no_verdict_stays_unjudged([Values] bool codeDependency, [Values] bool carried)
     {
-        FrameTxRevalidationChain chain = CreateChain(state =>
+        using FrameTxRevalidationChain chain = CreateChain(state =>
         {
             InstallDelegatedSenders(state, 1, Delegate);
             SetCode(state, OtherDelegate, Approve(FrameFlags.ApprovePayment));
@@ -360,7 +360,7 @@ public class FrameTxCodeDependencyRevalidationTests
     [Test]
     public async Task Unjudged_transaction_is_simulated_when_its_delegate_is_touched_and_not_again_once_judged()
     {
-        FrameTxRevalidationChain chain = CreateChain(static state => InstallDelegatedSenders(state, 1, Delegate));
+        using FrameTxRevalidationChain chain = CreateChain(static state => InstallDelegatedSenders(state, 1, Delegate));
         await using FrameTxRevalidationNode node = await CreateNode(chain);
         node.Verdict = FrameTxSimulationResult.Undecided("simulator unavailable");
         Assert.That(node.Pool.SubmitTx(FrameTx(Sender(0)), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
@@ -375,7 +375,7 @@ public class FrameTxCodeDependencyRevalidationTests
     [Test]
     public async Task Touching_a_shared_delegate_that_is_the_beneficiary_simulates_nothing()
     {
-        FrameTxRevalidationChain chain = CreateChain(static state => InstallDelegatedSenders(state, Senders, Delegate));
+        using FrameTxRevalidationChain chain = CreateChain(static state => InstallDelegatedSenders(state, Senders, Delegate));
         await using FrameTxRevalidationNode node = await CreateNode(chain, SelfPayingTxs(Senders));
 
         int simulations = await node.Next(static state => Apply(Touch.Balance, state, Delegate), beneficiary: Delegate);
@@ -390,7 +390,7 @@ public class FrameTxCodeDependencyRevalidationTests
     [Test]
     public async Task Paymaster_cannot_rely_on_warm_access_to_a_helper_that_is_the_beneficiary()
     {
-        FrameTxRevalidationChain chain = CreateChain(static state =>
+        using FrameTxRevalidationChain chain = CreateChain(static state =>
         {
             SetCode(state, Sender(0), Approve(FrameFlags.ApproveExecution));
             InstallHelperPaymaster(state);
@@ -412,7 +412,7 @@ public class FrameTxCodeDependencyRevalidationTests
     [Test]
     public async Task Touching_a_shared_codeless_sponsor_that_stays_solvent_simulates_nothing([Values] Touch touch)
     {
-        FrameTxRevalidationChain chain = CreateSponsoredChain(Senders);
+        using FrameTxRevalidationChain chain = CreateSponsoredChain(Senders);
         await using FrameTxRevalidationNode node = await CreateNode(chain, SponsoredTxs(Senders));
 
         int simulations = await node.Next(state => Apply(touch, state, Sponsor.Address));
@@ -427,7 +427,7 @@ public class FrameTxCodeDependencyRevalidationTests
     [Test]
     public async Task Codeless_sponsor_cannot_pay_with_only_warm_access_gas([Values] bool beneficiary)
     {
-        FrameTxRevalidationChain chain = CreateSponsoredChain(1);
+        using FrameTxRevalidationChain chain = CreateSponsoredChain(1);
         await using FrameTxRevalidationNode node = await CreateNode(chain);
         await node.Next(static state => Apply(Touch.Balance, state, Sponsor.Address), beneficiary: beneficiary ? Sponsor.Address : null);
         Transaction tx = SponsoredTx(Sender(0), paymentGasLimit: 1_000);
@@ -442,7 +442,7 @@ public class FrameTxCodeDependencyRevalidationTests
     [Test]
     public async Task Sponsor_that_gains_approving_code_and_loses_it_is_simulated_on_both_changes()
     {
-        FrameTxRevalidationChain chain = CreateSponsoredChain(1);
+        using FrameTxRevalidationChain chain = CreateSponsoredChain(1);
         await using FrameTxRevalidationNode node = await CreateNode(chain, SponsoredTx(Sender(0)));
 
         int gained = await node.Next(static state =>
@@ -462,7 +462,7 @@ public class FrameTxCodeDependencyRevalidationTests
     [Test]
     public async Task Codeless_sponsor_left_with_less_than_it_holds_reserved_keeps_what_it_covers()
     {
-        FrameTxRevalidationChain chain = CreateSponsoredChain(2);
+        using FrameTxRevalidationChain chain = CreateSponsoredChain(2);
         Transaction[] txs = SponsoredTxs(2);
         await using FrameTxRevalidationNode node = await CreateNode(chain, txs);
         Assert.That(FrameTxValidation.TryCalculateMaxCost(txs[0], chain.Spec, out UInt256 cost), Is.True);
@@ -480,7 +480,7 @@ public class FrameTxCodeDependencyRevalidationTests
     [Test]
     public async Task Codeless_sponsor_that_gains_code_invalidates_what_it_pays_for([Values] bool delegates)
     {
-        FrameTxRevalidationChain chain = CreateSponsoredChain(2);
+        using FrameTxRevalidationChain chain = CreateSponsoredChain(2);
         await using FrameTxRevalidationNode node = await CreateNode(chain, SponsoredTxs(2));
 
         int simulations = await node.Next(state => SetCode(state, Sponsor.Address, delegates ? DelegationTo(OtherDelegate) : Invalid));
@@ -495,7 +495,7 @@ public class FrameTxCodeDependencyRevalidationTests
     [Test]
     public async Task Missing_account_does_not_match_a_zero_code_hash()
     {
-        FrameTxRevalidationChain chain = CreateChain(static state =>
+        using FrameTxRevalidationChain chain = CreateChain(static state =>
         {
             InstallDelegatedSenders(state, 1, Delegate);
             state.CreateAccountIfNotExists(OtherDelegate, 1.Ether);
@@ -512,7 +512,7 @@ public class FrameTxCodeDependencyRevalidationTests
     [Test]
     public async Task Unreadable_delegate_does_not_prevent_inclusion_or_revalidation([Values] bool missingNode)
     {
-        FrameTxRevalidationChain chain = CreateChain(static state => InstallDelegatedSenders(state, 3, Delegate));
+        using FrameTxRevalidationChain chain = CreateChain(static state => InstallDelegatedSenders(state, 3, Delegate));
         ZeroingStateReader stateReader = new(chain.StateManager.GlobalStateReader);
         Transaction[] txs = SelfPayingTxs(3);
         await using FrameTxRevalidationNode node = await CreateNode(chain, new TxPoolConfig(), stateReader, txs);
@@ -533,7 +533,7 @@ public class FrameTxCodeDependencyRevalidationTests
     [Test]
     public async Task First_failed_read_rechecks_the_remaining_touched_dependencies_without_reading_them()
     {
-        FrameTxRevalidationChain chain = CreateChain(static state =>
+        using FrameTxRevalidationChain chain = CreateChain(static state =>
         {
             InstallDelegatedSenders(state, 1, Delegate);
             SetCode(state, OtherDelegate, Approve(SelfPay));
@@ -562,7 +562,7 @@ public class FrameTxCodeDependencyRevalidationTests
     [Test]
     public async Task Incomplete_change_list_simulates_every_pending_transaction()
     {
-        FrameTxRevalidationChain chain = CreateChain(static state => InstallDelegatedSenders(state, 2, Delegate));
+        using FrameTxRevalidationChain chain = CreateChain(static state => InstallDelegatedSenders(state, 2, Delegate));
         await using FrameTxRevalidationNode node = await CreateNode(chain, SelfPayingTxs(2));
         Block block = chain.Extend(node.Head, static state => SetCode(state, Delegate, Invalid));
         block.DisposeAccountChanges();
@@ -579,7 +579,7 @@ public class FrameTxCodeDependencyRevalidationTests
     [Test]
     public async Task Replacement_and_removal_leave_only_the_pooled_transaction_dependent_on_the_delegate()
     {
-        FrameTxRevalidationChain chain = CreateChain(static state => InstallDelegatedSenders(state, 2, Delegate));
+        using FrameTxRevalidationChain chain = CreateChain(static state => InstallDelegatedSenders(state, 2, Delegate));
         Transaction replaced = FrameTx(Sender(0));
         Transaction replacement = FrameTx(Sender(0), feePerGas: 2.GWei);
         Transaction removed = FrameTx(Sender(1));
@@ -615,7 +615,7 @@ public class FrameTxCodeDependencyRevalidationTests
         Address[] everyone = [.. delegates, .. paymasters, helper, paymasterDelegate, Sponsor.Address, UnindexedHelper, HelperPaymaster, .. Enumerable.Range(0, 18).Select(Sender)];
         Address[] beneficiaries = [.. everyone, Address.Zero];
 
-        FrameTxRevalidationChain chain = CreateChain(state =>
+        using FrameTxRevalidationChain chain = CreateChain(state =>
         {
             InstallDelegatedSenders(state, 10, Delegate);
             foreach (Address account in delegates) SetCode(state, account, Approve(SelfPay));

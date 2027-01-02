@@ -31,7 +31,6 @@ using Nethermind.Db.LogIndex;
 using Nethermind.Db.Rocks;
 using Nethermind.Db.Rocks.Config;
 using Nethermind.Db.Rpc;
-using Nethermind.Init;
 using Nethermind.Init.Modules;
 using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Client;
@@ -39,7 +38,6 @@ using Nethermind.Logging;
 using Nethermind.RocksDbBindings;
 using Nethermind.Serialization.Json;
 using Nethermind.State.Flat;
-using Nethermind.State.Flat.Migration;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
@@ -62,7 +60,7 @@ namespace Nethermind.Db.Test
         public void Setup()
         {
             Directory.CreateDirectory(DbPath);
-            _rocksdbConfigFactory = new RocksDbConfigFactory(_dbConfig, new PruningConfig(), new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
+            _rocksdbConfigFactory = new RocksDbConfigFactory(_dbConfig, new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
         }
 
         [Test]
@@ -255,8 +253,8 @@ namespace Nethermind.Db.Test
             if (Directory.Exists(DbPath)) Directory.Delete(DbPath, true);
         }
 
-        [TestCase("State0", true, false, null, false, 262144UL)]
-        [TestCase("State0", false, null, 0UL, false, 0UL)]
+        [TestCase("Flat", true, false, null, false, 262144UL)]
+        [TestCase("Flat", false, null, 0UL, false, 0UL)]
         [TestCase("Flat", true, false, 1048576UL, false, 1048576UL)]
         [TestCase("Blocks", false, null, null, false, 262144UL)]
         [TestCase("Blocks", null, null, null, true, 262144UL)]
@@ -265,11 +263,10 @@ namespace Nethermind.Db.Test
             DbConfig config = new()
             {
                 VerifyChecksum = generic,
-                StateDbVerifyChecksum = prefixed,
                 FlatDbVerifyChecksum = prefixed,
                 ReadAheadSize = readAhead
             };
-            RocksDbConfigFactory factory = new(config, new PruningConfig(), new TestHardwareInfo(), LimboLogs.Instance, validateConfig: false);
+            RocksDbConfigFactory factory = new(config, new TestHardwareInfo(), LimboLogs.Instance, validateConfig: false);
             using DbOnTheRocks db = TestRocksDbFactory.OpenDb(DbPath, GetRocksDbSettings(DbPath, dbName), config, factory, LimboLogs.Instance);
 
             using (Assert.EnterMultipleScope())
@@ -415,7 +412,6 @@ namespace Nethermind.Db.Test
                 .AddSingleton<IInitConfig>(initConfig)
                 .AddSingleton<IReceiptConfig>(receiptConfig)
                 .AddSingleton<ISyncConfig>(syncConfig)
-                .AddSingleton<IPruningConfig>(new PruningConfig())
                 .AddSingleton<IHardwareInfo>(new TestHardwareInfo(1.GiB))
                 .AddSingleton<IFileSystem>(new RealFileSystem())
                 .AddSingleton<ILogManager>(LimboLogs.Instance)
@@ -584,7 +580,7 @@ namespace Nethermind.Db.Test
         {
             IDbConfig config = new DbConfig();
             config.EnableFileWarmer = true;
-            RocksDbConfigFactory configFactory = new(config, new PruningConfig(), new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
+            RocksDbConfigFactory configFactory = new(config, new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
             {
                 using DbOnTheRocks db = TestRocksDbFactory.OpenDb("testFileWarmer", GetRocksDbSettings("testFileWarmer", "FileWarmerTest"), config, configFactory, LimboLogs.Instance);
                 IKeyValueStore asKv = db;
@@ -609,7 +605,7 @@ namespace Nethermind.Db.Test
 
             Action act = () =>
             {
-                RocksDbConfigFactory configFactory = new(config, new PruningConfig(), new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
+                RocksDbConfigFactory configFactory = new(config, new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
                 using DbOnTheRocks _ = TestRocksDbFactory.OpenDb("testFileWarmer", GetRocksDbSettings("testFileWarmer", "FileWarmerTest"), config, configFactory, LimboLogs.Instance);
             };
 
@@ -780,7 +776,6 @@ namespace Nethermind.Db.Test
                 .AddSingleton<IDbConfig>(config)
                 .AddSingleton<IFlatDbConfig>(flatConfig)
                 .AddSingleton<IInitConfig>(initConfig)
-                .AddSingleton<IPruningConfig>(new PruningConfig())
                 .AddSingleton<IHardwareInfo>(new TestHardwareInfo(1.GiB))
                 .AddSingleton<IFileSystem>(new RealFileSystem())
                 .AddSingleton<ILogManager>(LimboLogs.Instance)
@@ -1698,7 +1693,7 @@ namespace Nethermind.Db.Test
         public void Corrupt_marker_on_a_db_with_blob_files_refuses_repair_and_keeps_the_values()
         {
             DbConfig config = new() { AdditionalRocksDbOptions = "enable_blob_files=true;min_blob_size=256;blob_compression_type=kNoCompression;" };
-            RocksDbConfigFactory configFactory = new(config, new PruningConfig(), new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
+            RocksDbConfigFactory configFactory = new(config, new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
             DbSettings settings = GetRocksDbSettings(DbPath, "Blocks");
             byte[] key = [1, 2, 3];
             byte[] value = new byte[4096];
@@ -1717,7 +1712,7 @@ namespace Nethermind.Db.Test
             // A synced node opens the blocks DB with blob writes off (they are on only during bodies sync), so the
             // refusal has to follow the files on disk rather than the options of this start.
             DbConfig restartConfig = new();
-            RocksDbConfigFactory restartConfigFactory = new(restartConfig, new PruningConfig(), new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
+            RocksDbConfigFactory restartConfigFactory = new(restartConfig, new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
             bool didShutDown = false;
             TestRocksDbFactory factory = new(restartConfigFactory, restartConfig, LimboLogs.Instance, DbPath, new RealFileSystem())
             {
@@ -1743,7 +1738,7 @@ namespace Nethermind.Db.Test
         public void Corrupt_marker_on_a_db_without_blob_files_repairs_and_keeps_the_values()
         {
             DbConfig config = new();
-            RocksDbConfigFactory configFactory = new(config, new PruningConfig(), new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
+            RocksDbConfigFactory configFactory = new(config, new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
             DbSettings settings = GetRocksDbSettings(DbPath, "Blocks");
             byte[] key = [1, 2, 3];
             byte[] value = new byte[4096];
@@ -2149,7 +2144,7 @@ namespace Nethermind.Db.Test
             {
                 AdditionalRocksDbOptions = "enable_blob_files=true;min_blob_size=256;blob_file_size=262144;blob_compression_type=kNoCompression;disable_auto_compactions=true;"
             };
-            RocksDbConfigFactory factory = new(config, new PruningConfig(), new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
+            RocksDbConfigFactory factory = new(config, new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
             using DbOnTheRocks db = TestRocksDbFactory.OpenDb(DbPath, GetRocksDbSettings(DbPath, "Blocks"), config, factory, LimboLogs.Instance);
 
             const int heights = 500;
@@ -2378,7 +2373,7 @@ namespace Nethermind.Db.Test
             {
                 AdditionalRocksDbOptions = $"enable_blob_files=true;min_blob_size=256;blob_file_size=262144;blob_compression_type=kNoCompression;disable_auto_compactions={disableAutoCompactions.ToString().ToLowerInvariant()};"
             };
-            RocksDbConfigFactory factory = new(config, new PruningConfig(), new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
+            RocksDbConfigFactory factory = new(config, new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
 
             string plainPath = Path.Combine(DbPath, "plain");
             string blobGcPath = Path.Combine(DbPath, "blobgc");
@@ -2428,7 +2423,7 @@ namespace Nethermind.Db.Test
             {
                 AdditionalRocksDbOptions = "enable_blob_files=true;min_blob_size=256;blob_file_size=262144;disable_auto_compactions=true;"
             };
-            RocksDbConfigFactory factory = new(config, new PruningConfig(), new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
+            RocksDbConfigFactory factory = new(config, new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
 
             const int heights = 500;
             const int retainEvery = 50;
@@ -2581,7 +2576,7 @@ namespace Nethermind.Db.Test
         // the subclass holds its own lease, so disposing it before the instance closes the native database.
         private RocksDbInstance OpenBlocksInstance(DbConfig config, out IRocksDbConfig tableConfig)
         {
-            RocksDbConfigFactory factory = new(config, new PruningConfig(), new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
+            RocksDbConfigFactory factory = new(config, new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
             tableConfig = factory.GetForDatabase("Blocks", null);
             return new TestRocksDbFactory(factory, config, LimboLogs.Instance, DbPath, new RealFileSystem())
                 .Open(GetRocksDbSettings(DbPath, "Blocks"), tableConfig, null);
@@ -2650,7 +2645,7 @@ namespace Nethermind.Db.Test
             [Values(DiagnosticMode.None, DiagnosticMode.ReadOnlyDb, DiagnosticMode.RpcDb)] DiagnosticMode diagnosticMode)
         {
             IDbConfig config = new DbConfig { ReceiptsBlocksDbAdditionalRocksDbOptions = SmallBaseLevelOptions };
-            RocksDbConfigFactory configFactory = new(config, new PruningConfig(), new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
+            RocksDbConfigFactory configFactory = new(config, new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
             using ColumnsDb<ReceiptsColumns> receiptsDb = TestRocksDbFactory.OpenColumnsDb<ReceiptsColumns>(DbPath, GetRocksDbSettings(DbPath, "Receipts"), config, configFactory);
             ColumnDb blocks = (ColumnDb)receiptsDb.GetColumnDb(ReceiptsColumns.Blocks);
 
@@ -2678,13 +2673,13 @@ namespace Nethermind.Db.Test
         // A resync wipe drops each flat column with a range tombstone and gives back only the files it can, so the
         // files it could not give back may lie below that tombstone once compaction moves it out of L0.
         [Test]
-        public void Flat_activation_reads_the_columns_over_a_wipe_tombstone_compacted_above_their_data()
+        public void Flat_ordered_read_handles_a_wipe_tombstone_compacted_above_the_data()
         {
             DbSettings settings = GetRocksDbSettings(DbPath, nameof(DbNames.Flat));
             ColumnsDb<FlatDbColumns> OpenFlat(string accountOptions)
             {
                 IDbConfig config = new DbConfig { FlatAccountDbAdditionalRocksDbOptions = accountOptions };
-                RocksDbConfigFactory configFactory = new(config, new PruningConfig(), new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
+                RocksDbConfigFactory configFactory = new(config, new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
                 return TestRocksDbFactory.OpenColumnsDb<FlatDbColumns>(DbPath, settings, config, configFactory);
             }
 
@@ -2707,18 +2702,10 @@ namespace Nethermind.Db.Test
             ColumnDb accounts = (ColumnDb)flatDb.GetColumnDb(FlatDbColumns.Account);
             CompactRemovedRangeIntoL1(accounts, () => accounts.RemoveRange([], Enumerable.Repeat((byte)0xFF, 64).ToArray()));
 
-            MemDb patriciaState = new();
-            patriciaState.Set([1], [1]);
-            FlatStateActivationPolicy policy = new(new FlatDbConfig { MigrateFromPruningTrieState = true }, new TestHardwareInfo(32.GiB),
-                new Lazy<IColumnsDb<FlatDbColumns>>(flatDb), new Lazy<IDb>(patriciaState), new SyncConfig(), new InitConfig { BaseDbPath = DbPath },
-                new RealFileSystem(), LimboLogs.Instance);
-
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(policy.ShouldTurnOnFlatDb(), Is.True);
-                Assert.That(BasePersistence.ReadMigrationCursor(flatDb.GetColumnDb(FlatDbColumns.Metadata)), Is.EqualTo(MigrationCursor.Start),
-                    "a flat DB whose data was all removed holds no leftover data to refuse the migration over");
-            }
+            Assert.That(
+                accounts.GetAllKeys(ordered: true).FirstOrDefault(),
+                Is.Null,
+                "an ordered first-key read must ignore data covered by the wipe tombstone");
         }
 
         // A base level far smaller than the data pushes it below L1, so the tombstone's own L0 file compacts into L1
@@ -2776,7 +2763,6 @@ namespace Nethermind.Db.Test
                 .AddModule(new DbModule(initConfig, new ReceiptConfig(), new SyncConfig()))
                 .AddSingleton<IDbConfig>(config)
                 .AddSingleton<IInitConfig>(initConfig)
-                .AddSingleton<IPruningConfig>(new PruningConfig())
                 .AddSingleton<IHardwareInfo>(new TestHardwareInfo(1.GiB))
                 .AddSingleton<IFileSystem>(new RealFileSystem())
                 .AddSingleton<ILogManager>(LimboLogs.Instance)
@@ -3032,7 +3018,7 @@ namespace Nethermind.Db.Test
         [SetUp]
         public void Setup()
         {
-            RocksDbConfigFactory rocksdbConfigFactory = new(new DbConfig(), new PruningConfig(), new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
+            RocksDbConfigFactory rocksdbConfigFactory = new(new DbConfig(), new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
 
             if (Directory.Exists(DbPath))
             {
@@ -3078,7 +3064,7 @@ namespace Nethermind.Db.Test
             _db[[1, 2, 3]] = [4, 5, 6];
             AssertCanGetViaAllMethod(_db, [1, 2, 3], [4, 5, 6]);
 
-            _db.Set([2, 3, 4], [5, 6, 7], WriteFlags.LowPriority);
+            _db.Set([2, 3, 4], [5, 6, 7], WriteFlags.DisableWAL);
             AssertCanGetViaAllMethod(_db, [2, 3, 4], [5, 6, 7]);
         }
 
@@ -3774,7 +3760,7 @@ namespace Nethermind.Db.Test
         [Test]
         public void DeadWeight_AgainstARealDatabase_TheAggregatedPropertiesParseAndTheOpenRangeCompactionDigestsTombstones()
         {
-            RocksDbConfigFactory configFactory = new(new DbConfig(), new PruningConfig(), new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
+            RocksDbConfigFactory configFactory = new(new DbConfig(), new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
             using DbOnTheRocks db = TestRocksDbFactory.OpenDb("testDeadWeight", GetRocksDbSettings("testDeadWeight", "DeadWeightTest"), new DbConfig(), configFactory, LimboLogs.Instance);
             IDb store = db;
             byte[] value = new byte[64];

@@ -23,8 +23,6 @@ using Nethermind.Init.Modules;
 using Nethermind.Logging;
 using NUnit.Framework;
 using Testably.Abstractions;
-using Nethermind.Trie.PruningTrieStore.Modules;
-using Nethermind.Trie.PruningTrieStore;
 
 namespace Nethermind.Db.Test;
 
@@ -42,7 +40,6 @@ public class StandardDbInitializerTests
         using IDbProvider dbProvider = await InitializeStandardDb(useReceipts, true, "mem");
         Type receiptsType = GetReceiptsType(useReceipts, typeof(SnapshotableMemColumnsDb<ReceiptsColumns>));
         AssertStandardDbs(dbProvider, typeof(MemDb), receiptsType);
-        Assert.That(dbProvider.StateDb, Is.TypeOf<FullPruningDb>());
     }
 
     [Test]
@@ -51,7 +48,6 @@ public class StandardDbInitializerTests
         using IDbProvider dbProvider = await InitializeStandardDb(useReceipts, false, $"rocks_{useReceipts}");
         Type receiptsType = GetReceiptsType(useReceipts);
         AssertStandardDbs(dbProvider, typeof(DbOnTheRocks), receiptsType);
-        Assert.That(dbProvider.StateDb, Is.TypeOf<FullPruningDb>());
     }
 
     [Test]
@@ -62,18 +58,6 @@ public class StandardDbInitializerTests
         Type receiptsType = GetReceiptsType(useReceipts);
         AssertStandardDbs(dbProvider, typeof(DbOnTheRocks), receiptsType);
         AssertStandardDbs(readonlyDbProvider, typeof(ReadOnlyDb), GetReceiptsType(false));
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(dbProvider.StateDb, Is.TypeOf<FullPruningDb>());
-            Assert.That(((IDbProvider)readonlyDbProvider).StateDb, Is.TypeOf<ReadOnlyDb>());
-        }
-    }
-
-    [Test]
-    public async Task InitializerTests_WithPruning()
-    {
-        using IDbProvider dbProvider = await InitializeStandardDb(false, true, "pruning");
-        Assert.That(dbProvider.StateDb, Is.TypeOf<FullPruningDb>());
     }
 
     // RocksDB repair drops a table it cannot read, which on a block-tree DB leaves blocks below the head missing
@@ -156,8 +140,6 @@ public class StandardDbInitializerTests
             {
                 DownloadReceiptsInFastSync = useReceipts
             }))
-            .AddModule(new PruningTrieStoreModule()) // For the full pruning db
-            .AddSingleton<IPruningConfig>(new PruningConfig())
             .AddSingleton<IDbConfig>(new DbConfig())
             .AddSingleton<IInitConfig>(initConfig)
             .AddSingleton<ILogManager>(LimboLogs.Instance)

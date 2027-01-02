@@ -12,7 +12,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
 using Autofac.Features.AttributeFilters;
-using Nethermind.Api;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Receipts;
@@ -67,32 +66,17 @@ namespace Nethermind.Synchronization.Test;
 /// End to end sync test.
 /// For each configuration, create a server with some spam transactions.
 /// </summary>
-/// <param name="dbMode"></param>
 /// <param name="isPostMerge"></param>
 /// <param name="beforeAmsterdam">Post-merge blocks are stamped before Mainnet's Amsterdam fork, so the chain syncs under the rules Mainnet runs before it.</param>
 [NonParallelizable]
 [TestFixtureSource(nameof(CreateTestCases))]
-public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge, bool beforeAmsterdam)
+public class E2ESyncTests(bool isPostMerge, bool beforeAmsterdam)
 {
-    public enum DbMode
-    {
-        Default,
-        Hash,
-        NoPruning,
-        Flat
-    }
-
     public static IEnumerable<TestFixtureParameters> CreateTestCases()
     {
-        yield return new TestFixtureParameters(DbMode.Default, false, false);
-        yield return new TestFixtureParameters(DbMode.Default, true, false);
-        yield return new TestFixtureParameters(DbMode.Hash, false, false);
-        yield return new TestFixtureParameters(DbMode.Hash, true, false);
-        yield return new TestFixtureParameters(DbMode.NoPruning, false, false);
-        // Keeps a post-merge sync on the fork Mainnet runs until Amsterdam; the other post-merge fixtures run Amsterdam.
-        yield return new TestFixtureParameters(DbMode.NoPruning, true, true);
-        yield return new TestFixtureParameters(DbMode.Flat, false, false);
-        yield return new TestFixtureParameters(DbMode.Flat, true, false);
+        yield return new TestFixtureParameters(false, false);
+        yield return new TestFixtureParameters(true, false);
+        yield return new TestFixtureParameters(true, true);
     }
 
     private static readonly TimeSpan SetupTimeout = TimeSpan.FromSeconds(60);
@@ -127,9 +111,10 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge, bool bef
     private const ulong PartialBalSyncHeadPivotDistance = 500;
     private const int BalSyncBuildProgressInterval = 1_000;
     private const int BalSyncVerificationProgressInterval = 3_000;
-    private static readonly DateTime PostMergeStartTime = new(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-    private static readonly ulong PostMergeStartTimestamp = (ulong)PostMergeStartTime.Subtract(DateTime.UnixEpoch).TotalSeconds;
+    private static readonly DateTime DefaultPostMergeStartTime = new(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc);
     private static readonly DateTime PreAmsterdamStartTime = new(2026, 6, 1, 0, 0, 0, DateTimeKind.Utc);
+
+    private DateTime FixturePostMergeStartTime => beforeAmsterdam ? PreAmsterdamStartTime : DefaultPostMergeStartTime;
 
     private static int _nextPortNumber = 30_000;
     private IContainer _server = null!;
@@ -251,13 +236,9 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge, bool bef
     /// <summary>
     /// Common code for all node
     /// </summary>
-    private Task<IContainer> CreateNode(PrivateKey nodeKey, Func<IConfigProvider, ChainSpec, Task> configurer, PrivateKey? fundedAccountKey = null) =>
-        CreateNode(nodeKey, configurer, dbMode, fundedAccountKey);
-
     private async Task<IContainer> CreateNode(
         PrivateKey nodeKey,
         Func<IConfigProvider, ChainSpec, Task> configurer,
-        DbMode dbModeOverride,
         PrivateKey? fundedAccountKey = null)
     {
         IConfigProvider configProvider = new ConfigProvider();
@@ -313,37 +294,12 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge, bool bef
 
         await configurer(configProvider, spec);
 
-        // Flat storage is on by default, so only the Flat mode keeps it; the other modes cover the Patricia trie.
-        configProvider.GetConfig<IFlatDbConfig>().Enabled = dbModeOverride == DbMode.Flat;
-
-        switch (dbModeOverride)
-        {
-            case DbMode.Default:
-                // Um... nothing?
-                break;
-            case DbMode.Hash:
-                {
-                    IInitConfig initConfig = configProvider.GetConfig<IInitConfig>();
-                    initConfig.StateDbKeyScheme = INodeStorage.KeyScheme.Hash;
-                    break;
-                }
-            case DbMode.NoPruning:
-                {
-                    IPruningConfig pruningConfig = configProvider.GetConfig<IPruningConfig>();
-                    pruningConfig.Mode = PruningMode.None;
-                    break;
-                }
-            case DbMode.Flat:
-                {
-                    IFlatDbConfig flatDbConfig = configProvider.GetConfig<IFlatDbConfig>();
-                    flatDbConfig.VerifyWithTrie = true;
-                    break;
-                }
-        }
+        IFlatDbConfig flatDbConfig = configProvider.GetConfig<IFlatDbConfig>();
+        flatDbConfig.VerifyWithTrie = true;
 
         ContainerBuilder builder = new ContainerBuilder()
             .AddModule(new PseudoNethermindModule(spec, configProvider, LimboLogs.Instance))
-            .AddModule(new TestEnvironmentModule(nodeKey, $"{nameof(E2ESyncTests)} {dbMode} {isPostMerge} {beforeAmsterdam}"))
+            .AddModule(new TestEnvironmentModule(nodeKey, $"{nameof(E2ESyncTests)} {isPostMerge} {beforeAmsterdam}"))
             .AddSingleton<IDisconnectsAnalyzer, ImmediateDisconnectFailure>()
             .AddSingleton<SyncTestContext>()
             .AddSingleton<ITestEnv, PreMergeTestEnv>()
@@ -354,7 +310,7 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge, bool bef
         if (isPostMerge)
         {
             // Activate configured mainnet future EIP
-            ManualTimestamper timestamper = new(beforeAmsterdam ? PreAmsterdamStartTime : PostMergeStartTime);
+            ManualTimestamper timestamper = new(FixturePostMergeStartTime);
             builder
                 .AddModule(new TestMergeModule())
                 .AddSingleton<ManualTimestamper>(timestamper) // Used by test code
@@ -397,11 +353,12 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge, bool bef
         spec.Genesis.Header.BlockAccessListHash = Keccak.OfAnEmptySequenceRlp;
     }
 
-    private static void EnableBlockAccessListsAtBlock(ChainSpec spec, ulong activationBlockNumber)
+    private void EnableBlockAccessListsAtBlock(ChainSpec spec, ulong activationBlockNumber)
     {
         ArgumentNullException.ThrowIfNull(spec);
         MoveBlockTransitionsToGenesis(spec);
-        spec.Parameters.Eip7928TransitionTimestamp = PostMergeStartTimestamp + activationBlockNumber;
+        spec.Parameters.Eip7928TransitionTimestamp =
+            (ulong)FixturePostMergeStartTime.Subtract(DateTime.UnixEpoch).TotalSeconds + activationBlockNumber;
         spec.Genesis!.Header.BlockAccessListHash = null;
     }
 
@@ -555,7 +512,7 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge, bool bef
     [Category("Flaky"), Retry(2)]
     public async Task ForkchoiceUpdated_head_on_top_of_a_block_left_unprocessed_is_processed_by_sync()
     {
-        if (!isPostMerge || dbMode != DbMode.Default)
+        if (!isPostMerge)
         {
             Assert.Ignore("Engine API recovery is covered on the default post-merge fixture.");
         }
@@ -672,12 +629,7 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge, bool bef
 
     [Test]
     [Category("Flaky"), Retry(2)]
-    public async Task SnapSync()
-    {
-        if (dbMode == DbMode.Hash) Assert.Ignore("Hash db does not support snap sync");
-
-        await RunWithTimeout(SnapSyncTestTimeout, RunSnapSyncOnce);
-    }
+    public async Task SnapSync() => await RunWithTimeout(SnapSyncTestTimeout, RunSnapSyncOnce);
 
     // Unwindowed history after a snap sync has no fallback to the live state, so the pivot's whole state is written as
     // rows in the background. The every-block walk then rebuilds the state root of every block from those rows and
@@ -686,7 +638,7 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge, bool bef
     [Category("Flaky"), Retry(2)]
     public async Task SnapSync_with_unwindowed_history_writes_the_pivot_state_as_rows_that_rebuild_the_headers()
     {
-        if (!isPostMerge || dbMode != DbMode.Flat) Assert.Ignore("Unwindowed history at a snap pivot is a flat post-merge feature.");
+        if (!isPostMerge) Assert.Ignore("Unwindowed history at a snap pivot is a flat post-merge feature.");
 
         await RunWithTimeout(PivotHistoryTestTimeout, async cancellationToken =>
         {
@@ -746,7 +698,6 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge, bool bef
     [TestCaseSource(nameof(StressIterations))]
     public async Task SnapSync_StressRepro(int iteration)
     {
-        if (dbMode != DbMode.Flat) Assert.Ignore("Stress repro only targets the Flat dbMode where the flake was observed");
         _ = iteration; // index is purely to give NUnit a unique case per attempt
 
         await RunWithTimeout(SnapSyncTestTimeout, RunSnapSyncOnce);
@@ -777,7 +728,7 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge, bool bef
     [Test]
     public async Task Cancellation_diagnostic_survives_cleanup([Values] bool serverSetup, [Values] bool failDisposal)
     {
-        if (!isPostMerge || dbMode != DbMode.Default)
+        if (!isPostMerge)
             Assert.Ignore("Timeout diagnostics are exercised on the default post-merge fixture.");
 
         using StringWriter output = new();
@@ -827,7 +778,7 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge, bool bef
     [Category("Flaky"), Retry(2)]
     public async Task FastSync_downloads_block_access_lists_over_eth71()
     {
-        if (!isPostMerge || dbMode != DbMode.Default)
+        if (!isPostMerge)
         {
             Assert.Ignore("BAL sync regression is only executed for the default post-merge fixture.");
         }
@@ -881,7 +832,7 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge, bool bef
     [Category("Flaky"), Retry(2)]
     public async Task FullSync_catches_up_finalized_blocks_from_block_access_lists()
     {
-        if (!isPostMerge || dbMode is not (DbMode.Default or DbMode.Flat))
+        if (!isPostMerge)
         {
             Assert.Ignore("Finalized BAL catch-up is covered on the post-merge trie and flat fixtures.");
         }
@@ -934,38 +885,9 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge, bool bef
 
     [Test]
     [Category("Flaky"), Retry(2)]
-    public async Task SnapSync_HalfPathServer_HashClient()
-    {
-        if (dbMode != DbMode.Default) Assert.Ignore("This test only runs on the Default (HalfPath) server fixture");
-
-        await RunWithTimeout(TestTimeout, async cancellationToken =>
-        {
-            PrivateKey clientKey = TestItem.PrivateKeyD;
-            await using IContainer client = await CreateNode(clientKey, async (cfg, spec) =>
-            {
-                SyncConfig syncConfig = (SyncConfig)cfg.GetConfig<ISyncConfig>();
-                syncConfig.FastSync = true;
-                syncConfig.SnapSync = true;
-
-                await SetPivot(syncConfig, cancellationToken);
-
-                INetworkConfig networkConfig = cfg.GetConfig<INetworkConfig>();
-                networkConfig.P2PPort = AllocatePort();
-                networkConfig.FilterPeersByRecentIp = false;
-                networkConfig.FilterDiscoveryNodesByRecentIp = false;
-            }, DbMode.Hash);
-
-            SyncTestContext clientContext = client.Resolve<SyncTestContext>();
-            await clientContext.SyncFromServer(_server, cancellationToken);
-            clientContext.VerifyDeployedCodeWith(_server, cancellationToken);
-        });
-    }
-
-    [Test]
-    [Category("Flaky"), Retry(2)]
     public async Task FastSync_skips_pre_eip7928_block_access_lists_over_eth71()
     {
-        if (!isPostMerge || dbMode != DbMode.Default)
+        if (!isPostMerge)
         {
             Assert.Ignore("BAL sync regression is only executed for the default post-merge fixture.");
         }

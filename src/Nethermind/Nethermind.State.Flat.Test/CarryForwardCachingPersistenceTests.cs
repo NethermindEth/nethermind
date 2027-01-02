@@ -160,7 +160,7 @@ public class CarryForwardCachingPersistenceTests
         Directory.CreateDirectory(path);
         DbConfig config = new();
         using HyperClockCacheWrapper blockCache = new();
-        RocksDbConfigFactory options = new(config, new PruningConfig(), new TestHardwareInfo(), LimboLogs.Instance, validateConfig: false);
+        RocksDbConfigFactory options = new(config, new TestHardwareInfo(), LimboLogs.Instance, validateConfig: false);
         RocksDbFactory factory = new(options, config, blockCache, new RealFileSystem(), LimboLogs.Instance, path);
         using IColumnsDb<FlatDbColumns> db = factory.CreateColumnsDb<FlatDbColumns>(new DbSettings(DbNames.Flat, path) { DeleteOnStart = true });
         InterfaceLogger logger = Substitute.For<InterfaceLogger>();

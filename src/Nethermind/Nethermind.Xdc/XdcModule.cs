@@ -90,6 +90,7 @@ public class XdcModule : Module
                 IMasternodeVotingContract,
                 ISpecProvider,
                 IReadOnlyTxProcessingEnvFactory>(CreateVotingContract)
+            .AddSingleton<XdcSyncReadOnlyTxProcessingEnvFactory>()
             .AddSingleton<IMintedRecordContract, MintedRecordContract>()
 
             // sealer

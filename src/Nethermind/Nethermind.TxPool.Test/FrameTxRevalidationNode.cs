@@ -7,6 +7,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Spec;
 using Nethermind.Consensus.Comparers;
@@ -17,7 +18,6 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
-using Nethermind.Core.Test.Db;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Crypto;
 using Nethermind.Evm;
@@ -29,23 +29,35 @@ using Nethermind.State;
 namespace Nethermind.TxPool.Test;
 
 /// <summary>Blocks over a real state, each naming the accounts it touched as block processing does.</summary>
-internal sealed class FrameTxRevalidationChain
+internal sealed class FrameTxRevalidationChain : IDisposable
 {
     private readonly IWorldState _state;
+    private readonly IContainer _container;
+    private readonly TestStateHeaderProvider _stateHeaderProvider = new();
     private readonly Dictionary<Hash256, Block> _byHash = [];
     private ushort _blocks;
 
     public FrameTxRevalidationChain(ISpecProvider specProvider, Action<IWorldState> genesis)
     {
         SpecProvider = specProvider;
-        StateManager = TestWorldStateFactory.CreateWorldStateManagerForTest(TestMemDbProvider.Init(), LimboLogs.Instance);
-        _state = new WorldState(StateManager.GlobalWorldState, LimboLogs.Instance);
-        Genesis = Extend(null, genesis);
+        (IWorldStateScopeProvider scopeProvider, IContainer container) = TestWorldStateFactory.CreateFlatScopeProvider(_stateHeaderProvider);
+        _container = container;
+        try
+        {
+            StateManager = _container.Resolve<IWorldStateManager>();
+            _state = new WorldState(scopeProvider, LimboLogs.Instance);
+            Genesis = Extend(null, genesis);
+        }
+        catch
+        {
+            _container.Dispose();
+            throw;
+        }
     }
 
     public ISpecProvider SpecProvider { get; }
     public IReleaseSpec Spec => SpecProvider.GenesisSpec;
-    public WorldStateManager StateManager { get; }
+    public IWorldStateManager StateManager { get; }
     public Block Genesis { get; }
 
     /// <summary>The block <paramref name="block"/> extends.</summary>
@@ -66,8 +78,11 @@ internal sealed class FrameTxRevalidationChain
         Block result = block.TestObject;
         result.AccountChanges = _state.GetAccountChanges();
         _byHash[result.Hash!] = result;
+        _stateHeaderProvider.Add(result.Header);
         return result;
     }
+
+    public void Dispose() => _container.Dispose();
 }
 
 /// <summary>A pool that simulates validation prefixes with the production simulator over a <see cref="FrameTxRevalidationChain"/>.</summary>
@@ -186,14 +201,25 @@ internal sealed class FrameTxRevalidationNode : IAsyncDisposable
 
         private sealed class Source : IReadOnlyTxProcessorSource
         {
+            private readonly IWorldStateScopeProvider _scopeProvider;
             private readonly IWorldState _state;
             private readonly ITransactionProcessor _processor;
 
             public Source(FrameTxRevalidationChain chain)
             {
-                _state = new WorldState(chain.StateManager.CreateResettableWorldState(), LimboLogs.Instance);
-                EthereumVirtualMachine virtualMachine = new(new TestBlockhashProvider(chain.SpecProvider), chain.SpecProvider, LimboLogs.Instance);
-                _processor = new EthereumTransactionProcessor(BlobBaseFeeCalculator.Instance, chain.SpecProvider, _state, virtualMachine, new EthereumCodeInfoRepository(_state), LimboLogs.Instance);
+                IWorldStateScopeProvider scopeProvider = chain.StateManager.CreateResettableWorldState();
+                try
+                {
+                    _scopeProvider = scopeProvider;
+                    _state = new WorldState(scopeProvider, LimboLogs.Instance);
+                    EthereumVirtualMachine virtualMachine = new(new TestBlockhashProvider(chain.SpecProvider), chain.SpecProvider, LimboLogs.Instance);
+                    _processor = new EthereumTransactionProcessor(BlobBaseFeeCalculator.Instance, chain.SpecProvider, _state, virtualMachine, new EthereumCodeInfoRepository(_state), LimboLogs.Instance);
+                }
+                catch
+                {
+                    (scopeProvider as IDisposable)?.Dispose();
+                    throw;
+                }
             }
 
             public bool TryBuild(BlockHeader? baseBlock, [NotNullWhen(true)] out IReadOnlyTxProcessingScope? scope)
@@ -204,7 +230,7 @@ internal sealed class FrameTxRevalidationNode : IAsyncDisposable
 
             public bool TryBuildAtTarget(BlockHeader targetBlock, [NotNullWhen(true)] out IReadOnlyTxProcessingScope? scope) => throw new NotSupportedException();
 
-            public void Dispose() { }
+            public void Dispose() => (_scopeProvider as IDisposable)?.Dispose();
         }
 
         private sealed class Scope(ITransactionProcessor transactionProcessor, IWorldState worldState, IDisposable closer) : IReadOnlyTxProcessingScope

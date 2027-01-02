@@ -38,7 +38,7 @@ public class RecreateStateFromAccountRangesTests
     private ContainerBuilder CreateContainerBuilder() =>
         new ContainerBuilder()
             .AddModule(new TestSynchronizerModule(new TestSyncConfig()))
-            .AddSingleton<ISnapTestHelper, PatriciaSnapTestHelper>()
+            .AddSingleton<ISnapTestHelper, FlatSnapTestHelper>()
             ;
 
     private IContainer CreateContainer() =>
@@ -61,7 +61,7 @@ public class RecreateStateFromAccountRangesTests
         byte[][] lastProof = CreateProofForPath(TestItem.Tree.AccountsWithPaths[5].Path.Bytes);
 
         MemDb db = new();
-        IScopedTrieStore store = new RawScopedTrieStore(db);
+        IScopedTrieStore store = new RawScopedTrieStore(new TestNodeStorage(db));
         StateTree tree = new(store, LimboLogs.Instance);
 
         IList<TrieNode> nodes = [];
@@ -371,8 +371,11 @@ public class RecreateStateFromAccountRangesTests
 
         bool HasMoreChildren(ValueHash256 limitHash)
         {
-            (AddRangeResult _, bool moreChildrenToRight, IList<PathWithAccount> _, IList<ValueHash256> _, Hash256 _) =
+            (AddRangeResult _, bool moreChildrenToRight, ArrayPoolList<PathWithAccount> accountsWithStorage,
+                ArrayPoolList<ValueHash256> codeHashes, Hash256 _) =
                 SnapProviderHelper.AddAccountRange(factory, 0, rootHash, Keccak.Zero, limitHash.ToCommitment(), receiptAccounts, proofs);
+            accountsWithStorage?.Dispose();
+            codeHashes?.Dispose();
             return moreChildrenToRight;
         }
 
@@ -423,8 +426,11 @@ public class RecreateStateFromAccountRangesTests
 
         bool HasMoreChildren(ValueHash256 limitHash)
         {
-            (AddRangeResult _, bool moreChildrenToRight, IList<PathWithAccount> _, IList<ValueHash256> _, Hash256 _) =
+            (AddRangeResult _, bool moreChildrenToRight, ArrayPoolList<PathWithAccount> accountsWithStorage,
+                ArrayPoolList<ValueHash256> codeHashes, Hash256 _) =
                 SnapProviderHelper.AddAccountRange(factory, 0, rootHash, Keccak.Zero, limitHash.ToCommitment(), receiptAccounts, proofs);
+            accountsWithStorage?.Dispose();
+            codeHashes?.Dispose();
             return moreChildrenToRight;
         }
 
@@ -474,16 +480,21 @@ public class RecreateStateFromAccountRangesTests
         byte[][] firstProof = CreateProofForPath(Keccak.Zero.Bytes, inputTree);
         byte[][] lastProof = CreateProofForPath(firstHalf[^1].Path.Bytes, inputTree);
 
-        (AddRangeResult result1, bool _, IList<PathWithAccount> _, IList<ValueHash256> _, Hash256 _) =
+        (AddRangeResult result1, bool _, ArrayPoolList<PathWithAccount> accountsWithStorage,
+            ArrayPoolList<ValueHash256> codeHashes, Hash256 _) =
             SnapProviderHelper.AddAccountRange(factory, 0, rootHash, Keccak.Zero, Keccak.MaxValue, firstHalf, new ByteArrayListAdapter(new ArrayPoolList<byte[]>(firstProof.Length + lastProof.Length, firstProof.Concat(lastProof))));
+        accountsWithStorage?.Dispose();
+        codeHashes?.Dispose();
 
         // Add second half — boundary proof contains leaf nodes from first range's edge
         PathWithAccount[] secondHalf = allAccounts.GetRange(50, 50).ToArray();
         firstProof = CreateProofForPath(secondHalf[0].Path.Bytes, inputTree);
         lastProof = CreateProofForPath(secondHalf[^1].Path.Bytes, inputTree);
 
-        (AddRangeResult result2, bool _, IList<PathWithAccount> _, IList<ValueHash256> _, Hash256 _) =
+        (AddRangeResult result2, bool _, accountsWithStorage, codeHashes, Hash256 _) =
             SnapProviderHelper.AddAccountRange(factory, 0, rootHash, secondHalf[0].Path, Keccak.MaxValue, secondHalf, new ByteArrayListAdapter(new ArrayPoolList<byte[]>(firstProof.Length + lastProof.Length, firstProof.Concat(lastProof))));
+        accountsWithStorage?.Dispose();
+        codeHashes?.Dispose();
 
         // Root hash verification inside AddAccountRange validates that the keccak-only leaf
         // reference produces a correct root hash — if leaves were handled incorrectly,
@@ -525,8 +536,11 @@ public class RecreateStateFromAccountRangesTests
         ISnapTrieFactory factory = container.Resolve<ISnapTrieFactory>();
 
         // The range starts at midpoint — extension nodes for subtrees before this should be skipped
-        (AddRangeResult result, bool _, IList<PathWithAccount> _, IList<ValueHash256> _, Hash256 _) =
+        (AddRangeResult result, bool _, ArrayPoolList<PathWithAccount> accountsWithStorage,
+            ArrayPoolList<ValueHash256> codeHashes, Hash256 _) =
             SnapProviderHelper.AddAccountRange(factory, 0, rootHash, rangeAccounts[0].Path, Keccak.MaxValue, rangeAccounts, new ByteArrayListAdapter(new ArrayPoolList<byte[]>(proofs.Length, proofs)));
+        accountsWithStorage?.Dispose();
+        codeHashes?.Dispose();
 
         Assert.That(result, Is.EqualTo(AddRangeResult.OK));
     }
@@ -565,8 +579,11 @@ public class RecreateStateFromAccountRangesTests
             byte[][] firstProof = CreateProofForPath(r == 0 ? Keccak.Zero.Bytes : chunk[0].Path.Bytes, inputTree);
             byte[][] lastProof = CreateProofForPath(chunk[^1].Path.Bytes, inputTree);
 
-            (results[r], bool _, IList<PathWithAccount> _, IList<ValueHash256> _, Hash256 _) =
+            (results[r], bool _, ArrayPoolList<PathWithAccount> accountsWithStorage,
+                ArrayPoolList<ValueHash256> codeHashes, Hash256 _) =
                 SnapProviderHelper.AddAccountRange(factory, 0, rootHash, startHash.ToCommitment(), Keccak.MaxValue, chunk, new ByteArrayListAdapter(new ArrayPoolList<byte[]>(firstProof.Length + lastProof.Length, firstProof.Concat(lastProof))));
+            accountsWithStorage?.Dispose();
+            codeHashes?.Dispose();
         }
 
         foreach (AddRangeResult result in results)

@@ -59,6 +59,17 @@ tests.Case("nethermind receipt tx hash default yields to environment and CLI ove
     var arguments = NodeConfiguration.Arguments((name, fallback) => values.GetValueOrDefault(name, fallback));
     RpcScriptTests.Assert(arguments[^1] == "--Receipt.StoreTxHashes=true", "explicit CLI receipt setting was not kept last");
 });
+tests.Case("nethermind pruning mode is opt-in and explicit flags append", () =>
+{
+    var values = new Dictionary<string, string>(StringComparer.Ordinal) { ["CLIENT"] = "nethermind" };
+    var defaultArguments = NodeConfiguration.Arguments((name, fallback) => values.GetValueOrDefault(name, fallback));
+    RpcScriptTests.Assert(!defaultArguments.Any(argument => argument.StartsWith("--Pruning.Mode=", StringComparison.Ordinal)), "default pruning mode was injected");
+
+    values["ADDITIONAL_FLAGS"] = "--Pruning.Mode=None --FlatDb.HistoryEnabled=true";
+    var explicitArguments = NodeConfiguration.Arguments((name, fallback) => values.GetValueOrDefault(name, fallback));
+    RpcScriptTests.Assert(explicitArguments.Count(argument => argument == "--Pruning.Mode=None") == 1, "explicit legacy pruning mode was not passed through once");
+    RpcScriptTests.Assert(explicitArguments[^2..].SequenceEqual(["--Pruning.Mode=None", "--FlatDb.HistoryEnabled=true"]), "explicit flags were not appended as supplied");
+});
 tests.Case("explicit empty rates and tracer survive defaults", () =>
 {
     var values = EnvironmentValues(); values["CORPUS_TRACER"] = "";

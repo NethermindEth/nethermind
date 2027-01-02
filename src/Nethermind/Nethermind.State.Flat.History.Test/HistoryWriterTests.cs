@@ -29,6 +29,7 @@ using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.PersistedSnapshots;
 using Nethermind.State.Flat.Test;
+using Nethermind.Trie;
 using Nethermind.Trie.Pruning;
 using System.IO;
 using System.IO.Abstractions;
@@ -1581,12 +1582,12 @@ public class HistoryWriterTests
     // Selects flat on the existing flat state of _db, as at a restart; the patricia database is never opened then.
     private FlatStateActivationPolicy ActiveFlatPolicy() =>
         new(
-            new FlatDbConfig { Enabled = true },
+            new Lazy<IFlatDbConfig>(() => new FlatDbConfig { Enabled = true }),
+            new InitConfig { BaseDbPath = "/data" },
+            new SyncConfig(),
             new TestHardwareInfo(32L * 1024 * 1024 * 1024),
             new Lazy<IColumnsDb<FlatDbColumns>>(_db),
-            new Lazy<IDb>(Substitute.For<IDb>()),
-            new SyncConfig(),
-            new InitConfig { BaseDbPath = "/data" },
+            new Lazy<IDbFactory>(() => Substitute.For<IDbFactory>()),
             Substitute.For<IFileSystem>(),
             LimboLogs.Instance);
 
@@ -2243,7 +2244,7 @@ public class HistoryWriterTests
         CommitBlock(1, 2, accountChanges: [(AddrA, accountA), (AddrB, accountB)]);
         _writer.CaptureUpTo(StateAt(2), _repository, CancellationToken.None);
 
-        StateTree expected = new(new RawScopedTrieStore(new MemDb()), LimboLogs.Instance);
+        StateTree expected = new(new RawScopedTrieStore(new MemoryNodeStorage()), LimboLogs.Instance);
         expected.Set(AddrA, accountA);
         expected.Set(AddrB, accountB);
         expected.UpdateRootHash();
@@ -2254,7 +2255,7 @@ public class HistoryWriterTests
                 "an account row has to carry the whole trie path, otherwise a scan of the column cannot place its leaf and no root can be rebuilt from history");
         }
 
-        StateTree rebuilt = new(new RawScopedTrieStore(new MemDb()), LimboLogs.Instance);
+        StateTree rebuilt = new(new RawScopedTrieStore(new MemoryNodeStorage()), LimboLogs.Instance);
         foreach (Address address in new[] { AddrA, AddrB })
         {
             Assert.That(_reader.TryGetAccount(2, address, out AccountStruct account), Is.True,

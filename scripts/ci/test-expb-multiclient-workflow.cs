@@ -73,6 +73,12 @@ foreach (var arch in new[] { "amd64", "arm64" })
     });
 foreach (var (client, key, value, message) in new[] { ("reth", "DISPATCH_STATE_LAYOUT", "halfpath", "requires state_layout=flat"), ("geth", "DISPATCH_STATE_LAYOUT", "halfpath", "requires state_layout=flat"), ("geth", "DISPATCH_ARCH", "arm64", "client=geth requires arch=amd64"), ("reth", "DISPATCH_PAYLOAD_SET", "realblocks", "payload_set=fusaka only"), ("reth", "DISPATCH_DOCKER_IMAGES", "", "requires explicit docker_images") })
     tests.Case($"reject {client} {key}={value}", () => { var result = Resolve(("DISPATCH_CLIENT", client), (key, value)); Require(result.Code != 0, "unsupported client configuration accepted"); Contains(result.Log, message); });
+tests.Case("reject Nethermind halfpath layout", () =>
+{
+    var result = Resolve(("DISPATCH_STATE_LAYOUT", "halfpath"));
+    Require(result.Code != 0, "unsupported state layout accepted");
+    Contains(result.Log, "Only the FlatDB state layout is supported.");
+});
 foreach (var eventName in new[] { "push", "pull_request" })
     tests.Case("automated cells " + eventName, () =>
     {

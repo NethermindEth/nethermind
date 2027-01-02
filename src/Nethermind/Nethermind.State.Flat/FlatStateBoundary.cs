@@ -17,8 +17,6 @@ namespace Nethermind.State.Flat;
 /// </remarks>
 public class FlatStateBoundary(IPersistence persistence) : IStateBoundary
 {
-    public ulong? RetentionWindowBlocks => null;
-
     public ulong? OldestStateBlock => CurrentPersistedState()?.BlockNumber;
 
     public ulong? BestPersistedState => CurrentPersistedState()?.BlockNumber;

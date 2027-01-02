@@ -132,14 +132,8 @@ public class FlatReadOnlyTrieStoreTests
     }
 
     [Test]
-    public void BeginCommit_ReturnsNullCommitter_NoOps()
-    {
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(_store.BeginBlockCommit(1), Is.Not.Null);
-            Assert.That(_store.BeginCommit(null, null, WriteFlags.None), Is.Not.Null);
-        }
-    }
+    public void BeginCommit_ReturnsNullCommitter_NoOps() =>
+        Assert.That(_store.BeginCommit(null, null, WriteFlags.None), Is.Not.Null);
 
     [Test]
     public void GetTrieStore_ReturnsScopedAdapter()

@@ -58,7 +58,7 @@ public sealed class HistoryWriter : IFlatPersistenceCaptureHook, IStateHistoryCa
     // further captures would only write rows above a gap no read can cross, so skip them until restart.
     private volatile bool _permanentGapDetected;
     private int _consecutiveCaptureFailures;
-    // Config cannot prove the hook is wired (a patricia backend constructs this writer but never invokes it).
+    // Config cannot prove that the persistence hook is wired until the first capture succeeds.
     private volatile bool _captureProven;
 
     private readonly byte _formatVersion;
@@ -296,7 +296,7 @@ public sealed class HistoryWriter : IFlatPersistenceCaptureHook, IStateHistoryCa
     }
 
     /// <summary>Capture runs before every flat persist, so a flat state persisted above the watermark means history was
-    /// turned on after the node synced without it (for example by <c>Pruning.Mode=None</c> on an upgraded node). The
+    /// turned on after the node synced without it (for example by <c>FlatDb.HistoryEnabled=true</c> on an upgraded node). The
     /// blocks between are gone, and the first walk could only fail with a vaguer reason, so say why now.</summary>
     /// <remarks>Not a gap: no persisted state yet, a state at genesis (seeded, or captured by the walk), a wipe for a
     /// resync, a pivot image still being written, or a state below a since-block floor, where the watermark follows the
@@ -315,7 +315,7 @@ public sealed class HistoryWriter : IFlatPersistenceCaptureHook, IStateHistoryCa
         DisableCapture(
             $"Flat history cannot follow this node: the flat state is persisted at block {persisted.BlockNumber}, but history is captured " +
             $"{(hasWatermark ? $"only up to block {watermark}" : "for no block")}, and the blocks between are no longer available. This happens " +
-            "when history is turned on, for example by Pruning.Mode=None, on a node that synced without it. As-of reads report no history. " +
+            "when history is turned on, for example by FlatDb.HistoryEnabled=true, on a node that synced without it. As-of reads report no history. " +
             "To keep history, wipe the flat and flatHistory databases and sync again.");
     }
 

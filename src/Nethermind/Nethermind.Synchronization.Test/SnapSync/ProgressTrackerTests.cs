@@ -26,7 +26,6 @@ using NUnit.Framework;
 using Autofac;
 using Nethermind.Db;
 using Nethermind.State;
-using Nethermind.State.SnapServer;
 using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
 using Nethermind.Stats.Model;
@@ -48,11 +47,8 @@ public class ProgressTrackerTests
         using MemDb db = new();
         TestRawTrieStore store = new(db);
         StateTree state = new(store, LimboLogs.Instance);
-        using (store.BeginBlockCommit(1))
-        {
-            foreach (PathWithAccount account in source.Accounts) state.Set(account.Path, account.Account.ToAccount());
-            state.Commit();
-        }
+        foreach (PathWithAccount account in source.Accounts) state.Set(account.Path, account.Account.ToAccount());
+        state.Commit();
         using IContainer container = CreateContainer(root: state.RootHash);
         ProgressTracker tracker = container.Resolve<ProgressTracker>();
         SnapProvider provider = container.Resolve<SnapProvider>();
@@ -1080,12 +1076,9 @@ public class ProgressTrackerTests
         using MemDb serverDb = new();
         TestRawTrieStore store = new(serverDb);
         StateTree source = new(store, LimboLogs.Instance);
-        using (store.BeginBlockCommit(1))
-        {
-            foreach (PathWithAccount account in request.Accounts) source.Set(account.Path, account.Account.ToAccount());
-            source.Commit();
-        }
-        SnapStateServer server = new(store.AsReadOnly(), LimboLogs.Instance);
+        foreach (PathWithAccount account in request.Accounts) source.Set(account.Path, account.Account.ToAccount());
+        source.Commit();
+        TestTrieSnapStateServer server = new(store, LimboLogs.Instance);
         using IContainer container = CreateContainer(root: source.RootHash);
         ProgressTracker tracker = container.Resolve<ProgressTracker>();
         SnapProvider provider = container.Resolve<SnapProvider>();
@@ -1371,8 +1364,8 @@ public class ProgressTrackerTests
     {
         using StorageRange request = CreateRequest(1);
         PathWithAccount account = request.Accounts[0];
-        using MemDb db = new();
-        StateTree source = new(new RawScopedTrieStore(db), LimboLogs.Instance);
+        MemoryNodeStorage nodes = new();
+        StateTree source = new(new RawScopedTrieStore(nodes), LimboLogs.Instance);
         source.Set(account.Path, account.Account.ToAccount());
         source.UpdateRootHash();
         using IContainer container = CreateContainer(root: source.RootHash);
@@ -1458,12 +1451,9 @@ public class ProgressTrackerTests
         using MemDb serverDb = new();
         TestRawTrieStore serverStore = new(serverDb);
         StateTree source = new(serverStore, LimboLogs.Instance);
-        using (serverStore.BeginBlockCommit(1))
-        {
-            foreach (PathWithAccount account in request.Accounts) source.Set(account.Path, account.Account.ToAccount());
-            source.Commit();
-        }
-        SnapStateServer server = new(serverStore.AsReadOnly(), LimboLogs.Instance);
+        foreach (PathWithAccount account in request.Accounts) source.Set(account.Path, account.Account.ToAccount());
+        source.Commit();
+        TestTrieSnapStateServer server = new(serverStore, LimboLogs.Instance);
         using IContainer container = CreateContainer(root: source.RootHash);
         SnapProvider provider = container.Resolve<SnapProvider>();
         ProgressTracker tracker = container.Resolve<ProgressTracker>();
@@ -1630,13 +1620,10 @@ public class ProgressTrackerTests
         using MemDb db = new();
         TestRawTrieStore store = new(db);
         StateTree state = new(store, LimboLogs.Instance);
-        using (store.BeginBlockCommit(1))
-        {
-            foreach (PathWithAccount account in original.Accounts)
-                state.Set(account.Path, emptied ? new Account(0, 1) : account.Account.ToAccount());
-            state.Commit();
-        }
-        SnapStateServer server = new(store.AsReadOnly(), LimboLogs.Instance);
+        foreach (PathWithAccount account in original.Accounts)
+            state.Set(account.Path, emptied ? new Account(0, 1) : account.Account.ToAccount());
+        state.Commit();
+        TestTrieSnapStateServer server = new(store, LimboLogs.Instance);
         using IContainer container = CreateContainer(root: state.RootHash);
         ProgressTracker tracker = container.Resolve<ProgressTracker>();
         SnapProvider provider = container.Resolve<SnapProvider>();
@@ -1851,12 +1838,12 @@ public class ProgressTrackerTests
         PathWithAccount first = source.Accounts[0];
         PathWithAccount second = sharedIdentity ? first : new(first.Path, first.Account);
         ValueHash256 originalStorageRoot = first.Account!.StorageRoot;
-        using MemDb db = new();
-        StorageTree storage = new(new RawScopedTrieStore(db), LimboLogs.Instance);
+        MemoryNodeStorage nodes = new();
+        StorageTree storage = new(new RawScopedTrieStore(nodes), LimboLogs.Instance);
         storage.Set(ValueKeccak.Zero, [2], false);
         storage.UpdateRootHash();
         Account refreshed = emptied ? new Account(0, 1) : first.Account!.ToAccount().WithChangedStorageRoot(storage.RootHash);
-        StateTree state = new(new RawScopedTrieStore(db), LimboLogs.Instance);
+        StateTree state = new(new RawScopedTrieStore(nodes), LimboLogs.Instance);
         state.Set(first.Path, refreshed);
         state.UpdateRootHash();
         using IContainer container = CreateContainer();
@@ -1918,13 +1905,10 @@ public class ProgressTrackerTests
         using MemDb db = new();
         TestRawTrieStore store = new(db);
         StateTree state = new(store, LimboLogs.Instance);
-        using (store.BeginBlockCommit(1))
-        {
-            state.Set(deleted ? first.Path.IncrementPath() : first.Path, new Account(0, 1));
-            state.Commit();
-        }
+        state.Set(deleted ? first.Path.IncrementPath() : first.Path, new Account(0, 1));
+        state.Commit();
         Hash256 emptyRoot = state.RootHash;
-        SnapStateServer server = new(store.AsReadOnly(), LimboLogs.Instance);
+        TestTrieSnapStateServer server = new(store, LimboLogs.Instance);
         using IContainer container = CreateContainer(root: emptyRoot);
         ProgressTracker tracker = container.Resolve<ProgressTracker>();
         SnapProvider provider = container.Resolve<SnapProvider>();
@@ -1936,11 +1920,8 @@ public class ProgressTrackerTests
 
         if (movePivot)
         {
-            using (store.BeginBlockCommit(2))
-            {
-                state.Set(first.Path, first.Account.ToAccount());
-                state.Commit();
-            }
+            state.Set(first.Path, first.Account.ToAccount());
+            state.Commit();
             BlockHeader pivot = Build.A.BlockHeader.WithNumber(129).WithStateRoot(state.RootHash).TestObject;
             IBlockTree blockTree = container.Resolve<IBlockTree>();
             blockTree.BestSuggestedHeader.Returns(pivot);
@@ -2034,8 +2015,8 @@ public class ProgressTrackerTests
 
     internal static Hash256 VerifyAccountEvidence(SnapProvider provider, PathWithAccount account)
     {
-        using MemDb db = new();
-        StateTree state = new(new RawScopedTrieStore(db), LimboLogs.Instance);
+        MemoryNodeStorage nodes = new();
+        StateTree state = new(new RawScopedTrieStore(nodes), LimboLogs.Instance);
         state.Set(account.Path, account.Account.ToAccount());
         state.UpdateRootHash();
         using AccountsToRefreshRequest request = new()
@@ -2072,8 +2053,8 @@ public class ProgressTrackerTests
 
     internal static StorageRange CreateRequest(int count, bool duplicateAccounts = false)
     {
-        using MemDb db = new();
-        StorageTree storage = new(new RawScopedTrieStore(db), LimboLogs.Instance);
+        MemoryNodeStorage nodes = new();
+        StorageTree storage = new(new RawScopedTrieStore(nodes), LimboLogs.Instance);
         storage.Set(ValueKeccak.Zero, [1], false);
         storage.UpdateRootHash();
         Account account = new(0, 0, storage.RootHash, Keccak.OfAnEmptyString);
@@ -2089,8 +2070,8 @@ public class ProgressTrackerTests
 
     internal static byte[] CreateSingleSlotProof(byte[] value)
     {
-        using MemDb proofDb = new();
-        RawScopedTrieStore proofStore = new(proofDb);
+        MemoryNodeStorage proofStorage = new();
+        RawScopedTrieStore proofStore = new(proofStorage);
         StorageTree storage = new(proofStore, LimboLogs.Instance);
         storage.Set(ValueKeccak.Zero, value, false);
         storage.Commit();
@@ -2170,12 +2151,9 @@ public class ProgressTrackerTests
         using MemDb serverDb = new();
         TestRawTrieStore store = new(serverDb);
         StateTree source = new(store, LimboLogs.Instance);
-        using (store.BeginBlockCommit(1))
-        {
-            foreach (PathWithAccount account in accounts.Accounts) source.Set(account.Path, account.Account.ToAccount());
-            source.Commit();
-        }
-        SnapStateServer server = new(store.AsReadOnly(), LimboLogs.Instance);
+        foreach (PathWithAccount account in accounts.Accounts) source.Set(account.Path, account.Account.ToAccount());
+        source.Commit();
+        TestTrieSnapStateServer server = new(store, LimboLogs.Instance);
         using IContainer container = CreateContainer(root: source.RootHash);
         ProgressTracker tracker = container.Resolve<ProgressTracker>();
         SnapProvider provider = container.Resolve<SnapProvider>();
@@ -2237,12 +2215,9 @@ public class ProgressTrackerTests
         using MemDb serverDb = new();
         TestRawTrieStore serverStore = new(serverDb);
         StateTree source = new(serverStore, LimboLogs.Instance);
-        using (serverStore.BeginBlockCommit(1))
-        {
-            foreach (PathWithAccount account in accounts.Accounts) source.Set(account.Path, account.Account.ToAccount());
-            source.Commit();
-        }
-        SnapStateServer server = new(serverStore.AsReadOnly(), LimboLogs.Instance);
+        foreach (PathWithAccount account in accounts.Accounts) source.Set(account.Path, account.Account.ToAccount());
+        source.Commit();
+        TestTrieSnapStateServer server = new(serverStore, LimboLogs.Instance);
         using IContainer container = CreateContainer(root: source.RootHash);
         ProgressTracker tracker = container.Resolve<ProgressTracker>();
         SnapProvider provider = container.Resolve<SnapProvider>();

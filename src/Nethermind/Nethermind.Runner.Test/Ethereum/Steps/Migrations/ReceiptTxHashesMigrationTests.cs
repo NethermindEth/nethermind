@@ -342,7 +342,7 @@ public class ReceiptTxHashesMigrationTests
         using TempPath directory = TempPath.GetTempDirectory();
         // Stands for upper levels with room for all new values: RocksDB alone does not merge them into the old ones.
         DbConfig dbConfig = new() { ReceiptsBlocksDbAdditionalRocksDbOptions = "disable_auto_compactions=true;compression=kNoCompression;write_buffer_size=65536;target_file_size_base=65536;" };
-        RocksDbConfigFactory configFactory = new(dbConfig, new PruningConfig(), new TestHardwareInfo(), LimboLogs.Instance, validateConfig: false);
+        RocksDbConfigFactory configFactory = new(dbConfig, new TestHardwareInfo(), LimboLogs.Instance, validateConfig: false);
         using HyperClockCacheWrapper cache = new();
         using IColumnsDb<ReceiptsColumns> receiptsDb = new RocksDbFactory(configFactory, dbConfig, cache, new RealFileSystem(), LimboLogs.Instance, directory.Path)
             .CreateColumnsDb<ReceiptsColumns>(new DbSettings(DbNames.Receipts, DbNames.Receipts));

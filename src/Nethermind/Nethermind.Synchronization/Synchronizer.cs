@@ -365,7 +365,6 @@ public class SynchronizerModule(ISyncConfig syncConfig) : Module
         serviceCollection
             .AddSingleton<ProgressTracker>(ctx => new ProgressTracker(ctx.Resolve<ISnapTrieFactory>(), syncConfig,
                 ctx.Resolve<IStateSyncPivot>(), ctx.Resolve<ILogManager>(), ctx.ResolveOptional<TimeProvider>() ?? TimeProvider.System))
-            .AddSingleton<ISnapTrieFactory, PatriciaSnapTrieFactory>()
             .AddSingleton<ISnapProvider, SnapProvider>()
             .AddSingleton<ISimpleSyncFeed<SnapSyncBatch>>(ctx =>
             {
@@ -430,7 +429,6 @@ public class SynchronizerModule(ISyncConfig syncConfig) : Module
     {
         serviceCollection
             .AddSingleton<IStateSyncPivot, StateSyncPivot>()
-            .AddSingleton<ITreeSyncStore, PatriciaTreeSyncStore>()
             .AddSingleton<TreeSync>()
             .AddSingleton<ISimpleSyncFeed<StateSyncBatch>, StateSyncFeed>()
             .AddSingleton<ISyncDownloader<StateSyncBatch>, StateSyncDownloader>()

@@ -428,15 +428,17 @@ On a fresh database (`xdc-testnet` for Apothem):
 nethermind --config xdc --Sync.SnapSync true --FlatDb.Enabled true
 ```
 
-Requires a snap-capable peer with `Sync.SnapServingEnabled`, HalfPath or flat storage, and retained states
-covering all gap blocks and the pivot throughout sync. Increase `Sync.SnapServingMaxDepth` and retention
-(`Pruning.PruningBoundary` for HalfPath, `FlatDb.MinReorgDepth` for flat); the default 128-block snap window is
-too short. Larger windows cannot recover pruned states. Set matching `Sync.PivotNumber`, `Sync.PivotHash` and
-`Sync.PivotTotalDifficulty` for a recent canonical pivot.
+FlatDB is required by these bundled XDC profiles. `FlatDb.Enabled=false` is rejected at startup. Use a
+snap-capable peer with `Sync.SnapServingEnabled`. That serving peer must retain states covering every gap block and
+the pivot throughout sync. On that peer, increase `Sync.SnapServingMaxDepth` and `FlatDb.MinReorgDepth`, plus the
+applicable force-persist backstop (`FlatDb.MaxReorgDepth`, or `FlatDb.LongFinalityMaxReorgDepth` when long finality
+is enabled). The default 128-block snap window is too short. Larger windows cannot recover pruned states. Set
+matching `Sync.PivotNumber`, `Sync.PivotHash` and `Sync.PivotTotalDifficulty` for a recent canonical pivot.
 
 Gap states require full trie verification even with `Sync.VerifyTrieOnStateSyncFinished=false`, which can be
-slow for large states. Flat storage cannot serve legacy `GetNodeData` requests from XDPoSChain peers, so bundled
-XDC profiles keep it disabled.
+slow for large states. Flat storage cannot serve legacy `GetNodeData` requests from XDPoSChain peers; that is a
+legacy compatibility limitation, separate from SNAP's `GetAccountRange` and `GetByteCodes` requests, which require
+snap-capable peers.
 
 ---
 
@@ -831,10 +833,8 @@ The node config only has to point at the chainspec and turn on block production;
   "Init": {
     "ChainSpecPath": "/work/chainspec.json",
     "BaseDbPath": "nethermind_db/xdc-subnet",
-    "LogFileName": "xdc-subnet.log",
-    "StateDbKeyScheme": "Hash"
+    "LogFileName": "xdc-subnet.log"
   },
-  "FlatDb": { "Enabled": false },
   "TxPool": { "BlobsSupport": "Disabled" },
   "Blocks": { "TargetBlockGasLimit": 420000000 },
   "Sync": { "FastSync": true, "NeedToWaitForHeader": true, "VerifyTrieOnStateSyncFinished": true },
@@ -847,14 +847,11 @@ The node config only has to point at the chainspec and turn on block production;
 dotnet run --project src/Nethermind/Nethermind.Runner -c release -- --config ./xdc-subnet-node.json --data-dir ./subnet-node-1
 ```
 
-- `FlatDb.Enabled: false` and `Init.StateDbKeyScheme: "Hash"` are not optional, and the shipped XDC configs
-  set the same pair for the same reason: the Go nodes state-sync from their peers with `GetNodeData`, which
-  [`SyncServer`](../Nethermind.Synchronization/SyncServer.cs) answers out of `IWorldStateManager.HashServer`.
-  That is null under the flat backend, and null under the default `Current` key scheme, which resolves to
-  `HalfPath`. A node left on the defaults syncs itself and produces blocks perfectly well, but serves code
-  and nothing else, so a Go node pointed at it never finishes state sync. The first switch selects the
-  patricia trie store, the second makes its nodes hash-keyed; `StateDbKeyScheme` applies only to a new
-  database, so changing either on a node that already has state means resyncing it.
+- XDC nodes state-sync from their peers with `GetNodeData`. Nethermind keeps its state in FlatDB, which has
+  no hash-keyed trie nodes, so [`SyncServer`](../Nethermind.Synchronization/SyncServer.cs) answers
+  `GetNodeData` with contract code and nothing else. A node that joins from a pivot, Go or Nethermind, needs a
+  Go peer that already holds the state; with Nethermind peers alone it never finishes state sync. Nodes that
+  start with the subnet at genesis have no state to download.
 - With `FastSync`, `Sync.PivotNumber` must not be a gap block (`number % epoch == epoch - gap`): that block's
   snapshot takes its penalties from the header after it, which is above the pivot, so sync stops with an error.
 - A relative `ChainSpecPath` resolves against the executable's directory, so either drop the chainspec into

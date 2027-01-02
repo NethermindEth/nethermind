@@ -721,8 +721,6 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
         remote.StateTree.Set(TestItem.KeccakA, Build.An.Account.TestObject);
         remote.StateTree.Commit();
 
-        // Finalizing the patricia store records the pivot as the oldest state block.
-        IStateBoundaryWriter stateBoundary = Substitute.For<IStateBoundaryWriter>();
         IBlockTree? blockTree = null;
         List<BlockHeader> verified = [];
         List<BlockHeader> consumed = [];
@@ -738,10 +736,10 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
                 verified.Add(pivot);
                 if (verified.Count == 1) blockTree!.DeleteChainSlice(pivot.Number, force: true);
                 return true;
-            }))
-            .AddSingleton<IStateBoundaryWriter>(stateBoundary));
+            })));
         StateSyncRunner runner = (StateSyncRunner)container.Resolve<IStateSyncRunner>();
         blockTree = container.Resolve<IBlockTree>();
+        IStateBoundary stateBoundary = container.Resolve<IStateBoundary>();
 
         await runner.RunStateSyncRounds(default).WaitAsync(TimeSpan.FromMilliseconds(TimeoutLength));
 
@@ -753,7 +751,7 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
             Assert.That(consumed, Is.EqualTo(intermediate ? new[] { verified[1] } : []));
         }
 
-        stateBoundary.Received(1).OldestStateBlock = verified[1].Number;
+        Assert.That(stateBoundary.OldestStateBlock, Is.EqualTo(verified[1].Number));
     }
 
     [TestCase(true, TestName = "Does_not_publish_an_unverified_intermediate_flat_state_when_final_verification_is_disabled")]
@@ -781,13 +779,14 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
             .AddDecorator<ISyncConfig>((_, config) =>
             {
                 config.VerifyTrieOnStateSyncFinished = false;
+                config.SnapSync = true;
                 return config;
             })
             .AddDecorator<ITreeSyncStore>((_, inner) => new VerificationTreeSyncStore(inner, (pivot, _) =>
             {
                 verified.Add(pivot);
                 return !failVerification;
-            })), useFlatDb: true);
+            })));
         IStateSyncRunner runner = container.Resolve<IStateSyncRunner>();
 
         InvalidOperationException? failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>

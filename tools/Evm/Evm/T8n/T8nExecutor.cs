@@ -12,8 +12,6 @@ using Nethermind.Consensus.Validators;
 using Nethermind.Consensus.Withdrawals;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
-using Nethermind.Core.Test;
-using Nethermind.Core.Test.Db;
 using Nethermind.Crypto;
 using Nethermind.Db;
 using Nethermind.Evm;
@@ -26,8 +24,6 @@ using Nethermind.Logging;
 using Nethermind.Blockchain;
 using Nethermind.State;
 using Nethermind.Trie;
-using Nethermind.Trie.Pruning;
-using Nethermind.Trie.PruningTrieStore;
 using Testably.Abstractions;
 
 namespace Evm.T8n;
@@ -46,7 +42,13 @@ public static class T8nExecutor
 
         KzgPolynomialCommitments.InitializeAsync().Wait();
 
-        StateWriteRecorder stateWrites = CreateStateWriteRecorder();
+        using RawTrieStore trieStore = new(new MemoryNodeStorage());
+        using MemDb codeDb = new();
+        StateWriteRecorder stateWrites = new(new TrieStoreScopeProvider(
+            trieStore,
+            codeDb,
+            UnavailableStateHeaderProvider.Instance,
+            _logManager));
         IWorldState stateProvider = new WorldState(stateWrites, _logManager);
         using IDisposable _ = stateProvider.BeginScope(IWorldState.PreGenesis);
         EthereumCodeInfoRepository codeInfoRepository = new(stateProvider);
@@ -177,22 +179,6 @@ public static class T8nExecutor
         stateProvider.CommitTree(test.CurrentNumber);
 
         return T8nExecutionResult.ConstructT8nExecutionResult(stateProvider, stateWrites, block, test, transactionExecutionReport);
-    }
-
-    private static StateWriteRecorder CreateStateWriteRecorder()
-    {
-        PruningConfig pruningConfig = new();
-        TestFinalizedStateProvider finalizedStateProvider = new(pruningConfig.PruningBoundary);
-        IDbProvider dbProvider = TestMemDbProvider.Init();
-        TrieStore trieStore = new(
-            new NodeStorage(dbProvider.StateDb),
-            No.Pruning,
-            Persist.EveryBlock,
-            finalizedStateProvider,
-            pruningConfig,
-            _logManager);
-        finalizedStateProvider.TrieStore = trieStore;
-        return new StateWriteRecorder(new TrieStoreScopeProvider(trieStore, dbProvider.CodeDb, UnavailableStateHeaderProvider.Instance, _logManager));
     }
 
     private static void ApplyRewards(Block block, IWorldState stateProvider, IReleaseSpec spec, ISpecProvider specProvider)

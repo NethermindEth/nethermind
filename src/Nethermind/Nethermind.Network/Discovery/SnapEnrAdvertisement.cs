@@ -35,7 +35,7 @@ public sealed class SnapEnrAdvertisement(ISyncConfig syncConfig, ISnapServer sna
         }
     }
 
-    public bool ServesSnap => syncConfig.SnapServingEnabled == true && snapServer.CanServe;
+    public bool ServesSnap => syncConfig.SnapServingEnabled != false && snapServer.CanServe;
 
     /// <summary>Whether snap/2 is served on top of snap/1; implies <see cref="ServesSnap"/>.</summary>
     public bool ServesSnap2

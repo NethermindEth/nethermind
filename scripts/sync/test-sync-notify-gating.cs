@@ -12,7 +12,7 @@ const long reclaim = 1_760_000_000;
 const string main = "Sync mainnet (Flat) / sync", gnosis = "Sync gnosis (Flat) / sync";
 const string label = "f-1-master-mainnet", gnosisLabel = "f-1-master-gnosis";
 const string report = "Sync gnosis (Flat) / report";
-var matrix = """[{"network":"mainnet","mode":"Flat","runner_label":"f-1-master-mainnet"},{"network":"mainnet","mode":"HalfPath","runner_label":"hp-1-master-mainnet"},{"network":"gnosis","mode":"Flat","runner_label":"f-1-master-gnosis"}]""";
+var matrix = """[{"network":"mainnet","runner_label":"f-1-master-mainnet"},{"network":"gnosis","runner_label":"f-1-master-gnosis"}]""";
 var bin = Directory.CreateDirectory(Path.Combine(tests.DirectoryPath, "bin"));
 CiWorkflow.Executable(Path.Combine(bin.FullName, "gh"), """
     for a in "$@"; do
@@ -52,7 +52,7 @@ Check("preempted cell", [main], [label], false);
 Check("all cells preempted", [main, gnosis], [label, gnosisLabel], false);
 Check("real failure beside preemption", [main, gnosis], [label], true, gnosis);
 Check("every preempted cell job", [main, "Sync mainnet (Flat) / report"], [label], false);
-Check("modes are distinct", ["Sync mainnet (HalfPath) / sync"], [label], true, "Sync mainnet (HalfPath) / sync");
+Check("unrelated job name", ["Other workflow / sync"], [label], true, "Other workflow / sync");
 Check("unknown label", [gnosis], ["f-9-master-sepolia"], true, gnosis);
 Check("empty list pages", [], [], true, "(check run for details)");
 Check("empty list with preemption pages", [], [label], true, "(check run for details)");

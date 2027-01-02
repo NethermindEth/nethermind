@@ -14,6 +14,7 @@ using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Api.Monitoring;
 using Nethermind.Blockchain.Synchronization;
+using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Attributes;
 using Nethermind.Core.Metric;
@@ -439,11 +440,12 @@ public class MetricsTests
                 EnableDetailedMetric = true
             };
             TestErrorLogManager logManager = new();
+            FlatDbConfig flatDbConfig = new();
             await using IContainer container = new ContainerBuilder()
                 .AddModule(new MonitoringModule())
                 .AddSingleton<IMetricsConfig>(metricsConfig)
                 .AddSingleton<ISyncConfig>(new SyncConfig())
-                .AddSingleton<IPruningConfig>(new PruningConfig())
+                .AddSingleton<IConfigProvider>(new ConfigProvider(flatDbConfig))
                 .AddSingleton<ISpecProvider>(MainnetSpecProvider.Instance)
                 .AddSingleton<ILogManager>(logManager)
                 .Build();
@@ -475,6 +477,33 @@ public class MetricsTests
         finally
         {
             Db.Metrics.DetailedMetricsEnabled = detailedMetricsEnabled;
+        }
+    }
+
+    [Test]
+    [NonParallelizable]
+    public async Task PruningMode_tag_tells_flat_archive_nodes_apart([Values] bool historyEnabled)
+    {
+        string pruningMode = ProductInfo.PruningMode;
+        try
+        {
+            MetricsConfig metricsConfig = new() { Enabled = true };
+            FlatDbConfig flatDbConfig = new() { HistoryEnabled = historyEnabled };
+            await using IContainer container = new ContainerBuilder()
+                .AddModule(new MonitoringModule())
+                .AddSingleton<ILogManager>(LimboLogs.Instance)
+                .AddSingleton<IMetricsConfig>(metricsConfig)
+                .AddSingleton<ISyncConfig>(new SyncConfig())
+                .AddSingleton<IConfigProvider>(new ConfigProvider(flatDbConfig))
+                .AddSingleton<ISpecProvider>(MainnetSpecProvider.Instance)
+                .Build();
+            container.Resolve<IMetricsController>();
+
+            Assert.That(ProductInfo.PruningMode, Is.EqualTo(historyEnabled ? "FlatArchive" : "Flat"));
+        }
+        finally
+        {
+            ProductInfo.PruningMode = pruningMode;
         }
     }
 

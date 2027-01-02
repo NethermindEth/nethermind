@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -18,12 +19,16 @@ using Nethermind.Core.Extensions;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Db;
+using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Network;
 using Nethermind.Network.P2P;
 using Nethermind.Network.P2P.Subprotocols.Snap.V2;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State;
+using Nethermind.State.Flat;
+using Nethermind.State.Flat.Persistence;
+using Nethermind.State.Flat.Persistence.TrieNodeLog;
 using Nethermind.State.Proofs;
 using Nethermind.State.Snap;
 using Nethermind.State.SnapServer;
@@ -506,8 +511,8 @@ namespace Nethermind.Synchronization.Test.SnapSync.SnapSyncFeed
 
             public RootFeedContext()
             {
-                using MemDb db = new();
-                StateTree tree = new(new RawScopedTrieStore(db), LimboLogs.Instance);
+                MemoryNodeStorage nodes = new();
+                StateTree tree = new(new RawScopedTrieStore(nodes), LimboLogs.Instance);
                 tree.Set(_account.Path, _account.Account.ToAccount());
                 tree.UpdateRootHash();
                 Root = tree.RootHash;
@@ -576,8 +581,8 @@ namespace Nethermind.Synchronization.Test.SnapSync.SnapSyncFeed
             {
                 SnapProvider provider = _container.Resolve<SnapProvider>();
                 using StorageRange accounts = ProgressTrackerTests.CreateRequest(2);
-                using MemDb db = new();
-                StateTree state = new(new RawScopedTrieStore(db), LimboLogs.Instance);
+                MemoryNodeStorage nodes = new();
+                StateTree state = new(new RawScopedTrieStore(nodes), LimboLogs.Instance);
                 state.Set(accounts.Accounts[0].Path, accounts.Accounts[0].Account.ToAccount());
                 ProgressTrackerTests.VerifyAccountEvidence(provider, accounts.Accounts[1]);
                 state.UpdateRootHash();
@@ -629,8 +634,8 @@ namespace Nethermind.Synchronization.Test.SnapSync.SnapSyncFeed
         public async Task Stale_storage_ambiguity_preserves_peer_evidence_without_pivot_recovery(
             [Values(0, 1, 2)] int responseShape, [Values(1, 1200)] int accountCount, CancellationToken cancellationToken)
         {
-            using MemDb db = new();
-            StateTree state = new(new RawScopedTrieStore(db), LimboLogs.Instance);
+            MemoryNodeStorage nodes = new();
+            StateTree state = new(new RawScopedTrieStore(nodes), LimboLogs.Instance);
             using StorageRange source = ProgressTrackerTests.CreateRequest(accountCount);
             foreach (PathWithAccount account in source.Accounts) state.Set(account.Path, account.Account.ToAccount());
             state.UpdateRootHash();
@@ -687,22 +692,19 @@ namespace Nethermind.Synchronization.Test.SnapSync.SnapSyncFeed
             TestRawTrieStore serverStore = new(serverDb);
             StateTree state = new(serverStore, LimboLogs.Instance);
             PathWithAccount[] accounts = new PathWithAccount[1200];
-            using (serverStore.BeginBlockCommit(1))
+            for (int i = 0; i < accounts.Length; i++)
             {
-                for (int i = 0; i < accounts.Length; i++)
-                {
-                    Hash256 path = Keccak.Compute(System.BitConverter.GetBytes(i));
-                    StorageTree storage = new(serverStore.GetTrieStore(path), LimboLogs.Instance);
-                    storage.Set(ValueKeccak.Zero, [1], false);
-                    storage.Commit();
-                    Account account = new(0, 1, storage.RootHash, Keccak.OfAnEmptyString);
-                    state.Set(path, account);
-                    accounts[i] = new(path, account.ToStruct());
-                }
-                state.Commit();
+                Hash256 path = Keccak.Compute(System.BitConverter.GetBytes(i));
+                StorageTree storage = new(serverStore.GetTrieStore(path), LimboLogs.Instance);
+                storage.Set(ValueKeccak.Zero, [1], false);
+                storage.Commit();
+                Account account = new(0, 1, storage.RootHash, Keccak.OfAnEmptyString);
+                state.Set(path, account);
+                accounts[i] = new(path, account.ToStruct());
             }
+            state.Commit();
             System.Array.Sort(accounts, static (first, second) => first.Path.CompareTo(second.Path));
-            SnapStateServer server = new(serverStore.AsReadOnly(), LimboLogs.Instance);
+            TestTrieSnapStateServer server = new(serverStore, LimboLogs.Instance);
             using IContainer container = new ContainerBuilder()
                 .AddModule(new TestSynchronizerModule(new TestSyncConfig { SnapSyncAccountRangePartitionCount = 1 }))
                 .WithSuggestedHeaderOfStateRoot(state.RootHash).Build();
@@ -716,19 +718,16 @@ namespace Nethermind.Synchronization.Test.SnapSync.SnapSyncFeed
             HashSet<ValueHash256> changed = [];
             if (changedAccounts > 0)
             {
-                using (serverStore.BeginBlockCommit(129))
+                for (int i = 0; i < changedAccounts; i++)
                 {
-                    for (int i = 0; i < changedAccounts; i++)
-                    {
-                        PathWithAccount account = accounts[changedAccounts == 1 ? 1198 : i];
-                        StorageTree storage = new(serverStore.GetTrieStore(account.Path.ToCommitment()), LimboLogs.Instance);
-                        storage.Set(ValueKeccak.Zero, [2], false);
-                        storage.Commit();
-                        state.Set(account.Path, new Account(0, 1, storage.RootHash, Keccak.OfAnEmptyString));
-                        changed.Add(account.Path);
-                    }
-                    state.Commit();
+                    PathWithAccount account = accounts[changedAccounts == 1 ? 1198 : i];
+                    StorageTree storage = new(serverStore.GetTrieStore(account.Path.ToCommitment()), LimboLogs.Instance);
+                    storage.Set(ValueKeccak.Zero, [2], false);
+                    storage.Commit();
+                    state.Set(account.Path, new Account(0, 1, storage.RootHash, Keccak.OfAnEmptyString));
+                    changed.Add(account.Path);
                 }
+                state.Commit();
             }
             IBlockTree blockTree = container.Resolve<IBlockTree>();
             BlockHeader newPivot = Build.A.BlockHeader.WithNumber(129).WithStateRoot(state.RootHash).TestObject;
@@ -835,12 +834,17 @@ namespace Nethermind.Synchronization.Test.SnapSync.SnapSyncFeed
                 Assert.That(peer.HasNoProgress(AllocationContexts.Snap), Is.False);
                 Assert.That(peer.HasNoProgress(AllocationContexts.Headers), Is.True);
             }
+            using IPersistence.IPersistenceReader reader = new RocksDbPersistence(
+                container.Resolve<IColumnsDb<FlatDbColumns>>(), LimboLogs.Instance, NullTrieNodeLog.Instance).CreateReader();
             for (int i = 0; i < accounts.Length; i++)
             {
                 PathWithAccount account = accounts[i];
-                StorageTree persisted = new(new RawScopedTrieStore(container.Resolve<INodeStorage>(), account.Path.ToCommitment()),
-                    state.Get(account.Path.ToCommitment())!.StorageRoot, LimboLogs.Instance);
-                Assert.That(persisted.Get(ValueKeccak.Zero.Bytes).ToArray(), Is.EqualTo(new byte[] { changed.Contains(account.Path) ? (byte)2 : (byte)1 }));
+                UInt256 value = default;
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(reader.TryGetStorageRaw(account.Path, ValueKeccak.Zero, ref value), Is.True);
+                    Assert.That(value, Is.EqualTo(new UInt256(changed.Contains(account.Path) ? 2UL : 1UL)));
+                }
             }
         }
 
@@ -852,16 +856,13 @@ namespace Nethermind.Synchronization.Test.SnapSync.SnapSyncFeed
             PathWithAccount account;
             StateTree state = new(store, LimboLogs.Instance);
             Hash256 oldStateRoot;
-            using (store.BeginBlockCommit(1))
-            {
-                StorageTree oldStorage = new(store.GetTrieStore(TestItem.KeccakA), LimboLogs.Instance);
-                oldStorage.Set(ValueKeccak.Zero, [1], false);
-                oldStorage.Commit();
-                account = new(TestItem.KeccakA, new Account(0, 1, oldStorage.RootHash, Keccak.OfAnEmptyString).ToStruct());
-                state.Set(account.Path, account.Account.ToAccount());
-                state.Commit();
-                oldStateRoot = state.RootHash;
-            }
+            StorageTree oldStorage = new(store.GetTrieStore(TestItem.KeccakA), LimboLogs.Instance);
+            oldStorage.Set(ValueKeccak.Zero, [1], false);
+            oldStorage.Commit();
+            account = new(TestItem.KeccakA, new Account(0, 1, oldStorage.RootHash, Keccak.OfAnEmptyString).ToStruct());
+            state.Set(account.Path, account.Account.ToAccount());
+            state.Commit();
+            oldStateRoot = state.RootHash;
             using IContainer container = new ContainerBuilder()
                 .AddModule(new TestSynchronizerModule(new TestSyncConfig { SnapSyncAccountRangePartitionCount = 1 }))
                 .WithSuggestedHeaderOfStateRoot(oldStateRoot).Build();
@@ -874,15 +875,12 @@ namespace Nethermind.Synchronization.Test.SnapSync.SnapSyncFeed
             tracker.IsFinished(out SnapSyncBatch? fullStorage);
             provider.ReleaseRequest(fullStorage!, true);
             fullStorage!.Dispose();
-            using (store.BeginBlockCommit(129))
-            {
-                StorageTree currentStorage = new(store.GetTrieStore(TestItem.KeccakA), LimboLogs.Instance);
-                currentStorage.Set(ValueKeccak.Zero, [2], false);
-                if (inlineBranch) currentStorage.Set(ValueKeccak.Zero.IncrementPath(), [3], false);
-                currentStorage.Commit();
-                state.Set(account.Path, account.Account!.ToAccount().WithChangedStorageRoot(currentStorage.RootHash));
-                state.Commit();
-            }
+            StorageTree currentStorage = new(store.GetTrieStore(TestItem.KeccakA), LimboLogs.Instance);
+            currentStorage.Set(ValueKeccak.Zero, [2], false);
+            if (inlineBranch) currentStorage.Set(ValueKeccak.Zero.IncrementPath(), [3], false);
+            currentStorage.Commit();
+            state.Set(account.Path, account.Account!.ToAccount().WithChangedStorageRoot(currentStorage.RootHash));
+            state.Commit();
             ValueHash256 start = inlineBranch ? ValueKeccak.Zero.IncrementPath().IncrementPath() : TestItem.KeccakB;
             AccountProofCollector collector = new(account.Path.Bytes, [start]);
             state.Accept(collector, state.RootHash);
@@ -922,7 +920,7 @@ namespace Nethermind.Synchronization.Test.SnapSync.SnapSyncFeed
             tracker.IsFinished(out SnapSyncBatch? refresh);
             AccountsToRefreshRequest refreshRequest = refresh!.AccountsToRefreshRequest!;
             Assert.That(refreshRequest.Paths[0].StorageStartingHash, Is.EqualTo(start));
-            SnapStateServer server = new(store.AsReadOnly(), LimboLogs.Instance);
+            TestTrieSnapStateServer server = new(store, LimboLogs.Instance);
             (IOwnedReadOnlyList<PathWithAccount> values, IByteArrayList accountProof) =
                 server.GetAccountRanges(state.RootHash, account.Path, account.Path.IncrementPath(), 4000, CancellationToken.None);
             refresh.AccountsToRefreshResponse = new() { PathAndAccounts = values, Proofs = accountProof };
@@ -943,16 +941,19 @@ namespace Nethermind.Synchronization.Test.SnapSync.SnapSyncFeed
         [TestCase(120000, false)]
         public void All_stale_unavailable_recovery_is_bounded(int accountCount, bool continuations)
         {
-            using MemDb sourceDb = new();
-            StateTree source = new(new RawScopedTrieStore(sourceDb), LimboLogs.Instance);
+            MemoryNodeStorage nodes = new();
+            StateTree source = new(new RawScopedTrieStore(nodes), LimboLogs.Instance);
             using StorageRange sample = ProgressTrackerTests.CreateRequest(1);
             PathWithAccount[] accounts = new PathWithAccount[accountCount];
-            ValueHash256 path = ValueKeccak.Zero;
+            Span<byte> pathBytes = stackalloc byte[ValueHash256.MemorySize];
+            // Flat range scans group accounts by leading bytes, so each fixture account needs a distinct prefix.
+            pathBytes.Clear();
             for (int i = 0; i < accounts.Length; i++)
             {
+                BinaryPrimitives.WriteUInt32BigEndian(pathBytes, (uint)i);
+                ValueHash256 path = new(pathBytes);
                 accounts[i] = new(path, sample.Accounts[0].Account);
                 source.Set(path, accounts[i].Account.ToAccount());
-                path = path.IncrementPath();
             }
             source.UpdateRootHash();
             using IContainer container = new ContainerBuilder()
@@ -1033,8 +1034,8 @@ namespace Nethermind.Synchronization.Test.SnapSync.SnapSyncFeed
             blockTree.BestSuggestedHeader.Returns(recovered);
             blockTree.FindHeader(Arg.Any<ulong>()).Returns(recovered);
             provider.UpdatePivot();
-            using MemDb storageDb = new();
-            RawScopedTrieStore storageStore = new(storageDb);
+            MemoryNodeStorage storageNodes = new();
+            RawScopedTrieStore storageStore = new(storageNodes);
             StorageTree storage = new(storageStore, LimboLogs.Instance);
             storage.Set(ValueKeccak.Zero, [1], false);
             storage.Commit();
@@ -1163,16 +1164,13 @@ namespace Nethermind.Synchronization.Test.SnapSync.SnapSyncFeed
             StateTree state = new(store, LimboLogs.Instance);
             PathWithAccount account;
             PathWithAccount neighbor = new(ValueKeccak.MaxValue, new Account(0, 1).ToStruct());
-            using (store.BeginBlockCommit(1))
-            {
-                StorageTree storage = new(store.GetTrieStore(Keccak.Zero), LimboLogs.Instance);
-                storage.Set(ValueKeccak.Zero, [1], false);
-                storage.Commit();
-                account = new(ValueKeccak.Zero, new Account(0, 1, storage.RootHash, Keccak.OfAnEmptyString).ToStruct());
-                state.Set(account.Path, account.Account.ToAccount());
-                state.Set(neighbor.Path, neighbor.Account.ToAccount());
-                state.Commit();
-            }
+            StorageTree storage = new(store.GetTrieStore(Keccak.Zero), LimboLogs.Instance);
+            storage.Set(ValueKeccak.Zero, [1], false);
+            storage.Commit();
+            account = new(ValueKeccak.Zero, new Account(0, 1, storage.RootHash, Keccak.OfAnEmptyString).ToStruct());
+            state.Set(account.Path, account.Account.ToAccount());
+            state.Set(neighbor.Path, neighbor.Account.ToAccount());
+            state.Commit();
             using IContainer container = ProgressTrackerTests.CreateContainer(root: state.RootHash);
             ProgressTracker tracker = container.Resolve<ProgressTracker>();
             SnapProvider provider = container.Resolve<SnapProvider>();
@@ -1183,11 +1181,8 @@ namespace Nethermind.Synchronization.Test.SnapSync.SnapSyncFeed
             tracker.IsFinished(out SnapSyncBatch? initial);
             provider.ReleaseRequest(initial!, true);
             initial!.Dispose();
-            using (store.BeginBlockCommit(129))
-            {
-                state.Set(account.Path, deleted ? null : new Account(0, 2));
-                state.Commit();
-            }
+            state.Set(account.Path, deleted ? null : new Account(0, 2));
+            state.Commit();
             IBlockTree blockTree = container.Resolve<IBlockTree>();
             BlockHeader pivot = Build.A.BlockHeader.WithNumber(129).WithStateRoot(state.RootHash).TestObject;
             blockTree.BestSuggestedHeader.Returns(pivot);
@@ -1199,7 +1194,7 @@ namespace Nethermind.Synchronization.Test.SnapSync.SnapSyncFeed
             tracker.EnqueueAccountRefresh(account, null, null);
             tracker.IsFinished(out SnapSyncBatch? refresh);
             Assert.That(refresh!.AccountsToRefreshRequest, Is.Not.Null);
-            SnapStateServer server = new(store.AsReadOnly(), LimboLogs.Instance);
+            TestTrieSnapStateServer server = new(store, LimboLogs.Instance);
             (IOwnedReadOnlyList<PathWithAccount> values, IByteArrayList proofs) = server.GetAccountRanges(
                 state.RootHash, account.Path, account.Path.IncrementPath(), 4000, CancellationToken.None);
             refresh.AccountsToRefreshResponse = new() { PathAndAccounts = values, Proofs = proofs };
@@ -1287,7 +1282,7 @@ namespace Nethermind.Synchronization.Test.SnapSync.SnapSyncFeed
         {
             private readonly MemDb _db = new();
             private readonly IContainer _container;
-            private readonly SnapStateServer _server;
+            private readonly TestTrieSnapStateServer _server;
             private readonly Hash256 _root;
             public PathWithAccount[] Original { get; }
             public PathWithAccount[] Current { get; }
@@ -1306,21 +1301,18 @@ namespace Nethermind.Synchronization.Test.SnapSync.SnapSyncFeed
                 Original = new PathWithAccount[count];
                 Values = new byte[count][];
                 ValueHash256 path = ValueKeccak.Zero;
-                using (store.BeginBlockCommit(1))
+                for (int i = 0; i < count; i++)
                 {
-                    for (int i = 0; i < count; i++)
-                    {
-                        Values[i] = Rlp.Encode(duplicateRoot && i == 0 ? 2 : i + 1);
-                        StorageTree storage = new(store.GetTrieStore(path.ToCommitment()), LimboLogs.Instance);
-                        storage.Set(ValueKeccak.Zero, Values[i], false);
-                        if (proofBearing && i == count - 1) storage.Set(ValueKeccak.MaxValue, Rlp.Encode(i + 1000), false);
-                        storage.Commit();
-                        Original[i] = new(path, new Account(0, 1, storage.RootHash, Keccak.OfAnEmptyString).ToStruct());
-                        state.Set(path, Original[i].Account.ToAccount());
-                        path = path.IncrementPath();
-                    }
-                    state.Commit();
+                    Values[i] = Rlp.Encode(duplicateRoot && i == 0 ? 2 : i + 1);
+                    StorageTree storage = new(store.GetTrieStore(path.ToCommitment()), LimboLogs.Instance);
+                    storage.Set(ValueKeccak.Zero, Values[i], false);
+                    if (proofBearing && i == count - 1) storage.Set(ValueKeccak.MaxValue, Rlp.Encode(i + 1000), false);
+                    storage.Commit();
+                    Original[i] = new(path, new Account(0, 1, storage.RootHash, Keccak.OfAnEmptyString).ToStruct());
+                    state.Set(path, Original[i].Account.ToAccount());
+                    path = path.IncrementPath();
                 }
+                state.Commit();
                 _container = new ContainerBuilder()
                     .AddModule(new TestSynchronizerModule(new TestSyncConfig { SnapSyncAccountRangePartitionCount = 1 }))
                     .WithSuggestedHeaderOfStateRoot(state.RootHash).Build();
@@ -1334,18 +1326,15 @@ namespace Nethermind.Synchronization.Test.SnapSync.SnapSyncFeed
                 Provider.ReleaseRequest(initial!, true);
                 initial!.Dispose();
                 int omitted = duplicateRoot || omitOnlyFirst ? 1 : count - 1;
-                using (store.BeginBlockCommit(129))
-                {
-                    for (int i = 0; i < omitted; i++) state.Set(Original[i].Path, new Account(0, 2));
-                    state.Commit();
-                }
+                for (int i = 0; i < omitted; i++) state.Set(Original[i].Path, new Account(0, 2));
+                state.Commit();
                 IBlockTree blockTree = _container.Resolve<IBlockTree>();
                 BlockHeader pivot = Build.A.BlockHeader.WithNumber(129).WithStateRoot(state.RootHash).TestObject;
                 blockTree.BestSuggestedHeader.Returns(pivot);
                 blockTree.FindHeader(Arg.Any<ulong>()).Returns(pivot);
                 Provider.UpdatePivot();
                 for (int i = 0; i < omitted; i++) Tracker.EnqueueAccountStorage(Original[i]);
-                _server = new(store.AsReadOnly(), LimboLogs.Instance);
+                _server = new(store, LimboLogs.Instance);
                 _root = state.RootHash;
                 (IOwnedReadOnlyList<PathWithAccount> values, IByteArrayList proofs) = _server.GetAccountRanges(
                     state.RootHash, Original[omitted].Path, ValueKeccak.MaxValue, 2_000_000, CancellationToken.None);
@@ -1456,16 +1445,13 @@ namespace Nethermind.Synchronization.Test.SnapSync.SnapSyncFeed
                 using MemDb db = new();
                 TestRawTrieStore store = new(db);
                 StateTree state = new(store, LimboLogs.Instance);
-                using (store.BeginBlockCommit(1))
-                {
-                    StorageTree storage = new(store.GetTrieStore(context.Original[0].Path.ToCommitment()), LimboLogs.Instance);
-                    storage.Set(start, context.Values[0], false);
-                    storage.Set(ValueKeccak.MaxValue, Rlp.Encode(1000), false);
-                    storage.Commit();
-                    state.Set(context.Original[0].Path, new Account(0, 1, storage.RootHash, Keccak.OfAnEmptyString));
-                    state.Commit();
-                }
-                SnapStateServer server = new(store.AsReadOnly(), LimboLogs.Instance);
+                StorageTree storage = new(store.GetTrieStore(context.Original[0].Path.ToCommitment()), LimboLogs.Instance);
+                storage.Set(start, context.Values[0], false);
+                storage.Set(ValueKeccak.MaxValue, Rlp.Encode(1000), false);
+                storage.Commit();
+                state.Set(context.Original[0].Path, new Account(0, 1, storage.RootHash, Keccak.OfAnEmptyString));
+                state.Commit();
+                TestTrieSnapStateServer server = new(store, LimboLogs.Instance);
                 context.Batch!.StorageRangeResponse!.Dispose();
                 StorageRange request = context.Batch.StorageRangeRequest!;
                 (IOwnedReadOnlyList<IOwnedReadOnlyList<PathWithStorageSlot>> slots, IByteArrayList? proofs) = server.GetStorageRanges(

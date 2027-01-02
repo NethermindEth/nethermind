@@ -27,7 +27,7 @@ public class StreamingTrieBuilderTests
     [Test]
     public void Root_and_nodes_match_the_trie([Values(0, 1, 2, 17, 300, 5000)] int slots, [Values] bool inParts)
     {
-        RawTrieStore store = new(new TestMemDb());
+        RawTrieStore store = new(new TestNodeStorage(new TestMemDb()));
         StorageTree tree = new(store.GetTrieStore(Keccak.Compute("account")), LimboLogs.Instance);
         SortedList<ValueHash256, byte[]> entries = [];
         for (int slot = 0; slot < slots; slot++)
