@@ -5,6 +5,8 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
+using Autofac;
+using Nethermind.Blockchain.Synchronization;
 using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -23,6 +25,7 @@ using Nethermind.Specs.Forks;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Serialization.Rlp.TxDecoders;
+using Nethermind.TxPool;
 using NSubstitute;
 
 namespace Nethermind.LightClient.Test;
@@ -155,12 +158,18 @@ public class EvmExecutorTests
     }
 
     [Test]
-    public async Task Pending_frame_nonce_charges_the_validated_payer([Values] bool sponsored)
+    [CancelAfter(30_000)]
+    public async Task Frame_submission_reaches_a_peer_only_when_the_sender_pays([Values] bool sponsored, CancellationToken token)
     {
         byte[] approve = [0x60, sponsored ? (byte)FrameFlags.ApproveExecution : (byte)FrameFlags.ApproveExecutionAndPayment,
             0x60, 0x00, 0x60, 0x00, 0xaa, 0x00];
-        using BoundedTransactionRelay relay = new();
-        FakeSource source = new(approve, contractBalance: sponsored ? UInt256.Zero : 1_000_000_000) { TransactionRelay = relay };
+        await using TransportTests.ExecutionPeers peers = new(1);
+        BoundedTransactionRelay relay = (BoundedTransactionRelay)TransportTests.Services(peers.Transport).Resolve<ITxPool>();
+        FakeSource source = new(approve, contractBalance: sponsored ? UInt256.Zero : 1_000_000_000)
+        {
+            TransactionRelay = relay,
+            Relay = peers.Transport.BroadcastTransactionAsync,
+        };
         Address payer = Contract;
         Transaction transaction = CreateFrameSubmission();
         transaction.Nonce = source.ContractAccount.Nonce;
@@ -180,18 +189,38 @@ public class EvmExecutorTests
         using RpcBackend rpc = new(source, () => source.Head, 1, calls, spec, () => source.Head, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         byte[] encoded = TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping);
         JsonElement submission = JsonSerializer.SerializeToElement(new[] { "0x" + Convert.ToHexString(encoded) });
-        object result = await rpc.InvokeAsync("eth_sendRawTransaction", submission, CancellationToken.None);
-        object pending = await rpc.InvokeAsync("eth_getTransactionCount", JsonSerializer.SerializeToElement(new[] { Contract.ToString(), "pending" }), CancellationToken.None);
+        RpcException? error = null;
+        object? result = null;
+        try { result = await rpc.InvokeAsync("eth_sendRawTransaction", submission, token); }
+        catch (RpcException exception) { error = exception; }
+        object pending = await rpc.InvokeAsync("eth_getTransactionCount", JsonSerializer.SerializeToElement(new[] { Contract.ToString(), "pending" }), token);
 
         Hash256 hash = transaction.CalculateHash();
         bool retained = relay.TryGetPendingTransaction(hash, out MempoolTransaction? admitted);
+        Hash256?[] received = peers.Ordered[0].SyncPeer.ReceivedCalls()
+            .Where(static call => call.GetMethodInfo().Name == nameof(ISyncPeer.SendNewTransaction))
+            .Select(static call => ((Transaction)call.GetArguments()[0]!).Hash)
+            .ToArray();
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(result, Is.EqualTo(hash.ToString()));
-            Assert.That(retained, Is.True);
-            Assert.That(admitted?.PayerAddress, Is.EqualTo(payer));
-            Assert.That(pending, Is.EqualTo("0x2"));
-            Assert.That(relay.GetPendingAccount(Contract, new Account(transaction.Nonce, 0)).Nonce, Is.EqualTo(sponsored ? 2UL : 1UL));
+            if (sponsored)
+            {
+                Assert.That(error?.Code, Is.EqualTo(-32003));
+                Assert.That(error?.Message, Is.EqualTo(TxPoolErrorMessages.FrameTxSponsored));
+                Assert.That(received, Is.Empty);
+                Assert.That(retained, Is.False);
+                Assert.That(pending, Is.EqualTo("0x1"));
+            }
+            else
+            {
+                Assert.That(error, Is.Null);
+                Assert.That(result, Is.EqualTo(hash.ToString()));
+                Assert.That(received, Is.EqualTo(new[] { hash }));
+                Assert.That(retained, Is.True);
+                Assert.That(admitted?.PayerAddress, Is.EqualTo(payer));
+                Assert.That(pending, Is.EqualTo("0x2"));
+                Assert.That(relay.GetPendingAccount(Contract, new Account(transaction.Nonce, 0)).Nonce, Is.EqualTo(1UL));
+            }
         }
     }
 
@@ -2429,11 +2458,14 @@ public class EvmExecutorTests
         public Func<CancellationToken, Task<Account>>? SenderAccountResponse { get; set; }
         public int Broadcasts { get; private set; }
         public BoundedTransactionRelay? TransactionRelay { get; init; }
+        /// <summary>Sends a relayed submission on, as the light client's peer transport does.</summary>
+        public Func<MempoolTransaction, CancellationToken, Task>? Relay { get; init; }
         public Account GetPendingAccount(Address address, Account account, ulong nonceLimit = ulong.MaxValue) =>
             TransactionRelay?.GetPendingAccount(address, account, nonceLimit) ?? account;
         public Task BroadcastTransactionAsync(MempoolTransaction transaction, CancellationToken cancellationToken)
         {
             Broadcasts++;
+            if (Relay is { } relayOn) return relayOn(transaction, cancellationToken);
             if (TransactionRelay is { } relay)
             {
                 relay.AddVerified(transaction);

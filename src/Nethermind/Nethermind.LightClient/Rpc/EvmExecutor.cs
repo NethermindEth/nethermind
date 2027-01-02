@@ -117,6 +117,9 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
             throw new RpcException(-32003, "Frame validation prefix is not recognized by the public mempool.");
         if (FrameTxValidation.HasVerifyFrameAfterPrefix(transaction))
             throw new RpcException(-32003, "Frame transaction has a VERIFY frame after its validation prefix.");
+        // The light client keeps nothing locally: every accepted submission is retained for peers and sent to them.
+        if (!FrameTxSponsoredGossipPolicy.Instance.ShouldGossipTransaction(transaction))
+            throw new RpcException(-32003, TxPoolErrorMessages.FrameTxSponsored);
         bool trace = _logger.IsDebug;
         using Activity? diagnostic = trace
             ? new Activity("LightClientCall").SetIdFormat(ActivityIdFormat.W3C).Start() : null;
