@@ -113,15 +113,52 @@ public partial class EthRpcModuleTests
     public async Task Eth_callBundle_runs_a_frame_transaction()
     {
         using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
-        Transaction frameTx = FrameTxTestFrames.FrameTx(TestItem.AddressC, FrameTxTestFrames.Secp256k1Proof(TestItem.AddressC), FrameTxTestFrames.SelfVerify(100_000));
-        frameTx.ChainId = ctx.Test.SpecProvider.ChainId;
-        frameTx.MaxFee = 1.Ether;
-        frameTx.GasPrice = 1;
-        FrameTxTestFrames.SignSecp256k1(frameTx, TestItem.PrivateKeyC);
 
-        JToken results = await CallBundle(ctx, Bundle(ctx, frameTx));
+        JToken results = await CallBundle(ctx, Bundle(ctx, BundleFrameTransaction(ctx, 1.Ether)));
 
         Assert.That((string?)results[0]!["fromAddress"], Is.EqualTo(TestItem.AddressC.ToString()));
+    }
+
+    [Test]
+    public async Task Eth_callBundle_reports_the_fees_a_frame_transaction_paid()
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
+
+        // The budget pays less than one wei per gas.
+        JToken results = await CallBundle(ctx, Bundle(ctx, BundleFrameTransaction(ctx, maxFee: 1)));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((string?)results[0]!["coinbaseDiff"], Is.EqualTo("1"));
+            Assert.That((string?)results[0]!["gasFees"], Is.EqualTo("1"));
+            Assert.That((string?)results[0]!["ethSentToCoinbase"], Is.EqualTo("0"));
+        }
+    }
+
+    [Test]
+    public async Task Eth_callBundle_counts_the_intrinsic_gas_of_a_frame_transaction_against_the_gas_cap([Values] bool fits)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
+        Transaction frameTx = BundleFrameTransaction(ctx, 1.Ether);
+        Assert.That(FrameTxValidation.TryCalculateGasBudget(frameTx, Eip8141Prototype.Instance, out _, out _, out ulong maxGas), Is.True);
+        ctx.Test.RpcConfig.GasCap = fits ? maxGas : maxGas - 1;
+
+        ResultWrapper<CallBundleResponse> result = ctx.Test.EthRpcModule.eth_callBundle(Bundle(ctx, frameTx));
+
+        Assert.That(result.Result.Error, fits ? Is.Null : Does.Contain("exceeds the gas left for the bundle"));
+    }
+
+    [Test]
+    public async Task Eth_callBundle_counts_a_frame_transaction_against_the_block_gas([Values] bool fits)
+    {
+        const ulong blockGasLimit = 1_000_000;
+        using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
+        CallBundleRequest request = Bundle(ctx, BundleFrameTransaction(ctx, 1.Ether), BundleTransaction(1, TestItem.AddressB, gasLimit: fits ? blockGasLimit / 2 : blockGasLimit));
+        request.GasLimit = blockGasLimit;
+
+        ResultWrapper<CallBundleResponse> result = ctx.Test.EthRpcModule.eth_callBundle(request);
+
+        Assert.That(result.Result.Error, fits ? Is.Null : Does.Contain(TransactionResult.BlockGasLimitExceeded.ErrorDescription));
     }
 
     /// <summary>EIP-8037: a transaction needs room in the execution and in the state gas of the block, not for the sum the ones before it used.</summary>
@@ -157,6 +194,9 @@ public partial class EthRpcModuleTests
         yield return Case("State block parent hash from a later block", Instruction.BLOCKHASH, 3, HeadParentHash, blocksBelowHead: 1);
         yield return Case("State block hash in the history contract from the next block", Instruction.BLOCKHASH, 1, HeadHash, spec: BlockhashFromState());
         yield return Case("State block hash in the history contract from a later block", Instruction.BLOCKHASH, 3, HeadHash, spec: BlockhashFromState());
+        // A ring of two blocks holds the hash of the block below the head in the slot of the block above it.
+        yield return Case("Unknown block between the state block and a later block", Instruction.BLOCKHASH, 2, static (_, _) => UInt256.Zero, blocksBelowHead: -1, spec: BlockhashFromState(ringBufferSize: 2));
+        yield return Case("State block hash in a history contract the later block has gone around", Instruction.BLOCKHASH, 3, static (_, _) => UInt256.Zero, spec: BlockhashFromState(ringBufferSize: 2));
         yield return Case("Slot of the timestamp", Instruction.SLOTNUM, 1, static (_, _) => 13, spec: Amsterdam.Instance, prepare: static (chain, specProvider, head, request) =>
         {
             specProvider.BeaconChainGenesisTimestamp = head.Timestamp - 10 * SecondsPerSlot(chain);
@@ -168,7 +208,8 @@ public partial class EthRpcModuleTests
         static UInt256 HeadHash(TestRpcBlockchain chain, BlockHeader head) => new(head.Hash!.Bytes, isBigEndian: true);
         static UInt256 HeadParentHash(TestRpcBlockchain chain, BlockHeader head) => new(head.ParentHash!.Bytes, isBigEndian: true);
         static ulong SecondsPerSlot(TestRpcBlockchain chain) => chain.Container.Resolve<IBlocksConfig>().SecondsPerSlot;
-        static IReleaseSpec BlockhashFromState() => new OverridableReleaseSpec(Prague.Instance) { IsEip7709Enabled = true };
+        static IReleaseSpec BlockhashFromState(ulong? ringBufferSize = null) =>
+            new OverridableReleaseSpec(Prague.Instance) { IsEip7709Enabled = true, Eip2935RingBufferSize = ringBufferSize ?? Eip2935Constants.RingBufferSize };
         static void EndProofOfWorkAtHead(TestRpcBlockchain chain, TestSpecProvider specProvider, BlockHeader head, CallBundleRequest request) =>
             specProvider.TerminalTotalDifficulty = chain.BlockTree.GetTotalDifficulty(head);
 
@@ -185,7 +226,7 @@ public partial class EthRpcModuleTests
         using Context ctx = await Context.Create(specProvider);
         BlockHeader head = ctx.Test.BlockTree.Head!.Header;
         Prepare code = Prepare.EvmCode;
-        if (instruction == Instruction.BLOCKHASH) code = code.PushData((byte)(head.Number - (ulong)blocksBelowHead));
+        if (instruction == Instruction.BLOCKHASH) code = code.PushData((byte)((long)head.Number - blocksBelowHead));
         CallBundleRequest request = Bundle(ctx, BundleCreation(0, code.Op(instruction).PushData(0).Op(Instruction.MSTORE).RETURN(0, 32).Done, gasLimit: 1_000_000));
         request.BlockNumber = head.Number + (ulong)distance;
         prepare?.Invoke(ctx.Test, specProvider, head, request);
@@ -260,6 +301,16 @@ public partial class EthRpcModuleTests
 
     private static Transaction BundleCreation(ulong nonce, byte[] initCode, ulong gasLimit = 200_000) =>
         Build.A.Transaction.WithNonce(nonce).WithCode(initCode).WithGasPrice(2).WithGasLimit(gasLimit).SignedAndResolved(TestItem.PrivateKeyC).TestObject;
+
+    private static Transaction BundleFrameTransaction(Context ctx, UInt256 maxFee)
+    {
+        Transaction frameTx = FrameTxTestFrames.FrameTx(TestItem.AddressC, FrameTxTestFrames.Secp256k1Proof(TestItem.AddressC), FrameTxTestFrames.SelfVerify(100_000));
+        frameTx.ChainId = ctx.Test.SpecProvider.ChainId;
+        frameTx.MaxFee = maxFee;
+        frameTx.GasPrice = 1;
+        FrameTxTestFrames.SignSecp256k1(frameTx, TestItem.PrivateKeyC);
+        return frameTx;
+    }
 
     private static byte[] RawBytes(Transaction transaction) => TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping);
 

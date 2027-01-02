@@ -75,7 +75,7 @@ public partial class EthRpcModule
         {
             BundledTransactionResult result = results[i];
             Transaction transaction = result.Transaction;
-            UInt256 fees = result.GasPrice * result.GasUsed;
+            UInt256 fees = result.Fees;
             totalFees += fees;
             totalGasUsed += result.GasUsed;
             ulong blobGasUsed = BlobGasCalculator.CalculateBlobGas(transaction);

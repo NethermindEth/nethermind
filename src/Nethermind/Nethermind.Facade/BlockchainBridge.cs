@@ -254,8 +254,7 @@ namespace Nethermind.Facade
             scope.Component.RequestState.BlobBaseFeeOverride = null;
             if (header.Number > parent.Number)
             {
-                // EIP-2935: the block after the state block records its hash, also when the bundle runs in a later one.
-                scope.Component.BlockhashStore.ApplyBlockhashStateChanges(parent.CreateSimulatedChild(header.Timestamp), spec);
+                ApplyBundleBlockhashHistory(scope.Component.BlockhashStore, parent, header, spec);
                 worldState.Commit(spec, commitRoots: false);
             }
             processor.SetBlockExecutionContext(blockExecutionContextFactory?.Create(header, spec) ?? new BlockExecutionContext(header, spec));
@@ -265,7 +264,7 @@ namespace Nethermind.Facade
             UInt256 balanceBefore = initialBalance;
             ulong gasLeft = gasCap;
             ulong blobGas = 0;
-            CallOutputTracer tracer = new();
+            BundleTracer tracer = new();
             CancellationTxTracer cancellableTracer = tracer.WithCancellation(cancellationToken);
             BundledTransactionResult[] results = new BundledTransactionResult[transactions.Length];
             for (int i = 0; i < results.Length; i++)
@@ -274,18 +273,17 @@ namespace Nethermind.Facade
                 Transaction tx = transactions[i];
                 tx.Hash ??= tx.CalculateHash();
                 blobGas += BlobGasCalculator.CalculateBlobGas(tx);
-                if (GetBundledTransactionError(tx, header, spec, gasLeft, blobGas) is { } error)
+                if (GetBundledTransactionError(tx, header, spec, gasLeft, blobGas, tracer) is { } error)
                     return Result<BundleSimulation>.Fail($"transaction {i} ({tx.Hash}): {error}");
 
-                tracer.Reset();
+                tracer.StartTransaction();
                 TransactionResult result = processor.Execute(tx, cancellableTracer);
                 if (!result.TransactionExecuted)
                     return Result<BundleSimulation>.Fail($"transaction {i} ({tx.Hash}): {result.ErrorDescription}");
 
                 gasLeft = gasLeft.SaturatingSub(tracer.GasSpent);
                 UInt256 balance = worldState.GetBalance(coinbase);
-                tx.TryCalculatePremiumPerGas(header.BaseFeePerGas, out UInt256 gasPrice);
-                results[i] = new BundledTransactionResult(tx, tracer.GasSpent, gasPrice, balance.SaturatingSub(balanceBefore),
+                results[i] = new BundledTransactionResult(tx, tracer.GasSpent, tracer.Fees, balance.SaturatingSub(balanceBefore),
                     tracer.ReturnValue ?? [], tracer.StatusCode == StatusCode.Success ? null : DescribeBundledFailure(result, tracer.Error));
                 balanceBefore = balance;
             }
@@ -293,28 +291,47 @@ namespace Nethermind.Facade
             return Result<BundleSimulation>.Success(new BundleSimulation(balanceBefore.SaturatingSub(initialBalance), results));
         }
 
+        /// <summary>Records the blocks from <paramref name="parent"/> up to the one of <paramref name="header"/> in the EIP-2935 history contract.</summary>
+        /// <remarks>
+        /// The blocks between the two do not exist, so their slots are cleared. The ring buffer would otherwise still hold the
+        /// hashes of much older blocks there.
+        /// </remarks>
+        private static void ApplyBundleBlockhashHistory(IBlockhashStore store, BlockHeader parent, BlockHeader header, IReleaseSpec spec)
+        {
+            if (!spec.IsEip2935Enabled) return;
+
+            BlockHeader recording = parent.CreateSimulatedChild(header.Timestamp);
+            store.ApplyBlockhashStateChanges(recording, spec);
+            recording.ParentHash = Keccak.Zero;
+            recording.Number = Math.Max(recording.Number, header.Number.SaturatingSub(spec.Eip2935RingBufferSize));
+            while (recording.Number < header.Number)
+            {
+                recording.Number++;
+                store.ApplyBlockhashStateChanges(recording, spec);
+            }
+        }
+
         /// <remarks>As in Flashbots, a revert is named without its reason, which the return data holds.</remarks>
         private static string DescribeBundledFailure(TransactionResult result, string? tracerError) =>
             (result.EvmExceptionType == EvmExceptionType.Revert ? null : result.GetErrorMessage(tracerError))
             ?? EvmExceptionType.Revert.GetEvmExceptionDescription()!;
 
-        private string? GetBundledTransactionError(Transaction tx, BlockHeader header, IReleaseSpec spec, ulong gasLeft, ulong blobGas)
+        private string? GetBundledTransactionError(Transaction tx, BlockHeader header, IReleaseSpec spec, ulong gasLeft, ulong blobGas, BundleTracer tracer)
         {
+            // The gas limit of a frame transaction leaves out its intrinsic gas and calldata floor.
+            ulong gasLimit = FrameTxValidation.TryCalculateGasBudget(tx, spec, out _, out _, out ulong maxGas) ? maxGas : tx.GasLimit;
             tx.SenderAddress ??= RecoverTxSender(tx, useSignatureChainId: !spec.ValidateChainId);
             return tx.SenderAddress is null ? "the sender cannot be recovered"
-                : tx.GasLimit > gasLeft ? $"gas limit {tx.GasLimit} exceeds the gas left for the bundle, {gasLeft}"
-                : !FitsBlockGas(tx, header, spec) ? TransactionResult.BlockGasLimitExceeded.ErrorDescription
+                : gasLimit > gasLeft ? $"gas limit {gasLimit} exceeds the gas left for the bundle, {gasLeft}"
+                : !FitsBlockGas(tx, header.GasLimit, spec, tracer) ? TransactionResult.BlockGasLimitExceeded.ErrorDescription
                 : blobGas > spec.GasCosts.MaxBlobGasPerBlock ? $"the bundle exceeds the blob gas limit of a block, {spec.GasCosts.MaxBlobGasPerBlock}"
                 : txValidator.IsWellFormed(tx, spec, header.GasLimit).Error;
         }
 
         /// <summary>Whether <paramref name="tx"/> fits in the gas its block has left, in each dimension under EIP-8037.</summary>
-        private static bool FitsBlockGas(Transaction tx, BlockHeader header, IReleaseSpec spec)
-        {
-            (ulong execution, ulong state) = header.GasUsedPerDimension ?? (header.GasUsed, 0);
-            return Eip8037BlockGasInclusionCheck.TryGetBlockGasReservations(tx, spec, out ulong executionReservation, out ulong stateReservation)
-                && Eip8037BlockGasInclusionCheck.Validate(header.GasLimit, execution, state, executionReservation, stateReservation) == Eip8037BlockGasInclusionCheck.Outcome.Ok;
-        }
+        private static bool FitsBlockGas(Transaction tx, ulong blockGasLimit, IReleaseSpec spec, BundleTracer tracer) =>
+            Eip8037BlockGasInclusionCheck.TryGetBlockGasReservations(tx, spec, out ulong executionReservation, out ulong stateReservation)
+            && Eip8037BlockGasInclusionCheck.Validate(blockGasLimit, tracer.BlockExecutionGas, tracer.BlockStateGas, executionReservation, stateReservation) == Eip8037BlockGasInclusionCheck.Outcome.Ok;
 
         /// <summary>Whether a block of only <paramref name="transactions"/> is above the EIP-7934 limit.</summary>
         /// <remarks>The header of <paramref name="parent"/> stands in for the block's own, whose roots are unknown.</remarks>
