@@ -108,9 +108,9 @@ public class StatelessInputGeneratorTests
 
     [Test]
     [NonParallelizable]
-    public async Task Tracing_reports_the_system_calls_apart_from_the_transactions_and_keeps_what_they_return()
+    public async Task Tracing_reports_the_system_calls_apart_from_the_transactions_and_keeps_what_they_return([Values] bool amsterdam)
     {
-        (Block block, Witness witness, ISpecProvider specProvider) = CreateBlock(amsterdam: false, currentChainActivation: true);
+        (Block block, Witness witness, ISpecProvider specProvider) = CreateBlock(amsterdam, currentChainActivation: true);
         using (witness)
         {
             byte[] encoded = (await InputGenerator.EncodeInput(block, witness, specProvider))!;
@@ -120,7 +120,12 @@ public class StatelessInputGeneratorTests
 
             IReleaseSpec spec = specProvider.GetSpec(block.Header);
             // Not the deposit contract, which a transaction calls.
-            Assert.That(called.Contracts, Is.EquivalentTo(new[] { spec.Eip7002ContractAddress, spec.Eip7251ContractAddress }));
+            Address?[] expected =
+            [
+                spec.Eip7002ContractAddress, spec.Eip7251ContractAddress,
+                .. amsterdam ? (Address[])[Eip8282Constants.BuilderDepositRequestPredeployAddress, Eip8282Constants.BuilderExitRequestPredeployAddress] : []
+            ];
+            Assert.That(called.Contracts, Is.EquivalentTo(expected));
         }
     }
 
