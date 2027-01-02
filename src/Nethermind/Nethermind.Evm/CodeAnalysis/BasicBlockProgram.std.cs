@@ -43,7 +43,7 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
         DupDup, SwapDup, DupSwap, DupSwapPop, Reverse,
         Pop2, Pop3, Pop4, Pop5, SwapPop, SwapPop2, SwapPop3, SwapPop4, SwapPop5,
         SwapSwap, SwapSwapPop, SwapSwapPop2, SwapSwapPop3,
-        PushShl, PushShr,
+        PushShift,
         Push2Jump, Push2JumpIf, Push2, CheckedMultiply, CheckedArrayLoad,
         CopyLoop, ReplaceSum, DupMStore, DupLoad, PushSLoad,
         Count
@@ -394,8 +394,7 @@ internal sealed class BasicBlockProgram(int bodySetId, byte[] dispatch)
         if (pushZero || code.Length < 3) return Operation.Ordinary;
         switch (code[2])
         {
-            case SHL when bodies[SHL].IsDefined: return Operation.PushShl;
-            case SHR when bodies[SHR].IsDefined: return Operation.PushShr;
+            case SHL or SHR when bodies[code[2]].IsDefined: return Operation.PushShift;
             case ADD:
                 return code[3..] is [PUSH2, _, _, JUMP, ..] && IsTarget(code[4..], destinations) ? Operation.AddJump : Operation.PushAdd;
             case PUSH0 when (byte)code[1] is EvmStack.WordSize or (2 * EvmStack.WordSize)
