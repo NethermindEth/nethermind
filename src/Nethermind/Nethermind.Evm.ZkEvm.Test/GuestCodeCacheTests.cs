@@ -1,11 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Collections.Generic;
 using System.Linq;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Evm.CodeAnalysis;
+using Nethermind.Evm.GasPolicy;
 using Nethermind.Int256;
+using Nethermind.Specs.Forks;
 using NUnit.Framework;
 
 namespace Nethermind.Evm.ZkEvm.Test;
@@ -43,12 +46,12 @@ public class GuestCodeCacheTests
         nint[] otherTable = new nint[1];
 
         CodeInfo.HandlerCaches caches = new(0, 0);
-        nint[]? cache = codeInfo.GetHandlerCache(table, caches);
+        nint[]? cache = codeInfo.GetHandlerCache(table, caches, compiled: true);
         Assert.That(cache, Is.Not.Null);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(codeInfo.GetHandlerCache(otherTable, caches), Is.Null);
-            Assert.That(codeInfo.GetHandlerCache(table, caches), Is.SameAs(cache));
+            Assert.That(codeInfo.GetHandlerCache(otherTable, caches, compiled: true), Is.Null);
+            Assert.That(codeInfo.GetHandlerCache(table, caches, compiled: true), Is.SameAs(cache));
         }
     }
 
@@ -66,6 +69,60 @@ public class GuestCodeCacheTests
             Assert.That(caches.TryCreate(codeLength), Is.All.EqualTo((nint)12345));
             Assert.That(caches.ReadOnly(codeLength), Is.All.EqualTo((nint)23456));
         }
+    }
+
+    /// <summary>
+    /// A new handler cache gets its code's compiled segments as the guest installs them: only where the run may use
+    /// them and the code carries its hash, once per cache, and the shared read-only cache never.
+    /// </summary>
+    [Test]
+    public unsafe void New_handler_caches_get_the_compiled_segments_of_their_code()
+    {
+        CompiledSegmentPrograms.Program program = CompiledSegmentPrograms.All[0];
+        ValueHash256 hash = new(System.Convert.FromHexString(program.Hash));
+        CodeInfo.HandlerCaches caches = new(0, 0) { InstallCompiledSegments = &RecordInstall };
+        nint[] table = new nint[1];
+        nint[] otherTable = new nint[1];
+        s_installs.Clear();
+
+        CodeInfo code = new(program.Code);
+        code.StampCodeHash(in hash);
+        nint[] cache = code.GetHandlerCache(table, caches, compiled: true)!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(s_installs, Is.EqualTo(new[] { (hash, program.Code.Length) }));
+            if (!AotSegments.CodeHashes.IsEmpty)
+                Assert.That(cache[0], Is.Not.Zero, "The profile's segment for the program is not at position 0");
+        }
+
+        // The same table keeps its cache; another table gets a new one, with the segments again.
+        nint[]? same = code.GetHandlerCache(table, caches, compiled: true);
+        int afterSame = s_installs.Count;
+        nint[]? other = code.GetHandlerCache(otherTable, caches, compiled: true);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(same, Is.SameAs(cache));
+            Assert.That(afterSame, Is.EqualTo(1));
+            Assert.That(other, Is.Not.SameAs(cache));
+            Assert.That(s_installs, Has.Count.EqualTo(2));
+        }
+
+        // A traced or cancelable run, and a code without its hash, such as init code, get none.
+        CodeInfo uncompiled = new(program.Code);
+        uncompiled.StampCodeHash(in hash);
+        uncompiled.GetHandlerCache(table, caches, compiled: false);
+        new CodeInfo(program.Code).GetHandlerCache(table, caches, compiled: true);
+        caches.ReadOnly(program.Code.Length);
+        Assert.That(s_installs, Has.Count.EqualTo(2));
+    }
+
+    private static readonly List<(ValueHash256 Hash, int Length)> s_installs = [];
+
+    /// <summary>Records the install and makes it as the guest does, under the latest fork.</summary>
+    private static void RecordInstall(in ValueHash256 codeHash, int codeLength, nint[] cache)
+    {
+        s_installs.Add((codeHash, codeLength));
+        VirtualMachine<EthereumGasPolicy>.InstallCompiledSegments(Osaka.Instance, in codeHash, codeLength, cache);
     }
 
     private static readonly ValueHash256 Stored = new("0x1c4a6a8d24f1b3c5e7091b2d4f6a8c0e2a4c6e8f0b2d4f6a8c0e2a4c6e8f0b2d");

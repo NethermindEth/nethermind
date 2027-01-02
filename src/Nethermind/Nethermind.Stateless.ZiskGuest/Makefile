@@ -9,6 +9,22 @@ SRC_DIR := /nethermind/src
 
 GUEST_LIBC := zisk
 GUEST_OBJECTS := merkle.o
+
+# The guest profile (see tools/GuestProfile): the hot paths of its codes run compiled, and a witness code it knows takes
+# its hash from it instead of hashing. It adds about 100 MB of generated C# to the build, so only CI, whose guests are
+# measured and released, takes it by default; GUEST_PROFILE=mainnet builds that guest elsewhere, GUEST_PROFILE=<path>
+# takes another profile, and GUEST_PROFILE= builds without one. The known codes' bytes are linked from known-codes.S; set before the include,
+# which reads GUEST_OBJECTS.
+GUEST_PROFILE ?= $(if $(filter true,$(CI)),mainnet)
+# The mainnet profile: a release of NethermindEth/nethermind-profiles, which also holds the statistics it was selected
+# from. It decides the guest's verification key, so the download is checked against MAINNET_PROFILE_SHA256.
+MAINNET_PROFILE_VERSION := mainnet-26747804-26748852
+MAINNET_PROFILE_SHA256 := bd2b27158981320d1075876a5490db69674b1b8c17eda4cebf275dc8e3db0326
+MAINNET_PROFILE := $(GUEST_DIR)/obj/profile-$(MAINNET_PROFILE_VERSION)/mainnet.nmgp
+ifeq ($(GUEST_PROFILE),mainnet)
+override GUEST_PROFILE := $(MAINNET_PROFILE)
+endif
+GUEST_OBJECTS += $(if $(GUEST_PROFILE),known-codes.o)
 # The runtime package of ZisK; build.mk gives its .nupkg to bflat.
 GUEST_PACKAGE := Nethermind.ZiskOS.Runtime
 
@@ -47,6 +63,36 @@ OPT_FLAGS += \
 # s1-s8 and never save them, so the interpreter state stays in registers across calls.
 # On the pinned blocks: 1.1% fewer steps, 0.4% less cost.
 OPT_FLAGS += --codegenopt JitZkHandlerConv=1
+
+GUEST_PROFILE_FLAGS := $(if $(GUEST_PROFILE),-p:ZkGuestProfile=$(abspath $(GUEST_PROFILE)))
+
+AOT_GENERATOR := $(MAKEFILE_DIR)/../Nethermind.Stateless.AotGenerator/Nethermind.Stateless.AotGenerator.csproj
+
+# The guest's build runs the generator outside its zkEVM build, where that build's restore does not reach: built first
+# here, in the configuration the guest's build references it in.
+dotnet-build: $(if $(GUEST_PROFILE),aot-generator $(GUEST_PROFILE))
+aot-generator:
+	dotnet build -c release $(AOT_GENERATOR)
+.PHONY: aot-generator
+
+$(MAINNET_PROFILE):
+	mkdir -p $(@D)
+	curl -fsSL --retry 3 -o $@.tmp https://github.com/NethermindEth/nethermind-profiles/releases/download/$(MAINNET_PROFILE_VERSION)/$(@F)
+	echo "$(MAINNET_PROFILE_SHA256)  $@.tmp" | sha256sum -c --quiet
+	mv $@.tmp $@
+
+# Rendered every build, as the profile may change without its file getting newer; the generator rewrites a file only
+# when its bytes change, so known-codes.o is assembled again only then. It writes known-codes.inc along with the .bin, and
+# either can change alone: codes split elsewhere are the same bytes under another name. FORCE on the .inc makes a parallel
+# make look at it after the generator ran, rather than before.
+$(GUEST_DIR)/known-codes.o: $(GUEST_DIR)/known-codes.bin $(GUEST_DIR)/known-codes.inc
+$(GUEST_DIR)/known-codes.inc: $(GUEST_DIR)/known-codes.bin FORCE
+	@test -f $@
+$(GUEST_DIR)/known-codes.bin: FORCE aot-generator $(GUEST_PROFILE)
+	dotnet run -c release --no-build --project $(AOT_GENERATOR) -- $(abspath $(GUEST_PROFILE)) known-code-bytes $@
+
+.PHONY: FORCE
+FORCE:
 
 ZISK_IMAGE ?= nethermindeth/zisk:1.4.0-alpha@sha256:76bc753857e1807b724979a119ba919af0d857b3ea5deda982fd84b1be2cb930
 

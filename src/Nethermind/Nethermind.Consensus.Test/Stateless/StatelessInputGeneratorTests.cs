@@ -5,6 +5,7 @@
 
 using System;
 using System.Buffers.Binary;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -31,6 +32,7 @@ using Nethermind.Db;
 using Nethermind.Evm;
 using Nethermind.Evm.Precompiles;
 using Nethermind.Evm.State;
+using Nethermind.Evm.Tracing;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Serialization.Rlp.Eip7928;
@@ -50,6 +52,20 @@ namespace Nethermind.Consensus.Test.Stateless;
 
 public class StatelessInputGeneratorTests
 {
+    [Test]
+    public void Zisk_frame_gives_back_its_data_and_rejects_what_ziskemu_does()
+    {
+        byte[] data = [1, 2];
+        byte[] frame = ZiskFrame.Wrap(data);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ZiskFrame.Unwrap(frame).ToArray(), Is.EqualTo(data));
+            Assert.That(() => ZiskFrame.Unwrap(frame.AsSpan(0, frame.Length - 6)).Length, Throws.InstanceOf<InvalidDataException>(), "padding cut off");
+            Assert.That(() => ZiskFrame.Unwrap(frame.AsSpan(0, sizeof(ulong))).Length, Throws.InstanceOf<InvalidDataException>(), "data cut off");
+        }
+    }
+
     [Test]
     [NonParallelizable]
     public async Task Encoded_execution_checks_reconstructed_header_hash(
@@ -87,6 +103,49 @@ public class StatelessInputGeneratorTests
                 Assert.That(HeaderValidator.ValidateHash(reconstructed.Header), Is.EqualTo(mutation is "valid" or "requests"));
                 encoded = Reencode(encoded, input);
             }
+        }
+    }
+
+    [Test]
+    [NonParallelizable]
+    public async Task Tracing_reports_the_system_calls_apart_from_the_transactions_and_keeps_what_they_return([Values] bool amsterdam)
+    {
+        (Block block, Witness witness, ISpecProvider specProvider) = CreateBlock(amsterdam, currentChainActivation: true);
+        using (witness)
+        {
+            byte[] encoded = (await InputGenerator.EncodeInput(block, witness, specProvider))!;
+            CalledContracts called = new();
+            // A valid block has the requests its system calls returned.
+            Assert.That(StatelessExecutor.Trace(encoded, new TransactionsOnly(), called), Is.True);
+
+            IReleaseSpec spec = specProvider.GetSpec(block.Header);
+            // Not the deposit contract, which a transaction calls.
+            Address?[] expected =
+            [
+                spec.Eip7002ContractAddress, spec.Eip7251ContractAddress,
+                .. amsterdam ? (Address[])[Eip8282Constants.BuilderDepositRequestPredeployAddress, Eip8282Constants.BuilderExitRequestPredeployAddress] : []
+            ];
+            Assert.That(called.Contracts, Is.EquivalentTo(expected));
+        }
+    }
+
+    private sealed class CalledContracts : TxTracer
+    {
+        public CalledContracts() => IsTracingInstructions = true;
+
+        public HashSet<Address> Contracts { get; } = [];
+
+        public override void StartOperation(int pc, Instruction opcode, ulong gas, in ExecutionEnvironment env) =>
+            Contracts.Add(env.ExecutingAccount);
+    }
+
+    /// <summary>Takes no trace without a transaction, as block tracers that do not trace rewards may.</summary>
+    private sealed class TransactionsOnly : BlockTracer
+    {
+        public override ITxTracer StartNewTxTrace(Transaction? tx)
+        {
+            ArgumentNullException.ThrowIfNull(tx);
+            return NullTxTracer.Instance;
         }
     }
 

@@ -113,8 +113,10 @@ public static partial class StatelessExecutor
         return false;
     }
 
+    static partial void TraceSystemCalls(StatelessBlockProcessingEnv blockProcessingEnv, ITxTracer? tracer);
+
     private static bool Execute(Block suggestedBlock, Witness witness, ISpecProvider specProvider, IReleaseSpec spec,
-        bool validateHashes, IBlockTracer? blockTracer = null)
+        bool validateHashes, IBlockTracer? blockTracer = null, ITxTracer? systemCallTracer = null)
     {
         // Every entry point executes through here, so none can run a block without the setup.
         InitializeKzg(spec);
@@ -156,6 +158,7 @@ public static partial class StatelessExecutor
 
         StatelessBlockProcessingEnv blockProcessingEnv = new(
             witness, specProvider, Always.Valid, NullLogManager.Instance, blockTree, blockValidator);
+        TraceSystemCalls(blockProcessingEnv, systemCallTracer);
 
         if (!blockProcessingEnv.WorldState.TryBeginScope(parentHeader, out IDisposable? scope))
         {

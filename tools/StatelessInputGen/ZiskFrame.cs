@@ -9,7 +9,7 @@ namespace Nethermind.StatelessInputGen;
 /// The Zisk input frame: the data length as a little-endian <see cref="ulong"/>,
 /// followed by the data, zero-padded to a multiple of 8 bytes.
 /// </summary>
-internal static class ZiskFrame
+public static class ZiskFrame
 {
     internal const int HeaderLength = sizeof(ulong);
 
@@ -36,7 +36,7 @@ internal static class ZiskFrame
     }
 
     /// <summary>Wraps the data in a newly allocated frame.</summary>
-    internal static byte[] Wrap(ReadOnlySpan<byte> data)
+    public static byte[] Wrap(ReadOnlySpan<byte> data)
     {
         byte[] frame = new byte[GetFrameLength(data.Length)];
 
@@ -44,5 +44,23 @@ internal static class ZiskFrame
         FrameInPlace(frame, data.Length);
 
         return frame;
+    }
+
+    /// <summary>The data <paramref name="frame"/> holds.</summary>
+    /// <exception cref="InvalidDataException">The frame is shorter than its header or than the length it declares, or
+    /// is not a multiple of 8 bytes, which ziskemu rejects.</exception>
+    public static ReadOnlySpan<byte> Unwrap(ReadOnlySpan<byte> frame)
+    {
+        if (frame.Length < HeaderLength)
+            throw new InvalidDataException($"the {frame.Length}-byte frame is shorter than its header");
+
+        if (frame.Length % sizeof(ulong) != 0)
+            throw new InvalidDataException($"the {frame.Length}-byte frame is not a multiple of {sizeof(ulong)} bytes");
+
+        ulong length = BinaryPrimitives.ReadUInt64LittleEndian(frame);
+        if (length > (ulong)(frame.Length - HeaderLength))
+            throw new InvalidDataException($"the framed length {length} exceeds the {frame.Length}-byte frame");
+
+        return frame.Slice(HeaderLength, (int)length);
     }
 }

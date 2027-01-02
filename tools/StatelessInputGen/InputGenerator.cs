@@ -24,7 +24,7 @@ using Spectre.Console;
 
 namespace Nethermind.StatelessInputGen;
 
-internal static class InputGenerator
+public static class InputGenerator
 {
     internal static async Task<int> Generate(string blockParam, Uri host, Uri? beaconUrl, string output, bool forZisk, bool trusted, CancellationToken cancellationToken = default)
     {
@@ -70,7 +70,7 @@ internal static class InputGenerator
     /// <summary>Encodes a block and its witness as a stateless input, recovering missing execution requests and the block access list.</summary>
     /// <remarks>Recovery mutates the supplied block: it fills transaction senders, marks the header post-merge,
     /// and attaches execution requests, generated access lists and account changes from replay.</remarks>
-    internal static async Task<byte[]?> EncodeInput(
+    public static async Task<byte[]?> EncodeInput(
         Block block, Witness witness, ISpecProvider specProvider, CancellationToken cancellationToken = default)
     {
         IReleaseSpec spec = specProvider.GetSpec(block.Header);
@@ -289,7 +289,7 @@ internal static class InputGenerator
         _ => $"Unknown ({chainId})"
     };
 
-    internal static ISpecProvider GetSpecProvider(ulong chainId) =>
+    public static ISpecProvider GetSpecProvider(ulong chainId) =>
         ChainSpecBasedSpecProvider.KnownProvidersByChainId.TryGetValue(chainId, out IForkAwareSpecProvider? specProvider)
             ? specProvider
             : throw new ArgumentException($"Unknown chain id: {chainId}", nameof(chainId));

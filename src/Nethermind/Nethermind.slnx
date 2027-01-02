@@ -118,6 +118,7 @@
     <Project Path="Nethermind.Specs.Test/Nethermind.Specs.Test.csproj" />
     <Project Path="Nethermind.State.Flat.History.Test/Nethermind.State.Flat.History.Test.csproj" />
     <Project Path="Nethermind.State.Flat.Test/Nethermind.State.Flat.Test.csproj" />
+    <Project Path="Nethermind.Stateless.AotGenerator.Test/Nethermind.Stateless.AotGenerator.Test.csproj" />
     <Project Path="Nethermind.State.Test/Nethermind.State.Test.csproj" />
     <Project Path="Nethermind.Synchronization.Test/Nethermind.Synchronization.Test.csproj" />
     <Project Path="Nethermind.Taiko.Test/Nethermind.Taiko.Test.csproj" />
@@ -191,6 +192,7 @@
   <Project Path="Nethermind.State.Flat/Nethermind.State.Flat.csproj" />
   <Project Path="Nethermind.State.Flat.History/Nethermind.State.Flat.History.csproj" />
   <Project Path="Nethermind.State/Nethermind.State.csproj" />
+  <Project Path="Nethermind.Stateless.AotGenerator/Nethermind.Stateless.AotGenerator.csproj" />
   <Project Path="Nethermind.Stateless.Executor/Nethermind.Stateless.Executor.csproj" />
   <Project Path="Nethermind.Synchronization/Nethermind.Synchronization.csproj" />
   <Project Path="Nethermind.Taiko/Nethermind.Taiko.csproj" />
