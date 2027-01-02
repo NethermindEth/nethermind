@@ -394,7 +394,7 @@ public partial class EthRpcModuleTests
         Block previous = chain.BlockTree.Head!;
         BlockHeader bestKnown = Build.A.BlockHeader.WithNumber(previous.Number + 2).TestObject;
         chain.BlockTree.Insert(bestKnown, chain.BlockTree.GetTotalDifficulty(previous.Header)!.Value + 1_000_000_000ul);
-        Block head = await chain.AddBlock(TestRpcBlockchain.BuildSimpleTransaction.WithNonce(3).TestObject);
+        Block head = await chain.AddBlock(TestRpcBlockchain.BuildSimpleTransaction.WithNonce(3).SignedAndResolved(TestItem.PrivateKeyA).TestObject);
         chain.Container.Resolve<IDeferredBlockDataWriter>().Drain();
 
         JToken unindexed = JToken.Parse(await chain.TestEthRpc("eth_getTransactionByHash", head.Transactions[0].Hash!.ToString()))["result"]!;

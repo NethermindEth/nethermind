@@ -1952,9 +1952,9 @@ public partial class EthRpcModuleTests
     }
 
     // Chain 1, nonce 0, 100000 gas, no value or data; the cases differ in the recipient and the access list.
-    [TestCase("", "0xbfa8edae1a51ad390e4b8db674e2c44d4964c3c30973ff14db0f67fb82cd0e28", TestName = "Fee cap beyond 256 bits names a call")]
-    [TestCase(""","to":null""", "0x8e5bf475233b54bb39af2a960ff11fdf9efab2dbfd3e6ac0e003c6ad8a434230", TestName = "Fee cap beyond 256 bits names a contract creation")]
-    [TestCase(""","accessList":[{"address":"0x00000000000000000000000000000000000000aa","storageKeys":["0x0000000000000000000000000000000000000000000000000000000000000001"]}]""", "0x6bba4617a334e048a917b2f0761a50ca98f60c5c0442538a5d36c8489d307e49", TestName = "Fee cap beyond 256 bits names a call with an access list")]
+    [TestCase("", "0x5712b9be569e074fa6465a4f332a8c328dbd7f8face89aeb61c89054082a4251", TestName = "Fee cap beyond 256 bits names a call")]
+    [TestCase(""","to":null""", "0xbfb8dcfd6abde671076daf17291bf3032a776a6fe21a8fd3b66446c293a26e70", TestName = "Fee cap beyond 256 bits names a contract creation")]
+    [TestCase(""","accessList":[{"address":"0x00000000000000000000000000000000000000aa","storageKeys":["0x0000000000000000000000000000000000000000000000000000000000000001"]}]""", "0x44cda273b859b4a4d9859d2edb9e0077df6219948e31ef9eef2f27d77107f9d4", TestName = "Fee cap beyond 256 bits names a call with an access list")]
     public async Task Eth_createAccessList_priority_fee_whose_filled_fee_cap_exceeds_256_bits_fails_on_the_low_bits(string extraFields, string expectedHash)
     {
         using Context ctx = await Context.CreateWithLondonEnabled();
@@ -1968,7 +1968,7 @@ public partial class EthRpcModuleTests
         UInt256 lowBits = baseFee * 2 - 1;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(baseFee, Is.EqualTo((UInt256)765_625_000), "the hash below is for this base fee");
+            Assert.That(baseFee, Is.EqualTo((UInt256)766_199_219), "the hash below is for this base fee");
             // The transaction is named with the 257-bit fee cap it was filled with.
             Assert.That(JToken.Parse(serialized)["error"]?["message"]?.Value<string>(),
                 Is.EqualTo($"failed to apply transaction: {expectedHash} err: max priority fee per gas higher than max fee per gas: address {sender}, maxPriorityFeePerGas: {priorityFee}, maxFeePerGas: {lowBits}"),

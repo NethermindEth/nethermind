@@ -118,7 +118,7 @@ public class TestBlockchain : IDisposable
     protected IBlockProducerEnvFactory BlockProducerEnvFactory => _fromContainer.BlockProducerEnvFactory;
     protected ISealer Sealer => _fromContainer.Sealer;
 
-    public static TransactionBuilder<Transaction> BuildSimpleTransaction => Builders.Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyA).To(AccountB);
+    public static TransactionBuilder<Transaction> BuildSimpleTransaction => Builders.Build.A.Transaction.To(AccountB);
 
     public IContainer Container { get; set; } = null!;
     private ChainSpec? _chainSpec = null!;
@@ -454,8 +454,8 @@ public class TestBlockchain : IDisposable
     protected virtual async Task AddBlocksOnStart()
     {
         await AddBlock();
-        await AddBlock(CreateTransactionBuilder().WithNonce(0).TestObject);
-        await AddBlock(CreateTransactionBuilder().WithNonce(1).TestObject, CreateTransactionBuilder().WithNonce(2).TestObject);
+        await AddBlock(CreateTransactionBuilder().WithNonce(0).SignedAndResolved(TestItem.PrivateKeyA).TestObject);
+        await AddBlock(CreateTransactionBuilder().WithNonce(1).SignedAndResolved(TestItem.PrivateKeyA).TestObject, CreateTransactionBuilder().WithNonce(2).SignedAndResolved(TestItem.PrivateKeyA).TestObject);
 
         using AutoCancelTokenSource cts = CreateCancellationSource();
         while (true)
@@ -544,10 +544,10 @@ public class TestBlockchain : IDisposable
     {
         ulong nonce = StateReader.GetNonce(BlockTree.Head!.Header, TestItem.AddressA);
         Transaction tx = Builders.Build.A.Transaction
-            .SignedAndResolved(TestItem.PrivateKeyA)
             .To(address)
             .WithNonce(nonce + index)
             .WithValue(ether)
+            .SignedAndResolved(TestItem.PrivateKeyA)
             .TestObject;
         return tx;
     }

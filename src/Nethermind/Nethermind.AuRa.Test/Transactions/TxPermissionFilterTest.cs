@@ -348,7 +348,7 @@ public class TxPermissionFilterTest
             GeneratedTransaction tx = Nethermind.Core.Test.Builders.Build.A.GeneratedTransaction.WithData(new byte[] { 0, 1 })
                 .SignedAndResolved(GetPrivateKey(1)).WithChainId(105).WithGasPrice(0).WithValue(0).TestObject;
             await AddBlock(tx);
-            await AddBlock(BuildSimpleTransaction.WithNonce(1).TestObject, BuildSimpleTransaction.WithNonce(2).TestObject);
+            await AddBlock(BuildSimpleTransaction.WithNonce(1).SignedAndResolved(TestItem.PrivateKeyA).TestObject, BuildSimpleTransaction.WithNonce(2).SignedAndResolved(TestItem.PrivateKeyA).TestObject);
         }
     }
 
