@@ -588,7 +588,7 @@ public class KademliaAdapter(
             KademliaAdapter adapter = state.Adapter;
             EnrRequestMsg msg = new(state.Receiver.DiscoveryAddress, adapter.CalculateExpirationTime());
 
-            return adapter.CallAndWaitForResponse(MsgType.EnrResponse, new EnrResponseHandler(msg), state.Receiver, state.Session, msg, adapter._requestEnrTimeout, token);
+            return adapter.CallAndWaitForResponse(MsgType.EnrResponse, new EnrResponseHandler(msg), state.Receiver, state.Session, msg, adapter._requestEnrTimeout, token, requireExactEndpoint: true);
         }, token);
 
         return response.HasResponse ? response.Value : null;
