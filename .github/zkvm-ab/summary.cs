@@ -8,7 +8,8 @@
 // format. Exits with 1 when a block is missing, a run failed or the arms disagree on an output.
 // Each directory holds one artifact per guest and format (zkab-base-<guest>-<format>,
 // zkab-results-<guest>-<format>). A row counts only in the artifact of its own arm, guest and
-// format. The workflow checks the base artifacts against the seal taken before any head code ran.
+// format. Costs of different ZisK cost models are not comparable, so their deltas are left out.
+// The workflow checks the base artifacts against the seal taken before any head code ran.
 using System.Globalization;
 using System.Text;
 using System.Text.Encodings.Web;
@@ -41,11 +42,11 @@ foreach (var (arm, directory, prefix) in new[] { ("base", args[0], "zkab-base"),
                 foreach (var line in File.ReadLines(path))
                 {
                     var parts = line.Split('\t');
-                    if (parts.Length != 8 || parts[0] != vm || parts[1] != format || parts[2] != arm)
+                    if (parts.Length != 9 || parts[0] != vm || parts[1] != format || parts[2] != arm)
                         continue;
                     if (!rows.TryGetValue((vm, format), out var data))
                         rows[(vm, format)] = data = [];
-                    data[(arm, parts[3])] = new Row(parts[4], parts[5], parts[6], parts[7] == "OK");
+                    data[(arm, parts[3])] = new Row(parts[4], parts[5], parts[6], parts[7] == "OK", parts[8]);
                 }
             }
         }
@@ -92,8 +93,13 @@ foreach (var vm in guests)
         var complete = blocks.Length > 0;
         var costComplete = blocks.Length > 0 && hasCost;
         var identical = blocks.Length > 0;
+        var baseModel = Model(data, "base");
+        var headModel = Model(data, "head");
+        var sameModel = baseModel is null || headModel is null || baseModel == headModel;
         var blockResults = new JsonArray();
         lines.AddRange(["", $"### {vm} {format}", ""]);
+        if (!sameModel)
+            lines.AddRange([$"⚠️ The base cost comes from ZisK cost model {baseModel} and the head cost from {headModel}, so cost deltas are left out. The {unit} compare as usual.", ""]);
         var header = $"| block | base {unit} | head {unit} | delta |";
         var rule = "|---|---:|---:|---:|";
         if (hasCost)
@@ -120,7 +126,7 @@ foreach (var vm in guests)
             identical &= same;
             var row = $"| {(block.EndsWith(".ssz", StringComparison.Ordinal) ? block[..^4] : block)} | {Show(baseMetric)} | {Show(headMetric)} | {Cell(headMetric, baseMetric)} |";
             if (hasCost)
-                row += $" {Show(baseCost)} | {Show(headCost)} | {Cell(headCost, baseCost)} |";
+                row += $" {Show(baseCost)} | {Show(headCost)} | {CostCell(headCost, baseCost, sameModel)} |";
             lines.Add(row + $" {(same ? "identical" : "DIFFERENT OR FAILED")} |");
             blockResults.Add(new JsonObject
             {
@@ -130,7 +136,7 @@ foreach (var vm in guests)
                 ["change"] = Change(headMetric, baseMetric),
                 ["base_cost"] = baseCost,
                 ["head_cost"] = headCost,
-                ["cost_change"] = Change(headCost, baseCost),
+                ["cost_change"] = sameModel ? Change(headCost, baseCost) : null,
                 ["identical"] = same,
             });
         }
@@ -138,7 +144,7 @@ foreach (var vm in guests)
         long? costBase = costComplete ? baseCosts : null, costHead = costComplete ? headCosts : null;
         var totalRow = $"| **total** | {Show(totalBase)} | {Show(totalHead)} | {Cell(totalHead, totalBase)} |";
         if (hasCost)
-            totalRow += $" {Show(costBase)} | {Show(costHead)} | {Cell(costHead, costBase)} |";
+            totalRow += $" {Show(costBase)} | {Show(costHead)} | {CostCell(costHead, costBase, sameModel)} |";
         lines.Add(totalRow + $" {(identical ? "identical" : "CHECK")} |");
         results.Add(new JsonObject
         {
@@ -147,7 +153,7 @@ foreach (var vm in guests)
             ["unit"] = unit,
             ["blocks"] = blockResults,
             ["total"] = new JsonObject { ["base"] = totalBase, ["head"] = totalHead, ["change"] = Change(totalHead, totalBase) },
-            ["total_cost"] = hasCost ? new JsonObject { ["base"] = costBase, ["head"] = costHead, ["change"] = Change(costHead, costBase) } : null,
+            ["total_cost"] = hasCost ? new JsonObject { ["base"] = costBase, ["head"] = costHead, ["change"] = sameModel ? Change(costHead, costBase) : null, ["base_model"] = baseModel, ["head_model"] = headModel } : null,
             ["complete"] = complete,
             ["identical"] = identical,
         });
@@ -184,8 +190,20 @@ static string Cell(long? head, long? baseValue)
     return $"{(delta >= 0 ? "+" : "")}{delta.ToString("N0", CultureInfo.InvariantCulture)} ({(percent.StartsWith('-') ? "" : "+")}{percent}%)";
 }
 
+static string CostCell(long? head, long? baseValue, bool sameModel) =>
+    sameModel || head is null || baseValue is null ? Cell(head, baseValue) : "other model";
+
+// The cost models of an arm's measured costs, or null if it has none. One arm runs one ziskemu, so this is one model.
+static string? Model(Dictionary<(string Arm, string Block), Row> data, string arm)
+{
+    var models = data.Where(entry => entry.Key.Arm == arm && Num(entry.Value.Cost) is not null)
+        .Select(entry => Num(entry.Value.CostModel) is { } version ? $"v{version}" : "unnamed")
+        .Distinct().Order(StringComparer.Ordinal).ToArray();
+    return models.Length == 0 ? null : string.Join(", ", models);
+}
+
 static string Show(long? value) => value is null ? "n/a" : value.Value.ToString("N0", CultureInfo.InvariantCulture);
 
 static string Short(string sha) => sha.Length > 0 ? sha[..Math.Min(12, sha.Length)] : "?";
 
-record Row(string Metric, string Cost, string Output, bool Ok);
+record Row(string Metric, string Cost, string Output, bool Ok, string CostModel);

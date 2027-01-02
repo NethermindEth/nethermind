@@ -428,7 +428,9 @@ jobs:
 
               echo "Running block $block_number ($block_hash)"
               set +e
-              timeout "$BLOCK_TIMEOUT" make -C "$guest_dir" run INPUT="$block_number.ssz" 2>&1 | tee "$log_file"
+              # ZISK_ROM_OPT=none: ziskemu 1.5 would spend about 20 s of each start optimizing the ROM.
+              # The other guests' Makefiles ignore it.
+              timeout "$BLOCK_TIMEOUT" make -C "$guest_dir" run INPUT="$block_number.ssz" ZISK_ROM_OPT=none 2>&1 | tee "$log_file"
               run_status=${PIPESTATUS[0]}
               set -e
 

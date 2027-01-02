@@ -40,7 +40,7 @@ if (vm == "openvm")
         var metric = Read(line, @" instret=([0-9]+)");
         var cost = Read(line, @" cost=([0-9]+)");
         var got = Read(line, @" public_values=([0-9a-f]+)");
-        Emit(row.Block, metric, cost, got, exit == 0 && got == row.Digest);
+        Emit(row.Block, metric, cost, got, exit == 0 && got == row.Digest, "");
     }
     return;
 }
@@ -69,6 +69,8 @@ foreach (var row in rows)
         _ => Read(log, @"Cycles: ([0-9]+)")
     };
     var cost = vm == "zisk" ? Read(log, @"(?m)^TOTAL[ \t]+([0-9][0-9,]*)(?:[ \t].*)?\r?$").Replace(",", "", StringComparison.Ordinal) : "";
+    // ZisK 1.5 numbers its cost model in the report's heading; older versions print no number.
+    var costModel = vm == "zisk" ? Read(log, @"(?m)^REPORT \(cost version ([0-9]+)\)") : "";
     var got = vm switch
     {
         "zisk" => log.Contains(row.Output, StringComparison.Ordinal) ? row.Output : "",
@@ -78,7 +80,7 @@ foreach (var row in rows)
     var wanted = vm == "airbender" ? row.Digest : row.Output;
     var ok = exit == 0 && got == wanted && !log.Contains("Exception", StringComparison.Ordinal) && !log.Contains("Invalid Block", StringComparison.Ordinal);
     if (!ok) Console.WriteLine(string.Join('\n', log.TrimEnd('\n').Split('\n').TakeLast(40)));
-    Emit(row.Block, metric, cost, got, ok);
+    Emit(row.Block, metric, cost, got, ok, costModel);
 }
 
 static string Read(string text, string pattern) => Regex.Match(text, pattern).Groups[1].Value;
@@ -98,9 +100,9 @@ static async Task Require(string program, string[] arguments)
     if (result.Code != 0) throw new InvalidOperationException($"{program} failed with exit code {result.Code}");
 }
 
-void Emit(string block, string metric, string cost, string actual, bool ok)
+void Emit(string block, string metric, string cost, string actual, bool ok, string costModel)
 {
-    var line = string.Join('\t', vm, format, arm, block, ValueOrDash(metric), ValueOrDash(cost), ValueOrDash(actual), ok ? "OK" : "MISMATCH");
+    var line = string.Join('\t', vm, format, arm, block, ValueOrDash(metric), ValueOrDash(cost), ValueOrDash(actual), ok ? "OK" : "MISMATCH", ValueOrDash(costModel));
     Console.WriteLine(line);
     File.AppendAllText(output, line + "\n");
 }

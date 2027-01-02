@@ -20,7 +20,7 @@ include $(MAKEFILE_DIR)/../Nethermind.Stateless.Guest/build.mk
 # JitInlineAdditionalMultiplier adds to the inliner's profitability multiplier, so more
 # low-gain candidates are inlined. It replaces the runtime package's 3 (zisk.bflat.manifest).
 # The last field of each JitZkThunkCallPInvokes entry is the mask of registers the routine writes (420: t0, a0;
-# 3c420: also a4-a7; c60: t0, t1, a0, a1), from ziskasm/zisklib/zkvm/u256_le.zisk and keccak.zisk of ZisK 1.4.
+# 3c420: also a4-a7; c60: t0, t1, a0, a1), from ziskasm/zisklib/zkvm/u256_le.zisk and keccak.zisk of ZisK 1.5 (the same as in 1.4).
 # The JIT keeps every other register live across the call, so check the masks again on a ZisK bump.
 OPT_FLAGS += \
 	--codegenopt JitInlineBudget=100 \
@@ -48,7 +48,7 @@ OPT_FLAGS += \
 # On the pinned blocks: 1.1% fewer steps, 0.4% less cost.
 OPT_FLAGS += --codegenopt JitZkHandlerConv=1
 
-ZISK_IMAGE ?= nethermindeth/zisk:1.4.0-alpha@sha256:76bc753857e1807b724979a119ba919af0d857b3ea5deda982fd84b1be2cb930
+ZISK_IMAGE ?= nethermindeth/zisk:1.5.0-alpha@sha256:95361ed21d67e0c340c4a97fd4ca023a15b7e9bab5aaed85f96563c9c4ea0c26
 
 # The guest decoding every input as where libziskos's tries have no memory for the witness state nodes, and
 # reporting the trie provider it ran on. CI compares it with the guest on malformed witnesses.
@@ -57,9 +57,16 @@ build-no-memory-guest: dotnet-build
 	$(MAKE) -o dotnet-build build GUEST_NAME=nethermind-no-memory \
 		GUEST_SUBSTITUTIONS='$(GUEST_SUBSTITUTIONS) --substitution $(SRC_DIR)/no-memory.xml'
 
+# The ROM optimizer passes of ziskemu (bflat-libziskos's image): unset, ZisK's defaults, which give the ROM a
+# proof runs. ZisK 1.5 optimizes the ROM at every start, about 20 s on this guest, so the CI runs that check
+# outputs on many inputs set ZISK_ROM_OPT=none. stats keeps the defaults, as only they give the proven cost.
+# Exported and passed by name, so a list with spaces stays one value.
+ZISK_ROM_OPT ?=
+export ZISK_ROM_OPT
+
 run:
 	@$(REQUIRE_INPUT)
-	docker run --rm -e RUST_BACKTRACE=full \
+	docker run --rm -e RUST_BACKTRACE=full $(if $(ZISK_ROM_OPT),-e ZISK_ROM_OPT) \
 		--mount type=bind,source="$(GUEST_DIR)/bin",target=/n \
 		$(ZISK_IMAGE) \
 		ziskemu -e /n/$(GUEST_NAME) -i /n/$(INPUT)
