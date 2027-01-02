@@ -16,6 +16,8 @@ namespace Nethermind.Network.Discovery.Discv5.Kademlia;
 public sealed class NodeSource(
     IKademlia<PublicKey, Node> kademlia,
     IKademliaDiscovery<PublicKey, Node> kademliaDiscovery,
+    ITopicDiscoveryService topicDiscoveryService,
+    IEnumerable<Lazy<DiscoveryTopic>> topics,
     IDiscoveryConfig discoveryConfig,
     KademliaConfig<Node> kademliaConfig,
     IDiscv5RecordFilter recordFilter,
@@ -31,12 +33,14 @@ public sealed class NodeSource(
     public NodeSource(
         IKademlia<PublicKey, Node> kademlia,
         IKademliaDiscovery<PublicKey, Node> kademliaDiscovery,
+        ITopicDiscoveryService topicDiscoveryService,
+        IEnumerable<Lazy<DiscoveryTopic>> topics,
         IDiscoveryConfig discoveryConfig,
         KademliaConfig<Node> kademliaConfig,
         IDiscv5RecordFilter recordFilter,
         IForkInfo forkInfo,
         ILogManager logManager)
-        : this(kademlia, kademliaDiscovery, discoveryConfig, kademliaConfig, recordFilter, forkInfo, logManager,
+        : this(kademlia, kademliaDiscovery, topicDiscoveryService, topics, discoveryConfig, kademliaConfig, recordFilter, forkInfo, logManager,
             PeerAddressPolicy.CreateUnresolved(logManager))
     {
     }
@@ -70,7 +74,15 @@ public sealed class NodeSource(
 
         if (_logger.IsDebug) _logger.Debug($"Discv5 node source emitted {initialNodes} initial nodes from the routing table.");
 
-        Task discoverTask = DiscoverAsync();
+        List<Task> discoveryTasks = [DiscoverAsync()];
+        if (discoveryConfig.IsTopicDiscoveryEnabled())
+        {
+            foreach (Lazy<DiscoveryTopic> service in topics)
+            {
+                discoveryTasks.Add(RunTopicAsync(service, advertise: true));
+                discoveryTasks.Add(RunTopicAsync(service, advertise: false));
+            }
+        }
         kademlia.OnNodeAdded += Handler;
         if (adapter is not null) adapter.RoutingEndpointProved += Handler;
         try
@@ -88,7 +100,7 @@ public sealed class NodeSource(
             await disposeCts.CancelAsync();
             try
             {
-                await discoverTask;
+                await Task.WhenAll(discoveryTasks);
             }
             catch (OperationCanceledException) when (discoveryToken.IsCancellationRequested)
             {
@@ -101,20 +113,7 @@ public sealed class NodeSource(
             {
                 await foreach (Node node in kademliaDiscovery.DiscoverNodes(discoveryConfig.ConcurrentDiscoveryJob, ChannelCapacity, discoveryToken))
                 {
-                    if (!TryReservePeerCandidate(node, out Node? peerCandidate))
-                    {
-                        continue;
-                    }
-
-                    try
-                    {
-                        await channel.Writer.WriteAsync(peerCandidate, discoveryToken);
-                    }
-                    catch
-                    {
-                        recentlyWrittenNodes.Release(peerCandidate.IdHash);
-                        throw;
-                    }
+                    await WritePeerCandidate(node, discoveryToken);
                 }
             }
             catch (OperationCanceledException) when (discoveryToken.IsCancellationRequested)
@@ -123,6 +122,53 @@ public sealed class NodeSource(
             catch (Exception ex)
             {
                 if (_logger.IsError) _logger.Error("Discv5 Kademlia discovery node stream failed.", ex);
+            }
+        }
+
+        async Task RunTopicAsync(Lazy<DiscoveryTopic> service, bool advertise)
+        {
+            try
+            {
+                Hash256 topic = service.Value.Id;
+                if (advertise)
+                {
+                    await topicDiscoveryService.AdvertiseAsync(topic, discoveryToken);
+                    return;
+                }
+
+                await foreach (Node node in topicDiscoveryService.DiscoverAsync(topic, discoveryToken))
+                {
+                    if (adapter is not null && !DiscoveryLiveness.IsRecent(node))
+                    {
+                        await adapter.CheckEndpoint(node, discoveryToken);
+                    }
+                    await WritePeerCandidate(node, discoveryToken);
+                }
+            }
+            catch (OperationCanceledException ex) when (discoveryToken.IsCancellationRequested || ex.CancellationToken.IsCancellationRequested)
+            {
+            }
+            catch (Exception ex)
+            {
+                if (_logger.IsError) _logger.Error($"Discv5 topic {(advertise ? "advertisement" : "lookup")} failed.", ex);
+            }
+        }
+
+        async Task WritePeerCandidate(Node node, CancellationToken token)
+        {
+            if (!TryReservePeerCandidate(node, out Node? peerCandidate))
+            {
+                return;
+            }
+
+            try
+            {
+                await channel.Writer.WriteAsync(peerCandidate, token);
+            }
+            catch
+            {
+                recentlyWrittenNodes.Release(peerCandidate.IdHash);
+                throw;
             }
         }
 

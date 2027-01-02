@@ -34,6 +34,7 @@ public sealed class DiscoveryV5App : KademliaDiscoveryApp
     private readonly List<Node> _bootNodes;
     private readonly DiscoveryPersistenceManager _persistenceManager;
     private readonly IKademliaAdapter _discv5Adapter;
+    private readonly TopicDiscoveryService _topicDiscovery;
     private readonly DiscoveryV5Transport _transport;
     private readonly ILifetimeScope _discv5Services;
 
@@ -99,7 +100,7 @@ public sealed class DiscoveryV5App : KademliaDiscoveryApp
             builder.RegisterInstance(timestamper).As<ITimestamper>();
             Node currentNode = new(nodeKey.PublicKey, externalIp.ToString(), networkConfig.P2PPort, networkConfig.DiscoveryPort, true);
             builder
-                .AddModule(new Discv5KademliaModule(currentNode, _bootNodes))
+                .AddModule(new Discv5KademliaModule(currentNode, _bootNodes, StoppingToken))
                 .AddSingleton<DiscV5Services>();
 
             configureDiscv5Services?.Invoke(builder);
@@ -108,9 +109,15 @@ public sealed class DiscoveryV5App : KademliaDiscoveryApp
         DiscV5Services services = _discv5Services.Resolve<DiscV5Services>();
         _persistenceManager = services.PersistenceManager;
         _discv5Adapter = services.Discv5Adapter;
+        _topicDiscovery = services.TopicDiscoveryService;
         _transport = services.Transport;
         UseKademliaServices(services.NodeSource, services.Kademlia);
     }
+
+    /// <summary>
+    /// Gets the discv5 service for topic advertisement and lookup.
+    /// </summary>
+    public ITopicDiscoveryService TopicDiscovery => _topicDiscovery;
 
     /// <summary>
     /// Just a small class to make resolve easier
@@ -119,6 +126,7 @@ public sealed class DiscoveryV5App : KademliaDiscoveryApp
         IKademliaNodeSource NodeSource,
         DiscoveryPersistenceManager PersistenceManager,
         IKademliaAdapter Discv5Adapter,
+        TopicDiscoveryService TopicDiscoveryService,
         IKademlia<PublicKey, Node> Kademlia,
         DiscoveryV5Transport Transport
     )
@@ -326,6 +334,7 @@ public sealed class DiscoveryV5App : KademliaDiscoveryApp
 
     protected override async Task StopAsyncCore()
     {
+        await _topicDiscovery.WaitForCompletionAsync();
         await _discv5Adapter.DisposeAsync();
         _transport.Close();
     }

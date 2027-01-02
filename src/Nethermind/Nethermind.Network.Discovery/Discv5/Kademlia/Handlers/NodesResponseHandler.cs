@@ -22,7 +22,7 @@ internal sealed class NodesResponseHandler(
     PublicKey? localNodeId = null,
     IRoutingTable<Node, ValueHash256>? routingTable = null,
     INodeRecordSigner? recordSigner = null)
-    : ResponseHandler<NodesMsg>(MessageType.Nodes), IDisposable
+    : ResponseHandler<NodesMsg>, IDisposable
 {
     private static readonly ECCurve Curve = CustomNamedCurves.GetByName("secp256k1").Curve;
     private const int MaxNodesResponseMessages = 16;

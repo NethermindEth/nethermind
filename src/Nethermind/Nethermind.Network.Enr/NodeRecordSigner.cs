@@ -177,13 +177,13 @@ public class NodeRecordSigner(IEcdsa? ethereumEcdsa, PrivateKey? privateKey = nu
                     break;
                 case 3 when key.SequenceEqual(EnrContentKey.TcpU8):
                     {
-                        int tcpPort = fields.DecodePositiveInt();
+                        int tcpPort = fields.ReadInteger<ushort>();
                         nodeRecord.SetEntry(new TcpEntry(tcpPort));
                         break;
                     }
                 case 4 when key.SequenceEqual(EnrContentKey.Tcp6U8):
                     {
-                        int tcpPort = fields.DecodePositiveInt();
+                        int tcpPort = fields.ReadInteger<ushort>();
                         nodeRecord.SetEntry(new Tcp6Entry(tcpPort));
                         break;
                     }
@@ -201,13 +201,13 @@ public class NodeRecordSigner(IEcdsa? ethereumEcdsa, PrivateKey? privateKey = nu
                     }
                 case 3 when key.SequenceEqual(EnrContentKey.UdpU8):
                     {
-                        int udpPort = fields.DecodePositiveInt();
+                        int udpPort = fields.ReadInteger<ushort>();
                         nodeRecord.SetEntry(new UdpEntry(udpPort));
                         break;
                     }
                 case 4 when key.SequenceEqual(EnrContentKey.Udp6U8):
                     {
-                        int udpPort = fields.DecodePositiveInt();
+                        int udpPort = fields.ReadInteger<ushort>();
                         nodeRecord.SetEntry(new Udp6Entry(udpPort));
                         break;
                     }
@@ -219,6 +219,10 @@ public class NodeRecordSigner(IEcdsa? ethereumEcdsa, PrivateKey? privateKey = nu
                     }
                     CompressedPublicKey reportedKey = new(keyBytes);
                     nodeRecord.SetEntry(new SecP256k1Entry(reportedKey));
+                    break;
+                case 2 when key.SequenceEqual(EnrContentKey.TopicDiscoveryU8):
+                    ReadOnlySpan<byte> version = fields.ReadIntegerBytes();
+                    nodeRecord.SetEntry(version is [1] ? TopicDiscoveryEntry.Current : new TopicDiscoveryEntry(version.ToArray()));
                     break;
                 default:
                     nodeRecord.SetEntry(new UnknownEntry(

@@ -17,7 +17,7 @@ internal readonly record struct ChallengeKey(ValueHash256 NodeId, IPEndPoint End
 
 internal readonly record struct PendingNonceKey(IPEndPoint Endpoint, NonceKey Nonce);
 
-internal readonly record struct ResponseKey(ValueHash256 NodeId, IPEndPoint Endpoint, RequestId RequestId, MessageType MessageType);
+internal readonly record struct ResponseKey(ValueHash256 NodeId, IPEndPoint Endpoint, RequestId RequestId);
 
 internal readonly record struct NonceKey(ulong Prefix, uint Suffix)
 {

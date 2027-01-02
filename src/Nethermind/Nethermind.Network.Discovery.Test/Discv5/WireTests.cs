@@ -39,6 +39,170 @@ namespace Nethermind.Network.Discovery.Test.Discv5;
 public class WireTests
 {
     [Test]
+    [CancelAfter(10_000)]
+    public async Task Topic_registration_binds_source_ip_and_serves_the_admitted_record([Values] bool matchesSource, CancellationToken token)
+    {
+        IPEndPoint source = IPEndPoint.Parse("127.0.0.1:10000");
+        IPEndPoint destination = IPEndPoint.Parse("127.0.0.1:10001");
+        await using TestPeer advertiser = CreatePeer(TestItem.PrivateKeyA, source, recordIp: matchesSource ? source.Address : IPAddress.Parse("127.0.0.2"), topics: true);
+        await using TestPeer registrar = CreatePeer(TestItem.PrivateKeyB, destination, topics: true);
+        await using TestPeer discoverer = CreatePeer(TestItem.PrivateKeyC, IPEndPoint.Parse("127.0.0.1:10002"), topics: true);
+        Node receiver = new(TestItem.PublicKeyB, destination) { Enr = registrar.NodeRecordProvider.Current };
+        using CancellationTokenSource stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        Task workers = Task.WhenAll(advertiser.Adapter.RunAsync(stop.Token), registrar.Adapter.RunAsync(stop.Token), discoverer.Adapter.RunAsync(stop.Token));
+        try
+        {
+            Task<TopicRegistrationResult?> register = advertiser.Adapter.RegisterTopic(receiver, TestItem.KeccakA, default, default, token);
+            await PumpUntilComplete(register, advertiser, registrar, token);
+            TopicRegistrationResult confirmation = await register ?? throw new AssertionException("Missing REGCONFIRMATION");
+            Node queryReceiver = new(TestItem.PublicKeyB, destination) { Enr = registrar.NodeRecordProvider.Current };
+            Task<TopicQueryResult?> query = discoverer.Adapter.FindTopicNodes(queryReceiver, TestItem.KeccakA, default, token);
+            await PumpUntilComplete(query, discoverer, registrar, token);
+            TopicQueryResult result = await query ?? throw new AssertionException("Missing TOPICNODES");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(DiscoveryLiveness.IsRecent(receiver), Is.True);
+                Assert.That(DiscoveryLiveness.IsRecent(queryReceiver), Is.True);
+                Assert.That(confirmation.IsAdmitted, Is.EqualTo(matchesSource));
+                Assert.That(confirmation.Ticket, Is.Empty);
+                Assert.That(confirmation.WaitTime, Is.EqualTo(matchesSource ? TimeSpan.FromMinutes(15) : TimeSpan.Zero));
+                Assert.That(result.IsComplete, Is.True);
+                Assert.That(result.Advertisers, Has.Length.EqualTo(matchesSource ? 1 : 0));
+            }
+            if (matchesSource)
+            {
+                Assert.That(result.Advertisers[0].Enr?.ToRlpBytes(), Is.EqualTo(advertiser.NodeRecordProvider.Current.ToRlpBytes()));
+            }
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await workers;
+        }
+    }
+
+    [Test]
+    [CancelAfter(10_000)]
+    public async Task Concurrent_topic_requests_share_the_initial_handshake(CancellationToken token)
+    {
+        ManualTimeProvider clock = new();
+        await using TestPeer peer = CreatePeer(TestItem.PrivateKeyA, IPEndPoint.Parse("127.0.0.1:10000"), requestTimeProvider: clock, topics: true);
+        await using TestPeer registrar = CreatePeer(TestItem.PrivateKeyB, IPEndPoint.Parse("127.0.0.1:10001"), topics: true);
+        Node receiver = new(TestItem.PublicKeyB, registrar.Endpoint) { Enr = registrar.NodeRecordProvider.Current };
+        Task<TopicRegistrationResult?> register = peer.Adapter.RegisterTopic(receiver, TestItem.KeccakA, default, default, token);
+        Task<TopicQueryResult?> query = peer.Adapter.FindTopicNodes(receiver, TestItem.KeccakA, default, token);
+        int initialPackets = peer.Outbound.Sent.Count;
+
+        Assert.That(peer.Outbound.Sent.TryDequeue(out (byte[] Data, IPEndPoint Destination) initial), Is.True);
+        await DeliverPacket(registrar, peer.Endpoint, initial.Data, token);
+        clock.AdvanceAndFireDueTimers(TimeSpan.FromMilliseconds(400));
+        Assert.That(registrar.Outbound.Sent.TryDequeue(out (byte[] Data, IPEndPoint Destination) challenge), Is.True);
+        await DeliverPacket(peer, registrar.Endpoint, challenge.Data, token);
+        clock.AdvanceAndFireDueTimers(TimeSpan.FromMilliseconds(400));
+        await PumpDirectUntilComplete(Task.WhenAll(register, query), peer, registrar, token);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(initialPackets, Is.EqualTo(1));
+        Assert.That((await register)?.IsAdmitted, Is.True);
+        Assert.That((await query)?.IsComplete, Is.True);
+    }
+
+    [Test]
+    [CancelAfter(10_000)]
+    public async Task Queued_topic_requests_do_not_repeat_a_failed_handshake(CancellationToken token)
+    {
+        ManualTimeProvider clock = new();
+        await using TestPeer peer = CreatePeer(TestItem.PrivateKeyA, IPEndPoint.Parse("127.0.0.1:10000"), requestTimeProvider: clock, topics: true);
+        Node receiver = TopicTestNodes.CreateNode(7);
+        Task<TopicRegistrationResult?> register = peer.Adapter.RegisterTopic(receiver, Hash256.Zero, default, default, token);
+        Task<TopicQueryResult?> query = peer.Adapter.FindTopicNodes(receiver, Hash256.Zero, default, token);
+
+        clock.AdvanceAndFireDueTimers(TimeSpan.FromSeconds(1));
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(await register.WaitAsync(token), Is.Null);
+        Assert.That(async () => await query.WaitAsync(token), Throws.TypeOf<KademliaRequestNotSentException>());
+        Assert.That(peer.Outbound.Sent, Has.Count.EqualTo(1));
+        Assert.That(peer.Adapter.ResponseHandlerCount, Is.Zero);
+    }
+
+    [Test]
+    [CancelAfter(10_000)]
+    public async Task Auxiliary_nodes_only_refresh_registrar_liveness_with_confirmation([Values] bool confirm, CancellationToken token)
+    {
+        ManualTimeProvider clock = new();
+        await using TestPeer peer = CreatePeer(TestItem.PrivateKeyA, IPEndPoint.Parse("127.0.0.1:10000"), requestTimeProvider: clock, topics: true);
+        await using TestPeer registrar = CreatePeer(TestItem.PrivateKeyB, IPEndPoint.Parse("127.0.0.1:10001"), topics: true);
+        Node receiver = new(TestItem.PublicKeyB, registrar.Endpoint) { Enr = registrar.NodeRecordProvider.Current };
+        Node auxiliary = TopicTestNodes.CreateNode(7);
+        registrar.Kademlia.IterateNodes().Returns([auxiliary]);
+        int distance = ValueHash256KademliaDistance.Instance.CalculateLogDistance(Hash256.Zero.ValueHash256, auxiliary.Id.Hash.ValueHash256);
+        peer.Adapter.RequestActivity.BeginLoad();
+        peer.Adapter.RequestActivity.CompleteLoad();
+        Task<TopicRegistrationResult?> register = peer.Adapter.RegisterTopic(receiver, Hash256.Zero, new[] { distance }, default, token);
+
+        Assert.That(peer.Outbound.Sent.TryDequeue(out (byte[] Data, IPEndPoint Destination) initial), Is.True);
+        await DeliverPacket(registrar, peer.Endpoint, initial.Data, token);
+        Assert.That(registrar.Outbound.Sent.TryDequeue(out (byte[] Data, IPEndPoint Destination) challenge), Is.True);
+        await DeliverPacket(peer, registrar.Endpoint, challenge.Data, token);
+        Assert.That(peer.Outbound.Sent.TryDequeue(out (byte[] Data, IPEndPoint Destination) handshake), Is.True);
+        await DeliverPacket(registrar, peer.Endpoint, handshake.Data, token);
+        (byte[] Data, IPEndPoint Destination)[] packets = registrar.Outbound.Sent.ToArray();
+        Assert.That(packets, Has.Length.EqualTo(2));
+        byte[] confirmation = packets[0].Data;
+        byte[] nodes = packets[1].Data;
+        await DeliverPacket(peer, registrar.Endpoint, nodes, token);
+        Assert.That(DiscoveryLiveness.IsRecent(receiver), Is.False);
+        peer.Kademlia.DidNotReceive().AddOrRefresh(Arg.Any<Node>());
+
+        if (confirm)
+        {
+            await DeliverPacket(peer, registrar.Endpoint, confirmation, token);
+            TopicRegistrationResult result = await register.WaitAsync(token) ?? throw new AssertionException("Missing REGCONFIRMATION");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.AuxiliaryNodes.Select(node => node.Id), Is.EqualTo(new[] { auxiliary.Id }));
+                Assert.That(DiscoveryLiveness.IsRecent(receiver), Is.True);
+            }
+            peer.Health.DidNotReceive().OnRequestFailed(receiver);
+        }
+        else
+        {
+            clock.AdvanceAndFireDueTimers(TimeSpan.FromSeconds(1));
+            using IDisposable scope = Assert.EnterMultipleScope();
+            Assert.That(await register.WaitAsync(token), Is.Null);
+            Assert.That(DiscoveryLiveness.IsRecent(receiver), Is.False);
+            peer.Health.Received(1).OnRequestFailed(receiver);
+            peer.Kademlia.DidNotReceive().AddOrRefresh(Arg.Any<Node>());
+        }
+        Assert.That(peer.Adapter.RequestActivity.IsOnline, Is.EqualTo(confirm));
+    }
+
+    [Test]
+    [CancelAfter(10_000)]
+    public async Task Packet_following_registration_handshake_uses_the_new_session(CancellationToken token)
+    {
+        await using TestPeer advertiser = CreatePeer(TestItem.PrivateKeyA, IPEndPoint.Parse("127.0.0.1:10000"), topics: true);
+        await using TestPeer registrar = CreatePeer(TestItem.PrivateKeyB, IPEndPoint.Parse("127.0.0.1:10001"), topics: true);
+        using RegTopicMsg registration = new([1], TestItem.KeccakA, advertiser.NodeRecordProvider.Current, default, []);
+        using TalkReqMsg next = new(new RequestId(2, 1), default, default);
+        byte[] challenge = await RequestChallenge(advertiser, registrar, registration, 1);
+        byte[] handshake = EncodeHandshake(advertiser, registration, challenge, out Session session);
+        using (session)
+        {
+            byte[] ordinary = advertiser.PacketCodec.EncodeOrdinary(TestItem.PublicKeyB, session.WriteKey, next, new byte[PacketCodec.NonceSize]);
+            Task workers = registrar.Adapter.RunAsync(token);
+            registrar.Transport.Receive(PooledUdpReceiveResult.Copy(handshake, advertiser.Endpoint));
+            registrar.Transport.Receive(PooledUdpReceiveResult.Copy(ordinary, advertiser.Endpoint));
+            registrar.Transport.Close();
+            await workers;
+
+            AssertResponse<RegConfirmationMsg>(advertiser, registrar, session, registration.RequestId);
+            AssertTalkResponse(advertiser, registrar, session, next.RequestId);
+            Assert.That(registrar.Outbound.Sent, Is.Empty);
+        }
+    }
+
+    [Test]
     public async Task Inbound_findnode_walks_each_distance_once([Values(1, 257)] int count)
     {
         await using TestPeer initiator = CreatePeer(TestItem.PrivateKeyA, IPEndPoint.Parse("127.0.0.1:10000"));
@@ -421,6 +585,9 @@ public class WireTests
     }
 
     private static void AssertTalkResponse(TestPeer initiator, TestPeer recipient, Session session, RequestId requestId)
+        => AssertResponse<TalkRespMsg>(initiator, recipient, session, requestId);
+
+    private static void AssertResponse<T>(TestPeer initiator, TestPeer recipient, Session session, RequestId requestId) where T : Discv5Message
     {
         Packet packet;
         using (Assert.EnterMultipleScope())
@@ -434,7 +601,7 @@ public class WireTests
             using (message)
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(message, Is.TypeOf<TalkRespMsg>());
+                Assert.That(message, Is.TypeOf<T>());
                 Assert.That(message.RequestId, Is.EqualTo(requestId));
             }
         }
@@ -1035,7 +1202,8 @@ public class WireTests
         DiscoveryV5Transport? inboundTransport = null,
         TimeProvider? requestTimeProvider = null,
         bool realRouting = false,
-        ILogManager? logManager = null)
+        ILogManager? logManager = null,
+        bool topics = false)
     {
         IKademlia<PublicKey, Node> table = kademlia ?? Substitute.For<IKademlia<PublicKey, Node>>();
         IRoutingTable<Node, ValueHash256> routingTable = routing ?? Substitute.For<IRoutingTable<Node, ValueHash256>>();
@@ -1061,7 +1229,7 @@ public class WireTests
         RecordingDatagramSocket outbound = new();
         transport.BindSocket(outbound);
 
-        TestNodeRecordProvider nodeRecordProvider = new(privateKey, endpoint, includeEndpointInRecord, enrSequence, recordIp);
+        TestNodeRecordProvider nodeRecordProvider = new(privateKey, endpoint, includeEndpointInRecord, enrSequence, recordIp, topics);
         PacketCodec packetCodec = new(
             new InsecureProtectedPrivateKey(privateKey),
             new CryptoRandom(),
@@ -1087,16 +1255,19 @@ public class WireTests
             table.When(kad => kad.AddOrRefresh(Arg.Any<Node>())).Do(call => actualRouting.TryAddOrRefresh(call.Arg<Node>().Id.Hash.ValueHash256, call.Arg<Node>(), out _));
         }
         PeerAddressPolicy policy = new(ipResolver, new LocalAddressSource(LimboLogs.Instance, () => []));
+        INodeHealthTracker<Node> health = Substitute.For<INodeHealthTracker<Node>>();
         KademliaAdapter adapter = new(
             new Lazy<IKademlia<PublicKey, Node>>(table),
             routingTable,
             transport,
             packetCodec,
             nodeRecordProvider,
-            new DiscoveryConfig { PingTimeout = pingTimeout, SendNodeTimeout = findNodeTimeout },
+            new DiscoveryConfig { PingTimeout = pingTimeout, SendNodeTimeout = findNodeTimeout, DiscoveryVersion = DiscoveryVersion.V5, EnableTopicDiscovery = topics },
             config,
             new CryptoRandom(),
             ValueHash256KademliaDistance.Instance,
+            new Lazy<INodeHealthTracker<Node>>(health),
+            TimeProvider.System,
             logManager ?? LimboLogs.Instance,
             listenerState, policy)
         {
@@ -1106,7 +1277,7 @@ public class WireTests
             RecordSigner = recordSigner ?? new NodeRecordSigner(new Ecdsa())
         };
 
-        return new TestPeer(adapter, transport, outbound, packetCodec, table, nodeRecordProvider, endpoint, policy, routingTable);
+        return new TestPeer(adapter, transport, outbound, packetCodec, table, health, nodeRecordProvider, endpoint, policy, routingTable);
     }
 
     private static async Task PumpUntilComplete(Task task, TestPeer peerA, TestPeer peerB, CancellationToken token)
@@ -1418,6 +1589,7 @@ public class WireTests
         RecordingDatagramSocket Outbound,
         PacketCodec PacketCodec,
         IKademlia<PublicKey, Node> Kademlia,
+        INodeHealthTracker<Node> Health,
         TestNodeRecordProvider NodeRecordProvider,
         IPEndPoint Endpoint,
         PeerAddressPolicy AddressPolicy,
@@ -1449,10 +1621,12 @@ public class WireTests
         IPEndPoint endpoint,
         bool includeEndpoint,
         ulong enrSequence,
-        IPAddress? recordIp) : INodeRecordProvider
+        IPAddress? recordIp,
+        bool topics) : INodeRecordProvider
     {
         public NodeRecord Current { get; } = includeEndpoint
-            ? TestEnrBuilder.BuildSigned(privateKey, recordIp ?? endpoint.Address, tcpPort: endpoint.Port, udpPort: endpoint.Port, enrSequence: enrSequence)
+            ? TestEnrBuilder.BuildSigned(privateKey, recordIp ?? endpoint.Address, tcpPort: endpoint.Port, udpPort: endpoint.Port, enrSequence: enrSequence,
+                configureExtras: topics ? static record => record.SetEntry(TopicDiscoveryEntry.Current) : null)
             : TestEnrBuilder.BuildSignedWithoutEndpoint(privateKey, enrSequence);
 
         private int _requestCount;
@@ -2495,19 +2669,21 @@ public class WireTests
         using (session)
         {
             time.Advance(TimeSpan.FromMilliseconds(100));
-            Task draining = Drain(recipient, token);
+            Task draining = recipient.Adapter.RunAsync(token);
             QueueChallengeRequests(initiator, transport, challenges, sources);
             transport.Receive(PooledUdpReceiveResult.Copy(handshake, initiator.Endpoint));
             transport.Close();
             await draining;
-            for (int index = 0; index < challenges; index++)
+            Assert.That(recipient.Outbound.Sent, Has.Count.EqualTo(challenges + 1));
+            for (int index = 0; index <= challenges; index++)
             {
-                Packet packet;
-                using (Assert.EnterMultipleScope())
+                Assert.That(recipient.Outbound.Sent.TryDequeue(out (byte[] Data, IPEndPoint Destination) sent), Is.True);
+                if (sent.Destination.Equals(initiator.Endpoint))
                 {
-                    Assert.That(recipient.Outbound.Sent.TryDequeue(out (byte[] Data, IPEndPoint Destination) sent), Is.True);
-                    Assert.That(initiator.PacketCodec.TryDecode(sent.Data, out packet), Is.True);
+                    recipient.Outbound.Sent.Enqueue(sent);
+                    continue;
                 }
+                Assert.That(initiator.PacketCodec.TryDecode(sent.Data, out Packet packet), Is.True);
                 using (packet) Assert.That(packet.Flag, Is.EqualTo(PacketFlag.WhoAreYou));
             }
             AssertTalkResponse(initiator, recipient, session, request.RequestId);
@@ -2535,12 +2711,4 @@ public class WireTests
         ChallengeLimiter = new(512, TimeSpan.FromMilliseconds(100), time),
         SourceLimiter = new(32, 8192, TimeSpan.FromMilliseconds(100), time)
     };
-
-    private static async Task Drain(TestPeer peer, CancellationToken token)
-    {
-        await foreach (PooledUdpReceiveResult packet in peer.Transport.ReadMessagesAsync(token))
-        {
-            using (packet) await peer.Adapter.HandlePacket(packet, token);
-        }
-    }
 }

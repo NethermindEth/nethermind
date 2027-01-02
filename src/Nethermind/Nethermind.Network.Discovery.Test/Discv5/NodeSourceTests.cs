@@ -12,6 +12,7 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Kademlia;
 using Nethermind.Logging;
+using Nethermind.Network.Discovery.Discv5;
 using Nethermind.Network.Discovery.Discv5.Kademlia;
 using Nethermind.Network.Discovery.Kademlia;
 using Nethermind.Network.Enr;
@@ -282,6 +283,8 @@ public class NodeSourceTests
         NodeSource source = new(
             kademlia,
             discovery,
+            Substitute.For<ITopicDiscoveryService>(),
+            [],
             new DiscoveryConfig { ConcurrentDiscoveryJob = 1 },
             new KademliaConfig<Node> { CurrentNodeId = CreateNode(0) },
             ExecutionLayerDiscv5RecordFilter.Instance,
@@ -297,6 +300,45 @@ public class NodeSourceTests
             Assert.That(enumerator.Current.Id, Is.EqualTo(TestItem.PrivateKeys[1].PublicKey));
             Assert.That(enumerator.Current.Port, Is.EqualTo(30303));
         }
+    }
+
+    [Test]
+    [CancelAfter(10_000)]
+    public async Task Topic_candidates_use_eth_fork_and_tcp_filters_and_stop_on_disposal(CancellationToken token)
+    {
+        IKademlia<PublicKey, Node> table = Substitute.For<IKademlia<PublicKey, Node>>();
+        table.IterateNodes().Returns([]);
+        IKademliaDiscovery<PublicKey, Node> discovery = Substitute.For<IKademliaDiscovery<PublicKey, Node>>();
+        discovery.DiscoverNodes(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns(CreateAsyncEnumerable<Node>());
+        ITopicDiscoveryService topics = Substitute.For<ITopicDiscoveryService>();
+        DiscoveryTopic topic = new(TestItem.KeccakA);
+        CancellationToken advertising = default;
+        topics.AdvertiseAsync(topic.Id, Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            advertising = call.Arg<CancellationToken>();
+            return Task.Delay(Timeout.Infinite, advertising);
+        });
+        topics.DiscoverAsync(topic.Id, Arg.Any<CancellationToken>()).Returns(CreateAsyncEnumerable(
+            CreateNode(1, ethForkHash: null), CreateNode(2, ethForkHash: IncompatibleForkHash),
+            CreateNode(3, proved: false), CreateNode(4)));
+        Node self = CreateNode(0);
+        PeerAddressPolicy policy = OwnPolicy(new PeerAddressPolicy(new IIPResolver.NethermindIp(IPAddress.Any, self.DiscoveryAddress.Address),
+            new LocalAddressSource(LimboLogs.Instance, () => [])));
+        NodeSource source = new(table, discovery, topics, [new Lazy<DiscoveryTopic>(() => topic)],
+            new DiscoveryConfig { DiscoveryVersion = DiscoveryVersion.V5 }, new KademliaConfig<Node> { CurrentNodeId = self },
+            ExecutionLayerDiscv5RecordFilter.Instance, CreateForkInfo(), LimboLogs.Instance, policy);
+
+        await using (IAsyncEnumerator<Node> reader = source.DiscoverNodes(token).GetAsyncEnumerator(token))
+        {
+            Assert.That(await reader.MoveNextAsync(), Is.True);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(reader.Current.Id, Is.EqualTo(TestItem.PrivateKeys[4].PublicKey));
+                Assert.That(reader.Current.Port, Is.EqualTo(30303));
+                Assert.That(advertising.IsCancellationRequested, Is.False);
+            }
+        }
+        Assert.That(advertising.IsCancellationRequested, Is.True);
     }
 
     [Test]
@@ -342,6 +384,8 @@ public class NodeSourceTests
         return new NodeSource(
             kademlia,
             discovery,
+            Substitute.For<ITopicDiscoveryService>(),
+            [],
             new DiscoveryConfig { ConcurrentDiscoveryJob = 0 },
             new KademliaConfig<Node> { CurrentNodeId = self ?? CreateNode(0) },
             ExecutionLayerDiscv5RecordFilter.Instance,

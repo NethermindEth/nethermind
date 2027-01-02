@@ -15,10 +15,15 @@ namespace Nethermind.Network.Discovery.Discv5.Kademlia;
 /// <summary>
 /// Specifies the protocol-specific Kademlia services used by discv5.
 /// </summary>
-public sealed class KademliaModule(Node currentNode, IReadOnlyList<Node> bootNodes) : DiscoveryKademliaModuleBase(currentNode, bootNodes, DiscoveryStorageKeys.V5, publishQueriedNodesOnly: true)
+public sealed class KademliaModule(Node currentNode, IReadOnlyList<Node> bootNodes, CancellationToken stoppingToken = default) : DiscoveryKademliaModuleBase(currentNode, bootNodes, DiscoveryStorageKeys.V5, publishQueriedNodesOnly: true)
 {
     protected override void RegisterProtocolServices(ContainerBuilder builder)
     {
+        builder.RegisterType<TopicDiscoveryService>()
+            .WithParameter(TypedParameter.From(stoppingToken))
+            .As<ITopicDiscoveryService>()
+            .AsSelf()
+            .SingleInstance();
         builder.RegisterType<KademliaAdapter>()
             .WithAttributeFiltering()
             .As<IKademliaAdapter>()
@@ -29,6 +34,7 @@ public sealed class KademliaModule(Node currentNode, IReadOnlyList<Node> bootNod
             .AddSingleton<IDiscv5RecordFilter>(ExecutionLayerDiscv5RecordFilter.Instance)
             .AddSingleton<IKademliaNodeSource, NodeSource>()
             .Bind<IKademliaMessageSender<PublicKey, Node>, IKademliaAdapter>()
+            .AddSingleton(TimeProvider.System)
             .AddSingleton<DiscoveryV5Transport>()
             .AddSingleton<PacketCodec>();
     }

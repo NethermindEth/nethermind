@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
@@ -115,8 +116,15 @@ public class DiscoveryV5TransportTests
 
     private async Task<int> Drain(CancellationToken token)
     {
+        Task<int>[] workers = new Task<int>[DiscoveryV5Transport.WorkerCount];
+        for (int i = 0; i < workers.Length; i++) workers[i] = DrainWorker(i, token);
+        return (await Task.WhenAll(workers)).Sum();
+    }
+
+    private async Task<int> DrainWorker(int worker, CancellationToken token)
+    {
         int count = 0;
-        await foreach (PooledUdpReceiveResult packet in _transport.ReadMessagesAsync(token))
+        await foreach (PooledUdpReceiveResult packet in _transport.ReadMessagesAsync(worker, token))
         {
             packet.Dispose();
             count++;
@@ -181,7 +189,7 @@ public class DiscoveryV5TransportTests
 
         using CancellationTokenSource cancellationSource = new(10_000);
         await using IAsyncEnumerator<PooledUdpReceiveResult> enumerator = _transport
-            .ReadMessagesAsync(cancellationSource.Token)
+            .ReadMessagesAsync(DiscoveryV5Transport.GetWorker(from), cancellationSource.Token)
             .GetAsyncEnumerator(cancellationSource.Token);
         ValueTask<bool> readTask = enumerator.MoveNextAsync();
 
@@ -253,7 +261,7 @@ public class DiscoveryV5TransportTests
     {
         using CancellationTokenSource cancellationSource = new(10_000);
         await using IAsyncEnumerator<PooledUdpReceiveResult> enumerator = _transport
-            .ReadMessagesAsync(cancellationSource.Token)
+            .ReadMessagesAsync(0, cancellationSource.Token)
             .GetAsyncEnumerator(cancellationSource.Token);
         ValueTask<bool> readTask = enumerator.MoveNextAsync();
 
