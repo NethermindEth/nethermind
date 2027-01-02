@@ -634,10 +634,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
     private bool TryGetCachedResult(Block block, [NotNullWhen(true)] out ResultWrapper<PayloadStatusV1>? result)
     {
         result = null;
-        if (_latestBlocks is null
-            || !_latestBlocks.TryGet(block.GetOrCalculateHash(), out CachedPayloadResult cached)
-            || cached.InclusionListDigest != ComputeInclusionListDigest(block))
-            return false;
+        if (!TryGetCachedPayload(block, ComputeInclusionListDigest(block), out CachedPayloadResult cached)) return false;
 
         result = cached.Result switch
         {
@@ -646,6 +643,15 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             _ => null
         };
         return result is not null;
+    }
+
+    /// <summary>Finds the cached verdict on <paramref name="block"/> given for the inclusion list <paramref name="ilDigest"/> names.</summary>
+    private bool TryGetCachedPayload(Block block, in ValueHash256 ilDigest, out CachedPayloadResult cached)
+    {
+        cached = default;
+        return _latestBlocks is not null
+            && _latestBlocks.TryGet(block.GetOrCalculateHash(), out cached)
+            && cached.InclusionListDigest == ilDigest;
     }
 
     /// <summary>Records a block rejected before <c>BranchProcessor</c> ever runs.</summary>
@@ -792,9 +798,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         BlockVerdict? answer = null;
 
         // If duplicate, reuse results. Invalidity is permanent; any other verdict only while it stays serviceable.
-        if (_latestBlocks is not null
-            && _latestBlocks.TryGet(block.Hash!, out CachedPayloadResult cachedResult)
-            && cachedResult.InclusionListDigest == ilDigest
+        if (TryGetCachedPayload(block, ilDigest, out CachedPayloadResult cachedResult)
             && (cachedResult.Result == ValidationResult.Invalid || IsVerdictServiceable(block)))
         {
             if (cachedResult.Result == ValidationResult.Invalid)

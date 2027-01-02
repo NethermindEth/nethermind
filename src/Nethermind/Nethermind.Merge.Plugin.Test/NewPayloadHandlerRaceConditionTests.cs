@@ -287,7 +287,7 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         TaskCompletionSource waitRequested = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource firstCopyRemoved = new(TaskCreationOptions.RunContinuationsAsynchronously);
         IBlockProcessingQueue processingQueue = Substitute.For<IBlockProcessingQueue>();
-        processingQueue.WaitUntilRemovedAsync(block.Hash!, false).Returns(_ =>
+        processingQueue.WaitUntilRemovedAsync(block.Hash!).Returns(_ =>
         {
             waitRequested.TrySetResult();
             return new ValueTask(firstCopyRemoved.Task);
@@ -402,7 +402,7 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         TaskCompletionSource waitRequested = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource ancestorRemoved = new(TaskCreationOptions.RunContinuationsAsynchronously);
         IBlockProcessingQueue processingQueue = Substitute.For<IBlockProcessingQueue>();
-        processingQueue.WaitUntilRemovedAsync(block.ParentHash!, false).Returns(_ => new ValueTask(ancestorRemoved.Task));
+        processingQueue.WaitUntilRemovedAsync(block.ParentHash!).Returns(_ => new ValueTask(ancestorRemoved.Task));
         processingQueue.WaitUntilExecutedCopyRemovedAsync(block.ParentHash!).Returns(_ =>
         {
             waitRequested.TrySetResult();
@@ -745,7 +745,7 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         TaskCompletionSource waitRequested = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource firstCopyRemoved = new(TaskCreationOptions.RunContinuationsAsynchronously);
         IBlockProcessingQueue processingQueue = Substitute.For<IBlockProcessingQueue>();
-        processingQueue.WaitUntilRemovedAsync(block.Hash!, false).Returns(_ =>
+        processingQueue.WaitUntilRemovedAsync(block.Hash!).Returns(_ =>
         {
             waitRequested.TrySetResult();
             return new ValueTask(firstCopyRemoved.Task);
@@ -785,7 +785,7 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         TaskCompletionSource waitRequested = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource otherCopyRemoved = new(TaskCreationOptions.RunContinuationsAsynchronously);
         IBlockProcessingQueue processingQueue = Substitute.For<IBlockProcessingQueue>();
-        processingQueue.WaitUntilRemovedAsync(block.Hash!, false).Returns(_ =>
+        processingQueue.WaitUntilRemovedAsync(block.Hash!).Returns(_ =>
         {
             waitRequested.TrySetResult();
             return new ValueTask(otherCopyRemoved.Task);
@@ -828,7 +828,7 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         TaskCompletionSource waitRequested = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource firstCopyRemoved = new(TaskCreationOptions.RunContinuationsAsynchronously);
         IBlockProcessingQueue processingQueue = Substitute.For<IBlockProcessingQueue>();
-        processingQueue.WaitUntilRemovedAsync(block.Hash!, false).Returns(_ =>
+        processingQueue.WaitUntilRemovedAsync(block.Hash!).Returns(_ =>
         {
             waitRequested.TrySetResult();
             return new ValueTask(firstCopyRemoved.Task);
@@ -874,7 +874,7 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         int suggests = 0;
         IBlockProcessingQueue processingQueue = Substitute.For<IBlockProcessingQueue>();
         HeldVerdicts verdicts = new(processingQueue);
-        processingQueue.WaitUntilRemovedAsync(block.Hash!, false).Returns(_ => new ValueTask(verdicts.AllRemoved()));
+        processingQueue.WaitUntilRemovedAsync(block.Hash!).Returns(_ => new ValueTask(verdicts.AllRemoved()));
 
         NewPayloadHandler handler = CreateHandler(
             block,
@@ -925,7 +925,7 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         int suggests = 0;
         IBlockProcessingQueue processingQueue = Substitute.For<IBlockProcessingQueue>();
         HeldVerdicts verdicts = new(processingQueue);
-        processingQueue.WaitUntilRemovedAsync(block.Hash!, false).Returns(_ => new ValueTask(verdicts.AllRemoved()));
+        processingQueue.WaitUntilRemovedAsync(block.Hash!).Returns(_ => new ValueTask(verdicts.AllRemoved()));
 
         NewPayloadHandler handler = CreateHandler(
             block,
@@ -982,7 +982,7 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         int suggests = 0;
         IBlockProcessingQueue processingQueue = Substitute.For<IBlockProcessingQueue>();
         HeldVerdicts verdicts = new(processingQueue);
-        processingQueue.WaitUntilRemovedAsync(block.Hash!, false).Returns(_ =>
+        processingQueue.WaitUntilRemovedAsync(block.Hash!).Returns(_ =>
         {
             reachedQueueWait.TrySetResult();
             return new ValueTask(verdicts.AllRemoved());
@@ -1055,7 +1055,7 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         ReceivedLineLogger logger = new();
         int suggests = 0;
         IBlockProcessingQueue processingQueue = Substitute.For<IBlockProcessingQueue>();
-        processingQueue.WaitUntilRemovedAsync(block.Hash!, false).Returns(_ =>
+        processingQueue.WaitUntilRemovedAsync(block.Hash!).Returns(_ =>
         {
             reachedQueueWait.TrySetResult();
             return new ValueTask(syncCopyRemoved.Task);
@@ -1190,7 +1190,7 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         Block block = PostMergeBlock();
 
         IBlockProcessingQueue processingQueue = Substitute.For<IBlockProcessingQueue>();
-        processingQueue.WaitUntilRemovedAsync(block.Hash!, false).Returns(new ValueTask(new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task));
+        processingQueue.WaitUntilRemovedAsync(block.Hash!).Returns(new ValueTask(new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task));
 
         NewPayloadHandler handler = CreateHandler(
             block,
