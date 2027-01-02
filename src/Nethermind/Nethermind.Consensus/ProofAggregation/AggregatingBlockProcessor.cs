@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Threading;
 using Nethermind.Config;
 using Nethermind.Consensus.Processing;
+using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
@@ -123,7 +124,15 @@ public sealed class AggregatingBlockProcessor(
         if (token.IsCancellationRequested) return;
         stripped.CopyTo(transactions);
         AggregatedDependencyProof.MarkProven(block);
-        block.Header.TxRoot = TxTrie.CalculateRoot(transactions);
+        if (block is BlockToProduce { CommittedTransactions: { } committed } candidate)
+        {
+            candidate.CommittedTransactions = new(transactions) { Withdrawals = committed.Withdrawals };
+            block.Header.TxRoot = candidate.CommittedTransactions.Root;
+        }
+        else
+        {
+            block.Header.TxRoot = TxTrie.CalculateRoot(transactions);
+        }
         block.DependencyProof = proof;
         block.Header.DependencyProofHash = Keccak.Compute(proof);
         block.Header.BlockDepsHash = AggregatedDependencyProof.DepsHash(transactions);

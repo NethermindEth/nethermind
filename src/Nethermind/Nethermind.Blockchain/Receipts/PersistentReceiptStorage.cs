@@ -1165,7 +1165,7 @@ namespace Nethermind.Blockchain.Receipts
             bool withBloom,
             IReleaseSpec spec)
         {
-            ArrayPoolSpan<ValueHash256> txHashes = BlockBodyDecoder.HashTransactionsOfBlock(blockRlp);
+            ArrayPoolSpan<ValueHash256> txHashes = BlockBodyDecoder.HashTransactionsOfBlock(blockRlp, FrameTxId.AppliesTo(header));
             try
             {
                 ArrayPoolSpan<byte> encodedRlp = _storageDecoder.EncodeNetworkReceipts(blockReceipts, withBloom, spec.IsEip658Enabled, txHashes.Length, txHashes);

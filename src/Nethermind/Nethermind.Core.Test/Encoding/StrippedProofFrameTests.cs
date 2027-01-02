@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Linq;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
@@ -84,6 +85,30 @@ public class StrippedProofFrameTests
             Assert.That(RoundTrip(after).Transactions[0].Hash, Is.EqualTo(stableId));
             Assert.That(FrameTxId.OmitsAProof(tx, Eip8141Prototype.Instance), Is.False);
             Assert.That(FrameTxId.OmitsAProof(tx, Eip8288Prototype.Instance), Is.True);
+        }
+    }
+
+    [Test]
+    public void Encoded_receipt_paths_use_the_same_inline_proof_id_as_block_decoding([Values] bool stable)
+    {
+        Block block = Build.A.Block.WithTransactions(MixedTx()).TestObject;
+        if (stable) block.Header.BlockDepsHash = Keccak.OfAnEmptyString;
+        byte[] encoded = Rlp.Encode(block);
+        Hash256 expected = Rlp.Decode<Block>(encoded)?.Transactions.Single().Hash ?? throw new AssertionException("Missing frame hash");
+
+        using ArrayPoolSpan<ValueHash256> hashes = BlockBodyDecoder.HashTransactionsOfBlock(encoded, FrameTxId.AppliesTo(block.Header));
+        Transaction[] lazy = BlockBodyDecoder.DecodeEncodedTransactionsOfBlock(encoded, FrameTxId.AppliesTo(block.Header));
+        try
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(hashes[0], Is.EqualTo(expected.ValueHash256));
+                Assert.That(lazy.Single().Hash, Is.EqualTo(expected));
+            }
+        }
+        finally
+        {
+            foreach (Transaction tx in lazy) TxDecoder.TxObjectPool.Return(tx);
         }
     }
 
