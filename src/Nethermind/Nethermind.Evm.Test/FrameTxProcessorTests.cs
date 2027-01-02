@@ -1366,14 +1366,12 @@ public partial class FrameTxProcessorTests
         }
     }
 
-    private Address DeployTcreateSender(int preFund, int endowment)
+    private Address DeployTcreateFactory()
     {
-        byte[] init = Prepare.EvmCode.ForInitOf(ApproveCode(FrameFlags.ApproveExecutionAndPayment)).Done;
+        byte[] init = Prepare.EvmCode.ForInitOf([(byte)Instruction.STOP]).Done;
         byte[] salt = new byte[32];
-        Address sender = ContractAddress.FromTransientCreate(Recipient, salt, init);
-        if (preFund != 0) _stateProvider.CreateAccount(sender, (UInt256)preFund);
-        DeployContract(Recipient, Prepare.EvmCode.TCreate(init, salt, (UInt256)endowment).Op(Instruction.POP).Done, 10);
-        return sender;
+        DeployContract(Recipient, Prepare.EvmCode.TCreate(init, salt, 0).PushData(0).Op(Instruction.SSTORE).Done);
+        return ContractAddress.FromTransientCreate(Recipient, salt, init);
     }
 
     private static class FrameAccess<TGasPolicy> where TGasPolicy : struct, IGasPolicy<TGasPolicy>
@@ -1385,19 +1383,17 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
-    public void Execute_DefaultCallFrame_AfterTcreate_ReturnsErc1271Answer([Values] bool fromTcreate)
+    public void Execute_DefaultCallFrame_AfterTcreate_ReturnsErc1271Answer()
     {
         UseBogotaWithFrames(eip8360: true, eip7851: true);
-        Address created = DeployTcreateSender(5, 0);
-        Address sender = fromTcreate ? created : Sender;
-        if (!fromTcreate) DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        Address created = DeployTcreateFactory();
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
         DeployContract(Observer, DefaultAccountDelegation(ecdsaDisabled: true));
         byte[] data = IsValidSignatureData(TestItem.KeccakA.BytesToArray(), WalletAuth);
         TxFrame[] frames = [Frame(FrameMode.Default, target: Recipient), SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer, value: 1, data: data)];
         Transaction tx = FrameTx(0, frames);
-        tx.SenderAddress = sender;
         tx.GasPrice = 0;
-        FrameTxContext context = new(sender, 0, frames, tx, null, default, default, default);
+        FrameTxContext context = new(Sender, 0, frames, tx, null, default, default, default);
         EthereumCodeInfoRepository repository = new(_stateProvider);
         EthereumVirtualMachine vm = new(new TestBlockhashProvider(_specProvider), _specProvider, LimboLogs.Instance);
         EthereumTransactionProcessor processor = new(BlobBaseFeeCalculator.Instance, _specProvider, _stateProvider, vm, repository, LimboLogs.Instance);
@@ -1406,7 +1402,7 @@ public partial class FrameTxProcessorTests
         for (int i = 0; i < frames.Length; i++)
         {
             context.CurrentFrameIndex = i;
-            Address caller = frames[i].Mode == FrameMode.Sender ? sender : Eip8141Constants.EntryPointAddress;
+            Address caller = frames[i].Mode == FrameMode.Sender ? Sender : Eip8141Constants.EntryPointAddress;
             vm.SetTxExecutionContext(new TxExecutionContext(caller, repository, null, default, context));
             TransactionSubstate result = FrameAccess<EthereumGasPolicy>.ExecuteFrame<OffFlag>(processor, frames[i], context.ResolvedTarget(i), caller,
                 context, in tracker, Spec, NullTxTracer.Instance, out ulong gas, out long stateGas);
@@ -1417,15 +1413,14 @@ public partial class FrameTxProcessorTests
                 Assert.That(tracker.IsTransientCreate(_stateProvider, created, out _), Is.True);
                 Assert.That(context.SenderApproved, Is.True);
                 Assert.That(result.Output.ToArray(), Is.EqualTo(Padded(0xffffffffu)));
-                Assert.That(gas, Is.EqualTo(Eip8038Constants.ColdAccountAccess + KeystoreCallCharge(WalletAuth.Length, false)
-                    + (fromTcreate ? Eip8038Constants.AccountWrite : 0)));
+                Assert.That(gas, Is.EqualTo(Eip8038Constants.ColdAccountAccess + KeystoreCallCharge(WalletAuth.Length, false)));
                 Assert.That(stateGas, Is.Zero);
                 Assert.That(_stateProvider.GetBalance(Observer), Is.EqualTo(UInt256.One));
             }
         }
     }
 
-    public enum TcreateTransfer { Charge, Refund, OutOfGas, Revert, Halt }
+    public enum TcreateTransfer { Partial, Full, OutOfGas, Revert, Halt }
 
     [Test]
     public void Execute_DefaultCallFrame_AfterTcreate_SettlesTransfer([Values] TcreateTransfer transfer)
@@ -1433,11 +1428,11 @@ public partial class FrameTxProcessorTests
         UseBogotaWithFrames(eip8360: true, eip7851: true);
         _spec.IsEip8151Enabled = true;
         _spec.IsEip8565Enabled = true;
-        bool drains = transfer is TcreateTransfer.Revert or TcreateTransfer.Halt;
-        bool succeeds = transfer is TcreateTransfer.Charge or TcreateTransfer.Refund;
-        int preFund = drains ? 0 : 5;
-        int endowment = transfer == TcreateTransfer.Refund || drains ? 1 : 0;
-        Address sender = DeployTcreateSender(preFund, endowment);
+        bool succeeds = transfer is TcreateTransfer.Partial or TcreateTransfer.Full;
+        int balance = transfer == TcreateTransfer.Partial ? 5 : 1;
+        Address sender = TestItem.AddressD;
+        DeployContract(sender, ApproveCode(FrameFlags.ApproveExecutionAndPayment), (UInt256)balance);
+        Address created = DeployTcreateFactory();
         byte[] data = SignedVouchCallData(WalletKey, Sender, UInt256.One);
         DeployContract(Eip8141Constants.KeystoreAddress, StubAnswering(transfer == TcreateTransfer.Revert ? 0 : 1, 0, 64));
         DeployContract(Sender, DefaultAccountDelegation(ecdsaDisabled: true));
@@ -1445,7 +1440,7 @@ public partial class FrameTxProcessorTests
         ulong charge = KeystoreCallCharge(Eip8141KeystoreContracts.AuthenticatorAddress.Bytes.Length + SignatureLength, false);
         ulong limit = transfer switch
         {
-            TcreateTransfer.OutOfGas => Eip8038Constants.ColdAccountAccess + Eip8038Constants.AccountWrite - 1,
+            TcreateTransfer.OutOfGas => Eip8038Constants.ColdAccountAccess - 1,
             TcreateTransfer.Halt => Eip8038Constants.ColdAccountAccess + charge - 1,
             _ => 200_000,
         };
@@ -1459,7 +1454,7 @@ public partial class FrameTxProcessorTests
         }
 
         FrameReceiptTracer ordinary = new();
-        if (!drains) Assert.That(CallAndRestore(BuildTx([]), ordinary).TransactionExecuted, Is.True);
+        if (succeeds) Assert.That(CallAndRestore(BuildTx([]), ordinary).TransactionExecuted, Is.True);
         FrameReceiptTracer tracer = new();
         TransactionResult result = Process(BuildTx(data), tracer: tracer);
         Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
@@ -1476,9 +1471,10 @@ public partial class FrameTxProcessorTests
             Assert.That(frame.Status, Is.EqualTo(succeeds ? TxFrameReceipt.StatusSuccess : TxFrameReceipt.StatusFailure));
             Assert.That(frame.ExecutionGasUsed, Is.EqualTo(expectedGas));
             Assert.That(frame.StateGasUsed, Is.Zero);
-            Assert.That(tracer.MaxUsedGas - tracer.GasSpent, Is.EqualTo(transfer == TcreateTransfer.Refund ? Eip8038Constants.AccountWrite : 0));
-            Assert.That(_stateProvider.GetBalance(sender), Is.EqualTo((UInt256)(preFund + endowment - (succeeds ? 1 : 0))));
+            Assert.That(tracer.MaxUsedGas - tracer.GasSpent, Is.Zero);
+            Assert.That(_stateProvider.GetBalance(sender), Is.EqualTo((UInt256)(balance - (succeeds ? 1 : 0))));
             Assert.That(_stateProvider.GetBalance(Sender), Is.EqualTo(succeeds ? UInt256.One : UInt256.Zero));
+            AssertStorage(Recipient, 0, AddressAsWord(created));
             AssertStorage(Observer, 1, UInt256.One);
             AssertStorage(Observer, 0, AddressAsWord(succeeds ? Sender : Address.Zero));
         }
