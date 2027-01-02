@@ -3716,6 +3716,40 @@ public partial class DebugRpcModuleTests
         }
     }
 
+    [TestCase("fe", "invalid opcode: INVALID")]
+    [TestCase("0c", "invalid opcode: opcode 0xc not defined")]
+    public async Task Debug_traceCall_flat_mux_preserves_js_fault_phases_and_frame_error(string code, string expected)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Cancun.Instance));
+        const string script = """
+            { stepErrors: [], faultErrors: [], exitErrors: [],
+              step: function (log) { if (log.getDepth() === 2) this.stepErrors.push(log.getError() || null); },
+              fault: function (log) { this.faultErrors.push(log.getError()); },
+              enter: function () {}, exit: function (frame) { this.exitErrors.push(frame.getError()); },
+              result: function () { return [this.stepErrors, this.faultErrors, this.exitErrors]; } }
+            """;
+        Dictionary<string, object> overrides = FlatOverrides(FlatCall(FlatChild, "f1") + "00");
+        overrides[FlatChild] = new { code = "0x" + code };
+        string response = await RpcTest.TestSerializedRequest(ctx.DebugRpcModule, "debug_traceCall", FlatTransaction(), "latest", new
+        {
+            tracer = "muxTracer",
+            tracerConfig = new Dictionary<string, object> { ["callTracer"] = new { }, ["flatCallTracer"] = new { }, [script] = new { } },
+            stateOverrides = overrides
+        });
+        JToken envelope = JToken.Parse(response);
+        Assert.That(envelope["error"], Is.Null, response);
+        JToken result = envelope["result"]!;
+        JToken events = result[script]!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((string?)result["callTracer"]?["calls"]?[0]?["error"], Is.EqualTo(expected));
+            Assert.That((string?)result["flatCallTracer"]?[1]?["error"], Is.EqualTo(expected));
+            Assert.That(events[0]!.ToObject<string?[]>(), Is.EqualTo(new string?[] { null }));
+            Assert.That(events[1]!.ToObject<string[]>(), Is.EqualTo(new[] { expected }));
+            Assert.That(events[2]!.ToObject<string[]>(), Is.EqualTo(new[] { expected }));
+        }
+    }
+
     [Test]
     public async Task Debug_flatCallTracer_uses_transaction_context(
         [Values("debug_traceTransaction", "debug_traceBlockByHash")] string method,
