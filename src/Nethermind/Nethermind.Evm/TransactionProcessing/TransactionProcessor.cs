@@ -2055,6 +2055,7 @@ namespace Nethermind.Evm.TransactionProcessing
 
             if (spec.FeeCollector is not null && !collectedFees.IsZero)
             {
+                if (tracer.IsTracingActions) tracer.ReportFeeRecipient(spec.FeeCollector);
                 WorldState.AddToBalanceAndCreateIfNotExists(spec.FeeCollector, collectedFees, spec);
             }
 
