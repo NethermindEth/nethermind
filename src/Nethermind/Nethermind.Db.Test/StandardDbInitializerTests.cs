@@ -78,11 +78,13 @@ public class StandardDbInitializerTests
 
     // RocksDB repair drops a table it cannot read, which on a block-tree DB leaves blocks below the head missing
     // that sync never downloads again (#17142), so the node must not start on it without the operator's say-so.
+    // Metadata holds keys nothing rebuilds, like the log index blocks a reorg still has to revert.
     [TestCase(DbNames.Headers)]
     [TestCase(DbNames.Blocks)]
     [TestCase(DbNames.BlockInfos)]
     [TestCase(DbNames.BlockNumbers)]
     [TestCase(DbNames.Receipts)]
+    [TestCase(DbNames.Metadata)]
     public void Repaired_block_tree_db_is_refused_until_the_repair_marker_is_removed(string dbName)
     {
         string basePath = Path.Combine(_folderWithDbs, $"repaired_{dbName}");

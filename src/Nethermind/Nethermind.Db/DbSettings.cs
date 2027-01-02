@@ -25,9 +25,15 @@ namespace Nethermind.Db
 
         /// <summary>
         /// When <c>true</c>, a RocksDB repair writes <c>repaired.marker</c> and every open fails until the operator
-        /// deletes it. For stores nothing refills after a repair drops keys, like the block-tree DBs, which sync trusts.
+        /// deletes it. For stores nothing refills after a repair drops keys, like the block-tree and metadata DBs, which sync trusts.
         /// </summary>
         public bool RefuseToOpenAfterRepair { get; set; }
+
+        /// <summary>
+        /// What a repair can lose and what to do about it, for the message of <see cref="RefuseToOpenAfterRepair"/>.
+        /// <c>null</c> for the block-tree DBs, which only a resync fills again.
+        /// </summary>
+        public string? RepairRefusalAdvice { get; set; }
 
         public IMergeOperator? MergeOperator { get; set; }
         public Dictionary<string, IMergeOperator>? ColumnsMergeOperators { get; set; }
