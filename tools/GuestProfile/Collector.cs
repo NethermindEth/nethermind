@@ -23,6 +23,9 @@ internal static class Collector
     /// <summary>How far behind the head a node keeps the state a witness needs, less a margin: a follower further behind skips ahead.</summary>
     private const long FollowWindow = 96;
 
+    /// <summary>How many times in a row a bounded run asks for the head before it takes the node for broken.</summary>
+    private const int MaxHeadAttempts = 20;
+
     /// <summary>A block as a worker fetched it: its ZisK input and witness codes, or why there are none.</summary>
     private readonly record struct Fetched(long Number, byte[]? Input, byte[][]? Codes, string? Error);
 
@@ -180,8 +183,9 @@ internal static class Collector
         List<Task> running = [];
         try
         {
-            long head = await Head(client, cancellationToken);
+            long head = -1;
             long next = from;
+            int headFailures = 0;
             long skipped = 0;
             while (to is null || next <= to)
             {
@@ -193,7 +197,23 @@ internal static class Collector
                     continue;
                 }
 
-                if (to is null || next > head) head = await Head(client, cancellationToken);
+                if (to is null || next > head)
+                {
+                    try
+                    {
+                        head = await Head(client, cancellationToken);
+                        headFailures = 0;
+                    }
+                    // A node that restarts must not end a run along the head.
+                    catch (Exception ex) when (!cancellationToken.IsCancellationRequested && (to is null || headFailures + 1 < MaxHeadAttempts))
+                    {
+                        headFailures++;
+                        Console.WriteLine($"No head from the node, asking again: {ex.Message}");
+                        await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken);
+                        continue;
+                    }
+                }
+
                 if (to is null && head - next > FollowWindow)
                 {
                     Console.WriteLine($"Behind the head by {head - next} blocks: skipping to {head - FollowWindow / 2}");
@@ -262,7 +282,9 @@ internal static class Collector
         client.Post<T>(method, parameters).WaitAsync(cancellationToken);
 
     private static async Task<long> Head(BasicJsonRpcClient client, CancellationToken cancellationToken) =>
-        long.Parse((await Post<string>(client, cancellationToken, "eth_blockNumber"))![2..], NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+        await Post<string>(client, cancellationToken, "eth_blockNumber") is { Length: > 2 } hex
+            ? long.Parse(hex.AsSpan(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture)
+            : throw new InvalidOperationException("the node returned no block number from eth_blockNumber");
 
     private static async Task<Fetched> Fetch(
         BasicJsonRpcClient client, ISpecProvider specProvider, long number, CancellationToken cancellationToken)
