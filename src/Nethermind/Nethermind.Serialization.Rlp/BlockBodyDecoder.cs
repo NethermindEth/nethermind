@@ -216,7 +216,7 @@ public sealed class BlockBodyDecoder(IHeaderDecoder? headerDecoder = null) : Rlp
         if (content.HasNext)
         {
             Memory<byte> contentSource = body[(itemLength - content.Remaining)..];
-            Transaction[] transactions = ReadEncodedTransactions(ref content, contentSource);
+            Transaction[] transactions = ReadEncodedTransactions(ref content, contentSource, stable: false);
             try
             {
                 int unclesStart = content.BytesRead;
@@ -285,16 +285,16 @@ public sealed class BlockBodyDecoder(IHeaderDecoder? headerDecoder = null) : Rlp
     /// <summary>Reads the transactions of an encoded block, each kept in its encoded form.</summary>
     /// <remarks>The transactions are as <see cref="DecodeWithEncodedTransactions"/> returns them, with the same rules.</remarks>
     /// <param name="block">An encoded block: a sequence of the header and then the body items. The transactions refer to these bytes.</param>
-    public static Transaction[] DecodeEncodedTransactionsOfBlock(Memory<byte> block)
+    public static Transaction[] DecodeEncodedTransactionsOfBlock(Memory<byte> block, bool stable = false)
     {
         RlpReader items = new RlpReader(block.Span).EnterSequence(out int itemLength);
         Memory<byte> itemsSource = block[(itemLength - items.Remaining)..];
         items.SkipItem();
-        return ReadEncodedTransactions(ref items, itemsSource);
+        return ReadEncodedTransactions(ref items, itemsSource, stable);
     }
 
     /// <summary>Computes the transaction hashes of an encoded block without allocating <see cref="Transaction"/> instances.</summary>
-    internal static ArrayPoolSpan<ValueHash256> HashTransactionsOfBlock(ReadOnlySpan<byte> block)
+    internal static ArrayPoolSpan<ValueHash256> HashTransactionsOfBlock(ReadOnlySpan<byte> block, bool stable = false)
     {
         RlpReader items = new RlpReader(block).EnterSequence(out _);
         items.SkipItem();
@@ -342,7 +342,7 @@ public sealed class BlockBodyDecoder(IHeaderDecoder? headerDecoder = null) : Rlp
             KeccakBatch.Hash(block, rangesSpan, hashes);
             foreach ((int index, int start, int length) in frameTxs ?? [])
             {
-                hashes[index] = FrameTxId.Compute(block.Slice(start, length), stable: false);
+                hashes[index] = FrameTxId.Compute(block.Slice(start, length), stable);
             }
 
             return hashes;
@@ -412,7 +412,7 @@ public sealed class BlockBodyDecoder(IHeaderDecoder? headerDecoder = null) : Rlp
 
     /// <param name="reader">Reader whose next item is the transaction sequence.</param>
     /// <param name="source">The bytes that <paramref name="reader"/> reads, from its start.</param>
-    private static Transaction[] ReadEncodedTransactions(ref RlpReader reader, Memory<byte> source)
+    private static Transaction[] ReadEncodedTransactions(ref RlpReader reader, Memory<byte> source, bool stable)
     {
         int sequenceStart = reader.BytesRead;
         RlpReader items = reader.EnterSequence(out int itemLength);
@@ -443,7 +443,7 @@ public sealed class BlockBodyDecoder(IHeaderDecoder? headerDecoder = null) : Rlp
                     transaction.Type = (TxType)envelope[0];
                     transaction.SetPreHashMemoryNoLock(itemsSource.Slice(items.BytesRead - envelope.Length, envelope.Length));
                     // A frame transaction's hash is not that of its encoding, which the transaction root still reads.
-                    if (transaction.Type == TxType.FrameTx) transaction.SetHashKeepingPreHashNoLock(new Hash256(FrameTxId.Compute(envelope, stable: false)));
+                    if (transaction.Type == TxType.FrameTx) transaction.SetHashKeepingPreHashNoLock(new Hash256(FrameTxId.Compute(envelope, stable)));
                 }
             }
 

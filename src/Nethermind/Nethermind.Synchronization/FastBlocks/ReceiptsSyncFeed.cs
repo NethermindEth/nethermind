@@ -296,7 +296,7 @@ namespace Nethermind.Synchronization.FastBlocks
         /// <exception cref="InvalidDataException">The receipts do not fit the block.</exception>
         private bool TryInsertKeptEncoded(IReceiptsInsertBatch insertBatch, BlockHeader header, MemoryManager<byte> blockRlp, NetworkBlockReceipts receipts, int index)
         {
-            Transaction[] transactions = BlockBodyDecoder.DecodeEncodedTransactionsOfBlock(blockRlp.Memory);
+            Transaction[] transactions = BlockBodyDecoder.DecodeEncodedTransactionsOfBlock(blockRlp.Memory, FrameTxId.AppliesTo(header));
             try
             {
                 return _receiptStorageTakesEncoded = insertBatch.TryInsertNetworkReceipts(
