@@ -82,6 +82,68 @@ public class DebugSimulateTestsBlocksAndTransactions : TracedSimulateTestsBase<G
         Assert.That(Convert.ToUInt64(gas, 16), Is.EqualTo(30_000UL));
     }
 
+    private const string HashTracer = """
+        {fault:function(){}, result:function(ctx){
+            return {transactionHash:toHex(ctx.txHash), blockHash:ctx.blockHash === null ? null : toHex(ctx.blockHash)};
+        }}
+        """;
+
+    [Test]
+    public async Task Debug_simulate_reports_only_final_hashes([Values("flatCallTracer", "muxTracer", HashTracer)] string tracer)
+    {
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain();
+        // Omit gas and nonce so the simulation rehashes each transaction. CALL creates a second flat frame.
+        LegacyTransactionForRpc call = new() { From = TestItem.AddressA, To = TestItem.AddressB, GasPrice = 0 };
+        byte[] code = Bytes.FromHexString($"6000600060006000600073{TestItem.AddressC.Bytes.ToHexString()}5af100");
+        SimulatePayload<TransactionForRpc> payload = new()
+        {
+            BlockStateCalls =
+            [
+                new()
+                {
+                    StateOverrides = new Dictionary<Address, AccountOverride> { [TestItem.AddressB] = new() { Code = code } },
+                    Calls = [call]
+                },
+                new() { Calls = [call, call] }
+            ]
+        };
+        object options = tracer == "muxTracer" ? new { tracer, tracerConfig = new { flatCallTracer = new { } } } : new { tracer };
+        string response = await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_simulateV1", payload, "latest", options);
+
+        using JsonDocument document = JsonDocument.Parse(response);
+        JsonElement blocks = document.RootElement.GetProperty("result");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(blocks.GetArrayLength(), Is.EqualTo(2));
+            for (int i = 0; i < blocks.GetArrayLength(); i++)
+            {
+                JsonElement block = blocks[i];
+                JsonElement traces = block.GetProperty("traces");
+                JsonElement transactions = block.GetProperty("transactions");
+                Assert.That(traces.GetArrayLength(), Is.EqualTo(i + 1));
+                for (int j = 0; j < traces.GetArrayLength(); j++)
+                {
+                    string? txHash = transactions[j].GetString();
+                    JsonElement trace = traces[j];
+                    if (tracer == HashTracer)
+                    {
+                        Assert.That(trace.GetProperty("transactionHash").GetString(), Is.EqualTo(txHash));
+                        Assert.That(trace.GetProperty("blockHash").ValueKind, Is.EqualTo(JsonValueKind.Null));
+                        continue;
+                    }
+
+                    JsonElement frames = tracer == "muxTracer" ? trace.GetProperty("flatCallTracer") : trace;
+                    Assert.That(frames.GetArrayLength(), Is.EqualTo(2));
+                    foreach (JsonElement frame in frames.EnumerateArray())
+                    {
+                        Assert.That(frame.GetProperty("transactionHash").GetString(), Is.EqualTo(txHash));
+                        Assert.That(frame.GetProperty("blockHash").GetString(), Is.EqualTo(block.GetProperty("hash").GetString()));
+                    }
+                }
+            }
+        }
+    }
+
     [Test]
     public async Task Test_debug_simulate_mux_reports_the_trace_data_limit()
     {
