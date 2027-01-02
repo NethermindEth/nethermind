@@ -160,6 +160,7 @@ public abstract partial class BlockchainTestBase
         private FixtureSyncPeer? _peer;
         private readonly Dictionary<string, Hash256> _hashes;
         private readonly Dictionary<string, (string Params, int Version)> _payloads = [];
+        private readonly Dictionary<string, string> _parents = [];
         private readonly Dictionary<string, long> _numbers = new() { ["genesis"] = 0 };
         private readonly Dictionary<string, string[]> _transactions = [];
         private readonly HashSet<string> _bound = [];
@@ -176,6 +177,7 @@ public abstract partial class BlockchainTestBase
             {
                 int version = int.Parse(block.Payload.NewPayloadVersion!);
                 AddBlock(label, block.Payload.Params[0]);
+                _parents[label] = block.Parent;
                 _payloads[label] = ("[" + string.Join(",", block.Payload.Params.Take(NewPayloadParamCounts[version]).Select(static p => p.GetRawText())) + "]", version);
             }
         }
@@ -330,19 +332,20 @@ public abstract partial class BlockchainTestBase
         private void ServePeer(JsonElement step, string where)
         {
             string head = step.GetProperty("head").GetString() ?? throw new AssertionException($"{where}: missing head");
-            Dictionary<Hash256, string> labels = [];
-            foreach (string label in _payloads.Keys) labels[_hashes[label]] = label;
-
             Stack<Block> chain = new();
-            Hash256 hash = Hash(head, where);
-            while (hash != _genesis.Hash)
+            HashSet<string> visited = [];
+            string label = head;
+            while (label != "genesis")
             {
-                if (!labels.Remove(hash, out string? label))
-                    throw new AssertionException($"{where}: chain from {head} does not reach genesis at {hash}");
+                if (!visited.Add(label) || !_parents.TryGetValue(label, out string? parent))
+                    throw new AssertionException($"{where}: chain from {head} does not reach genesis at {label}");
                 Block block = DecodeBlock(label, where);
+                if (block.ParentHash != Hash(parent, where))
+                    throw new AssertionException($"{where}: {label} does not extend {parent}");
                 chain.Push(block);
-                hash = block.ParentHash ?? throw new AssertionException($"{where}: missing parent of {label}");
+                label = parent;
             }
+
             chain.Push(new Block(_genesis));
 
             bool connect = _peer is null || _peer.IsDisconnected;
@@ -383,25 +386,41 @@ public abstract partial class BlockchainTestBase
             Stopwatch stopwatch = Stopwatch.StartNew();
             TimeSpan nextAnnouncement = TimeSpan.FromMilliseconds(500);
             TimeSpan deadline = TimeSpan.FromSeconds(60);
-            string timeout = $"{where}: did not sync {label} ({target}) within {deadline.TotalSeconds}s";
+            Hash256? head = null;
+            string? lastError = null;
+            string Timeout() => $"{where}: did not sync {label} ({target}) within {deadline.TotalSeconds}s; last head {head?.ToString() ?? "unknown"}, last error {lastError ?? "none"}, peer disconnected {_peer.IsDisconnected} ({_peer.DisconnectReason ?? "no reason"})";
             while (true)
             {
-                Hash256? head = await BlockHashAt("\"latest\"");
-                Assert.That(stopwatch.Elapsed, Is.LessThan(deadline), timeout);
-                if (head == target) return;
-                if (stopwatch.Elapsed >= nextAnnouncement)
+                head = await BlockHashAt("\"latest\"");
+                Assert.That(stopwatch.Elapsed, Is.LessThan(deadline), Timeout());
+                if (head == target)
                 {
-                    if (_peer.IsDisconnected) _peer.Connect(_syncPeers.Value);
+                    TimeSpan left = TimeSpan.FromTicks(Math.Max(0, (deadline - stopwatch.Elapsed).Ticks));
                     try
                     {
-                        await Announce(label, forkchoice, where).WaitAsync(TimeSpan.FromTicks(Math.Max(0, (deadline - stopwatch.Elapsed).Ticks)));
+                        await _processingQueue.WaitUntilRemovedAsync(target).AsTask().WaitAsync(left);
                     }
                     catch (TimeoutException)
                     {
-                        Assert.Fail(timeout);
+                        Assert.Fail(Timeout());
                     }
 
-                    nextAnnouncement = stopwatch.Elapsed + TimeSpan.FromSeconds(3);
+                    return;
+                }
+
+                TimeSpan announcementStart = stopwatch.Elapsed;
+                if (announcementStart >= nextAnnouncement)
+                {
+                    nextAnnouncement = announcementStart + TimeSpan.FromSeconds(3);
+                    if (_peer.IsDisconnected) _peer.Connect(_syncPeers.Value);
+                    try
+                    {
+                        lastError = await Announce(label, forkchoice, where).WaitAsync(TimeSpan.FromTicks(Math.Max(0, (deadline - stopwatch.Elapsed).Ticks)));
+                    }
+                    catch (TimeoutException)
+                    {
+                        Assert.Fail(Timeout());
+                    }
                 }
 
                 TimeSpan remaining = TimeSpan.FromTicks(Math.Max(0, (deadline - stopwatch.Elapsed).Ticks));
@@ -409,14 +428,16 @@ public abstract partial class BlockchainTestBase
             }
         }
 
-        private async Task Announce(string label, (string State, int Version) forkchoice, string where)
+        private async Task<string?> Announce(string label, (string State, int Version) forkchoice, string where)
         {
             (string parameters, int version) = _payloads[label];
             RpcResult payload = await Call($"engine_newPayloadV{version}", parameters);
-            if (payload.IsError) return;
+            if (payload.IsError) return $"newPayload: {payload.Describe()}";
             CheckStatus(payload.Result);
             RpcResult updated = await Call($"engine_forkchoiceUpdatedV{forkchoice.Version}", $"[{forkchoice.State},null]");
-            if (!updated.IsError) CheckStatus(updated.Result.GetProperty("payloadStatus"));
+            if (updated.IsError) return $"forkchoiceUpdated: {updated.Describe()}";
+            CheckStatus(updated.Result.GetProperty("payloadStatus"));
+            return null;
 
             void CheckStatus(JsonElement status) =>
                 Assert.That(OptionalString(status, "status"), Is.Not.EqualTo(PayloadStatus.Invalid).And.Not.EqualTo("INVALID_BLOCK_HASH"),
@@ -461,6 +482,7 @@ public abstract partial class BlockchainTestBase
                 response.Result.TryGetProperty("executionRequests", out JsonElement requests) ? requests.GetRawText() : "[]"
             ];
             AddBlock(label, payload);
+            _parents[label] = step.GetProperty("parent").GetString()!;
             _bound.Add(label);
             _payloads[label] = ("[" + string.Join(",", parameters.Take(NewPayloadParamCounts[newPayloadVersion])) + "]", newPayloadVersion);
         }

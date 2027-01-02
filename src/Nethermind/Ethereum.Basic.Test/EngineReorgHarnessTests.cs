@@ -9,6 +9,9 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Ethereum.Test.Base;
+using Nethermind.Stats.Model;
+using Nethermind.Synchronization.Peers;
+using NSubstitute;
 using NUnit.Framework;
 
 namespace Ethereum.Basic.Test;
@@ -57,6 +60,43 @@ public class EngineReorgHarnessTests : BlockchainTestBase
         ];
 
         Assert.That((await RunEngineReorgTest(test)).Pass, Is.True);
+    }
+
+    [Test]
+    public async Task Serves_chain_by_parent_labels_when_a_sibling_repeats_a_block_hash()
+    {
+        JsonNode fixture = await ReadFixture();
+        JsonObject blocks = fixture.AsObject().Single().Value!["blocks"]!.AsObject();
+        JsonNode sibling = JsonNode.Parse(blocks["a1"]!.ToJsonString())!;
+        sibling["payload"]!["params"]![0]!["parentHash"] = "0x0000000000000000000000000000000000000000000000000000000000000001";
+        blocks["a1sibling"] = sibling;
+        EngineReorgTest test = Load(fixture);
+        test.Steps =
+        [
+            JsonElement.Parse("""{"type":"newPayload","block":"a2","expect":[{"id":"syncing","status":"SYNCING","latestValidHash":"null"}]}"""),
+            JsonElement.Parse("""{"type":"forkchoiceUpdated","head":"a2","safe":"genesis","finalized":"genesis","version":"2","expect":[{"id":"syncing","status":"SYNCING","latestValidHash":"null"}]}"""),
+            JsonElement.Parse("""{"type":"servePeer","head":"a2"}"""),
+            JsonElement.Parse("""{"type":"awaitHead","latest":"a2"}""")
+        ];
+
+        Assert.That((await RunEngineReorgTest(test)).Pass, Is.True);
+    }
+
+    [Test]
+    public void Disconnect_removes_peer_from_pool_and_keeps_reason()
+    {
+        FixtureSyncPeer peer = new();
+        ISyncPeerPool pool = Substitute.For<ISyncPeerPool>();
+        peer.Connect(pool);
+
+        peer.Disconnect(DisconnectReason.Other, "rejected");
+
+        using (Assert.EnterMultipleScope())
+        {
+            pool.Received(1).RemovePeer(peer);
+            Assert.That(peer.IsDisconnected, Is.True);
+            Assert.That(peer.DisconnectReason, Does.Contain("rejected"));
+        }
     }
 
     private static async Task<JsonNode> ReadFixture() => JsonNode.Parse(await File.ReadAllTextAsync(Fixture))!;
