@@ -46,6 +46,22 @@ public class EvmStackTests
     }
 
     [Test]
+    public void Word_reversal_reads_the_entire_unaligned_source_before_writing([Range(-32, 32)] int displacement)
+    {
+        const int Source = EvmStack.WordSize + 1;
+        int destination = Source + displacement;
+        byte[] buffer = new byte[3 * EvmStack.WordSize + 2];
+        for (int i = 0; i < buffer.Length; i++) buffer[i] = (byte)i;
+        byte[] expected = [.. buffer];
+        for (int i = 0; i < EvmStack.WordSize; i++)
+            expected[destination + i] = buffer[Source + EvmStack.WordSize - 1 - i];
+
+        EvmStack.WriteBigEndianWord(buffer.AsSpan(Source, EvmStack.WordSize), buffer.AsSpan(destination, EvmStack.WordSize));
+
+        Assert.That(buffer, Is.EqualTo(expected));
+    }
+
+    [Test]
     public void UInt256_writeback_preserves_aliases_and_unaligned_slots(
         [Values(0, 1, 7, 8, 31)] int offset, [Values] bool alias)
     {
@@ -93,6 +109,29 @@ public class EvmStackTests
     private const string PopWord256_out = "PopWord256_out";
     private const string PopAddress_out = "PopAddress_out";
     private const string PopLimbo = nameof(EvmStack.PopLimbo);
+
+    [TestCase(PushByte, 42UL)]
+    [TestCase(PushOne, 1UL)]
+    [TestCase(PushZero, 0UL)]
+    [TestCase(PushUInt32, 0xdeadbeefUL)]
+    [TestCase(PushUInt64, 0xdeadbeefcafebabeUL)]
+    public void Small_push_overwrites_one_unaligned_word(string op, ulong expected)
+    {
+        byte[] bytes = new byte[EvmStack.WordSize + 2];
+        Array.Fill(bytes, (byte)0xa5);
+        EvmStack stack = new(0, ref bytes[1], ReadOnlySpan<byte>.Empty, null);
+
+        EvmExceptionType status = InvokePush(op, ref stack);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(status, Is.EqualTo(EvmExceptionType.None));
+            Assert.That(stack.Head, Is.EqualTo((nint)1));
+            Assert.That(Unsafe.ReadUnaligned<UInt256>(ref bytes[1]), Is.EqualTo(new UInt256(expected)));
+            Assert.That(bytes[0], Is.EqualTo(0xa5));
+            Assert.That(bytes[^1], Is.EqualTo(0xa5));
+        }
+    }
 
     [Test]
     public void Push_when_full_returns_StackOverflow_and_preserves_head([Values(PushByte, PushOne, PushZero, PushUInt32, PushUInt64, PushUInt256, PushBytes, Dup)] string op)
@@ -161,6 +200,35 @@ public class EvmStackTests
     }
 
     [Test]
+    public void Stack_reshuffle_at_capacity_moves_only_the_addressed_words(
+        [Values(Dup, Swap)] string op, [Values(1, 16, 235)] int depth)
+    {
+        const int Capacity = EvmStack.MaxStackSize - 1;
+        const int Top = 1 + (Capacity - 1) * EvmStack.WordSize;
+        int source = Top - depth * EvmStack.WordSize;
+        byte[] buffer = new byte[2 + Capacity * EvmStack.WordSize];
+        for (int i = 0; i < buffer.Length; i++) buffer[i] = (byte)(i ^ (i >> 5));
+        byte[] expected = (byte[])buffer.Clone();
+        buffer.AsSpan(source, EvmStack.WordSize).CopyTo(expected.AsSpan(Top));
+        if (op == Swap) buffer.AsSpan(Top, EvmStack.WordSize).CopyTo(expected.AsSpan(source));
+
+        StackPushTracer tracer = new();
+        EvmStack stack = new(op == Dup ? Capacity - 1 : Capacity, tracer, ref buffer[1], ReadOnlySpan<byte>.Empty, null);
+        EvmExceptionType status = op == Dup
+            ? stack.Dup<OnFlag, OnFlag>(depth)
+            : stack.Swap<OnFlag, OnFlag>(depth + 1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(status, Is.EqualTo(EvmExceptionType.None));
+            Assert.That((int)stack.Head, Is.EqualTo(Capacity));
+            Assert.That(buffer.AsSpan(), Is.SequenceEqualTo(expected));
+            Assert.That(new UInt256(tracer.StackItem, isBigEndian: true),
+                Is.EqualTo(new UInt256(expected.AsSpan(Top, EvmStack.WordSize), isBigEndian: false)));
+        }
+    }
+
+    [Test]
     public void PopByte_on_empty_returns_minus_one_and_preserves_head()
     {
         // Sentinel must be distinguishable from a legitimate zero byte; casting to byte
@@ -193,7 +261,7 @@ public class EvmStackTests
     }
 
     [Test]
-    public void Truncated_PUSH32_preserves_leading_bytes_and_zero_pads_tail([Values(0, 1, 5, 16, 31)] int used, [Values] bool checkDepth)
+    public void Truncated_PUSH32_preserves_leading_bytes_and_zero_pads_tail([Range(0, 31)] int used, [Values] bool checkDepth)
     {
         // EVM spec: truncated PUSH{n} (where code ends before n bytes of immediate) must push
         // <available-bytes, 00...00> in big-endian. Available bytes go to the high end;
@@ -321,6 +389,10 @@ public class EvmStackTests
         vmState.InitializeStacks(tracer, default, out EvmStack stack);
         stack.PushByte<OnFlag, OnFlag>((byte)value);
 
+        // A background GC that finishes marking inside the measured window counts the unused part of this thread's
+        // allocation context as allocated (dotnet/runtime#134724, fixed for .NET 12 by dotnet/runtime#134855).
+        // A blocking collection leaves the context empty, and it stays empty while nothing allocates.
+        GC.Collect();
         long before = GC.GetAllocatedBytesForCurrentThread();
         EvmExceptionType result = stack.PushByte<OnFlag, OnFlag>((byte)value);
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
@@ -398,6 +470,30 @@ public class EvmStackTests
                 Assert.That(status, Is.EqualTo(EvmExceptionType.None));
                 Assert.That(actual, Is.EqualTo((UInt256)expected), $"{value} {instruction} {count}");
             }
+        }
+    }
+
+    [Test]
+    public void Equality_and_iszero_replace_all_limbs([Values] bool equal)
+    {
+        byte[] bytes = new byte[2 * EvmStack.WordSize + 1];
+        EvmStack stack = new(0, ref bytes[1], ReadOnlySpan<byte>.Empty, null);
+        UInt256 left = UInt256.MaxValue;
+        UInt256 right = equal ? left : new UInt256(ulong.MaxValue, ulong.MaxValue, ulong.MaxValue, (ulong)long.MaxValue);
+        stack.PushUInt256<OffFlag>(in left);
+        stack.PushUInt256<OffFlag>(in right);
+
+        EvmExceptionType eq = EvmInstructions.BitwiseCore<EvmInstructions.OpBitwiseEq, OffFlag, OnFlag>(ref stack);
+        UInt256 result = Unsafe.ReadUnaligned<UInt256>(ref bytes[1]);
+        EvmExceptionType isZero = EvmInstructions.Math1ParamCore<EvmInstructions.OpIsZero, OffFlag, OnFlag>(ref stack);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(eq, Is.EqualTo(EvmExceptionType.None));
+            Assert.That(isZero, Is.EqualTo(EvmExceptionType.None));
+            Assert.That(stack.Head, Is.EqualTo((nint)1));
+            Assert.That(result, Is.EqualTo(equal ? UInt256.One : UInt256.Zero));
+            Assert.That(Unsafe.ReadUnaligned<UInt256>(ref bytes[1]), Is.EqualTo(equal ? UInt256.Zero : UInt256.One));
         }
     }
 

@@ -8,6 +8,10 @@ namespace Nethermind.Evm.Precompiles;
 
 internal static partial class Eip2537
 {
+    internal const int LenFr = 32;
+    internal const int LenG1Trimmed = 2 * LenFpTrimmed;
+    internal const int LenG2Trimmed = 4 * LenFpTrimmed;
+
     /// <param name="source">Must have <see cref="LenG1Trimmed"/> bytes length.</param>
     /// <param name="destination">Must be zero-initialized.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

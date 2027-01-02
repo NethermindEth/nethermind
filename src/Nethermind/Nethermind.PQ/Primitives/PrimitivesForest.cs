@@ -7,6 +7,16 @@ using System.Security.Cryptography;
 namespace Nethermind.PQ.Primitives;
 
 /// <summary>The parameters of HORS and FORS: k indices of a bits each (trees of 2^a leaves).</summary>
+/// <remarks>
+/// The digest that gives the indices has no randomizer, so a forger can try messages before any is signed.
+/// FORS: a signature is also valid for every message with the same k a bits. Finding two such messages costs about
+/// 2^(k a / 2) hashes, so k a has to be at least twice the security level in bits. The parameters of SLH-DSA are
+/// smaller, because its digest has a randomizer that the signer chooses.
+/// HORS: all k indices point into one set of 2^a values, so a signature is also valid for every message whose
+/// indices are among the revealed ones. After r signatures of messages that the forger did not choose, about
+/// k (a - log2(r k)) bits of security are left (Reyzin and Reyzin, "Better than BiBa"), and fewer when the forger
+/// chooses them. A large k with a small a reveals most of the values with one signature.
+/// </remarks>
 public sealed class ForestParameters
 {
     /// <summary>Creates parameters: a from 1 to 20 bits per index, k from 1 to 65535 indices (trees, for FORS).</summary>

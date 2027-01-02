@@ -34,7 +34,7 @@ internal class XdcBlockAndHeaderStoreTests
         blockDb = new MemDb();
 
         _headerStore = new XdcHeaderStore(headerDb, blockNumDb, new XdcHeaderDecoder());
-        _blockStore = new XdcBlockStore(blockDb, new XdcHeaderDecoder());
+        _blockStore = new XdcBlockStore(blockDb, TestTieredBlockDataStore.DatabaseOnly(blockDb), new XdcHeaderDecoder());
     }
 
     [Test]
@@ -51,6 +51,7 @@ internal class XdcBlockAndHeaderStoreTests
             .AddKeyedSingleton<IDb>(DbNames.Headers, headers)
             .AddKeyedSingleton<IDb>(DbNames.BlockNumbers, numbers)
             .AddKeyedSingleton<IDb>(DbNames.Blocks, blocks)
+            .AddKeyedSingleton(DbNames.Blocks, TestTieredBlockDataStore.DatabaseOnly(blocks))
             .AddSingleton<IHeaderDecoder>(new XdcHeaderDecoder())
             .AddSingleton<IStatePersistenceBarrier>(barrier)
             .Build(ContainerBuildOptions.IgnoreStartableComponents);

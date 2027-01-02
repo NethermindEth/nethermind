@@ -165,8 +165,7 @@ public class JsonRpcRunnerTests
     public async Task Start_listens_on_public_and_engine_ports()
     {
         using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(30));
-        int port = FreePort();
-        int enginePort = FreePort();
+        (int port, int enginePort) = FreePortPair();
         string host = IPAddress.Loopback.ToString();
         JsonRpcConfig rpcConfig = new() { Enabled = true, Host = host, Port = port, EngineHost = host, EnginePort = enginePort };
         JsonRpcUrlCollection urls = new(LimboLogs.Instance, rpcConfig, includeWebSockets: false);
@@ -198,16 +197,7 @@ public class JsonRpcRunnerTests
     public async Task Legacy_configurer_runs_once_on_expected_host([Values(true, false)] bool publicHost)
     {
         using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(30));
-        int publicPort = FreePort();
-        int enginePort = publicPort;
-        if (publicHost)
-        {
-            do
-            {
-                enginePort = FreePort();
-            }
-            while (enginePort == publicPort);
-        }
+        (int publicPort, int enginePort) = FreePortPair();
 
         JsonRpcConfig rpcConfig = new()
         {
@@ -247,13 +237,7 @@ public class JsonRpcRunnerTests
         [Values] bool preferInlineScheduling)
     {
         using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(30));
-        int publicPort = FreePort();
-        int enginePort;
-        do
-        {
-            enginePort = FreePort();
-        }
-        while (enginePort == publicPort);
+        (int publicPort, int enginePort) = FreePortPair();
         JsonRpcConfig rpcConfig = new()
         {
             Enabled = true,
@@ -330,8 +314,7 @@ public class JsonRpcRunnerTests
     public async Task Start_maps_health_ui_only_on_additional_health_listener()
     {
         using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(30));
-        int primaryPort = FreePort();
-        int healthPort = FreePort();
+        (int primaryPort, int healthPort) = FreePortPair();
         string host = IPAddress.Loopback.ToString();
         JsonRpcConfig rpcConfig = new()
         {
@@ -393,8 +376,7 @@ public class JsonRpcRunnerTests
     public async Task Dispose_starts_engine_shutdown_while_public_request_is_in_flight()
     {
         using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(30));
-        int publicPort = FreePort();
-        int enginePort = FreePort();
+        (int publicPort, int enginePort) = FreePortPair();
         string host = IPAddress.Loopback.ToString();
         JsonRpcConfig rpcConfig = new() { Enabled = true, Host = host, Port = publicPort, EngineHost = host, EnginePort = enginePort };
         TaskCompletionSource requestStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -509,13 +491,7 @@ public class JsonRpcRunnerTests
     public async Task Dispose_during_second_host_build_does_not_leave_unpublished_host_listening()
     {
         using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(30));
-        int publicPort = FreePort();
-        int enginePort;
-        do
-        {
-            enginePort = FreePort();
-        }
-        while (enginePort == publicPort);
+        (int publicPort, int enginePort) = FreePortPair();
         string host = IPAddress.Loopback.ToString();
         JsonRpcConfig rpcConfig = new() { Enabled = true, Host = host, Port = publicPort, EngineHost = host, EnginePort = enginePort };
         TaskCompletionSource engineHostBuilt = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -622,9 +598,26 @@ public class JsonRpcRunnerTests
 
     private static int FreePort()
     {
-        using TcpListener listener = new(IPAddress.Loopback, 0);
-        listener.Start();
+        using TcpListener listener = ListenOnFreePort();
         return ((IPEndPoint)listener.LocalEndpoint).Port;
+    }
+
+    /// <summary>Returns two distinct free loopback ports.</summary>
+    /// <remarks>
+    /// Both listeners stay open until both ports are read, since the OS may hand out a just-released port again.
+    /// </remarks>
+    private static (int First, int Second) FreePortPair()
+    {
+        using TcpListener first = ListenOnFreePort();
+        using TcpListener second = ListenOnFreePort();
+        return (((IPEndPoint)first.LocalEndpoint).Port, ((IPEndPoint)second.LocalEndpoint).Port);
+    }
+
+    private static TcpListener ListenOnFreePort()
+    {
+        TcpListener listener = new(IPAddress.Loopback, 0);
+        listener.Start();
+        return listener;
     }
 
     private static JsonRpcUrl CreateUrl(string host, int port) =>

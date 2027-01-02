@@ -7,13 +7,13 @@ namespace Nethermind.Evm
     {
         public const int CodeCacheSize = 4_096 + 1_024;
 
-        /// <summary>Entries of the process-wide code cache for code of at most 8 KiB; at most ~150 MB.</summary>
+        /// <summary>Process cache entries up to 8 KiB. Bytecode and host dispatch maps can each occupy 128 MiB before padding.</summary>
         public const int SmallCodeCacheSize = 16_384;
 
-        /// <summary>Entries of the process-wide code cache for code of at most 24 KiB; at most ~110 MB.</summary>
+        /// <summary>Process cache entries up to 24 KiB. Bytecode and host dispatch maps can each occupy 96 MiB before padding.</summary>
         public const int MediumCodeCacheSize = 4_096;
 
-        /// <summary>Entries of the process-wide code cache for code of at most 64 KiB; at most ~75 MB.</summary>
+        /// <summary>Process cache entries up to 64 KiB. This tier holds up to 64 MiB of code. Host maps apply only through 32 KiB.</summary>
         public const int LargeCodeCacheSize = 1_024;
     }
 }

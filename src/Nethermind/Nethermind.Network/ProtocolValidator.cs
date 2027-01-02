@@ -122,7 +122,7 @@ namespace Nethermind.Network
             return false;
         }
 
-        protected static bool ValidateP2PVersion(byte p2PVersion) => p2PVersion is 4 or 5;
+        protected static bool ValidateP2PVersion(byte p2PVersion) => p2PVersion >= 4;
 
         protected bool ValidateNetworkId(ISession session, ulong networkId)
         {

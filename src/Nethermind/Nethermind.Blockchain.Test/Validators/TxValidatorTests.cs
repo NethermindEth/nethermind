@@ -15,6 +15,7 @@ using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Encoding;
 using Nethermind.Crypto;
 using Nethermind.Int256;
 using Nethermind.Serialization.FluentRlp;
@@ -1318,10 +1319,8 @@ public class TxValidatorTests
     [TestCase(true)]
     public void IsWellFormed_DecodedFrameTxWithEmptyNonceKeys_ValidAcrossEip8250(bool eip8250Enabled)
     {
-        // The EIP-8141 "no-proofs" transaction hash vector.
-        Transaction tx = TxDecoder.Instance.Decode(Bytes.FromHexString(
-            "0x06f85b01c007941111111111111111111111111111111111111111f2cf010380c58301388080808412345678e10280943333333333333333333333333333333333333333c48275308080830080ffce880de0b6b3a7640000843b9aca00c0"),
-            RlpBehaviors.SkipTypedWrapping)!;
+        RlpReader reader = new(Bytes.FromHexString(FrameTxSszTests.NoProofsTransaction));
+        Transaction tx = TxDecoder.Instance.DecodeGuardNotNull(ref reader, RlpBehaviors.SkipTypedWrapping);
         IReleaseSpec releaseSpec = new ReleaseSpec { IsEip8250Enabled = eip8250Enabled };
 
         Assert.That(FrameTxNonceKeysTxValidator.Instance.IsWellFormed(tx, releaseSpec).AsBool(), Is.True);

@@ -222,6 +222,8 @@ namespace Nethermind.JsonRpc.Test.Modules
                 @this.BlockTree.AsReadOnly(),
                 @this.Container.Resolve<IStateBoundary>(),
                 @this.Container.Resolve<ISyncConfig>(),
+                @this.Container.Resolve<IReceiptConfig>(),
+                @this.ReceiptStorage,
                 Substitute.For<ISyncPointers>(),
                 Substitute.For<IHistoryConfig>(),
                 Substitute.For<IHistoryPruner>()),

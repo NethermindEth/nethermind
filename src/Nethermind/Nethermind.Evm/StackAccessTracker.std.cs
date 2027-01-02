@@ -23,31 +23,35 @@ public partial struct StackAccessTracker
 
         // A duplicate enables the address hints. Reverts and direct journal clears invalidate them.
         private AddressHints _addressHints;
-        private bool _hasAddressHits;
+        private Address? _lastAddressHit;
         private ulong _addressVersion;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool WarmUpAddress(Address address)
         {
-            if (_hasAddressHits && _addressVersion == AccessedAddresses.RemovalVersion &&
-                ReferenceEquals(_addressHints[address.Bytes[Address.Size - 1] & 15], address)) return false;
-            if (AccessedAddresses.Add(address)) return true;
-            RememberAddress(address);
-            return false;
+            if (_lastAddressHit is { } last && _addressVersion == AccessedAddresses.RemovalVersion &&
+                (ReferenceEquals(last, address) || ReferenceEquals(_addressHints[address.Bytes[Address.Size - 1] & 15], address))) return false;
+            return WarmUpAddressInJournal(address);
         }
 
-        partial void ForgetAddressHits() => _hasAddressHits = false;
+        partial void ForgetAddressHits() => _lastAddressHit = null;
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private void RememberAddress(Address address)
+        private bool WarmUpAddressInJournal(Address address)
         {
+            if (AccessedAddresses.Add(address)) return true;
+
             if (_addressVersion != AccessedAddresses.RemovalVersion)
             {
                 _addressHints = default;
                 _addressVersion = AccessedAddresses.RemovalVersion;
             }
-            _addressHints[address.Bytes[Address.Size - 1] & 15] = address;
-            _hasAddressHits = true;
+            else if (_lastAddressHit is { } last)
+            {
+                _addressHints[last.Bytes[Address.Size - 1] & 15] = last;
+            }
+            _lastAddressHit = address;
+            return false;
         }
 
         private const int SlotCacheSize = 128;
@@ -153,7 +157,7 @@ public partial struct StackAccessTracker
         partial void ClearWarmthHints()
         {
             _addressHints = default;
-            _hasAddressHits = false;
+            _lastAddressHit = null;
             _cachedAddress = null;
             _lowSlots = 0;
             _secondaryAccounts = default;

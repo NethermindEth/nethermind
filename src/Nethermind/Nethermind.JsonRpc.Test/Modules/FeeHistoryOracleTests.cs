@@ -103,7 +103,7 @@ namespace Nethermind.JsonRpc.Test.Modules
             using BasicTestBlockchain chain = await BasicTestBlockchain.Create();
             Block parent = BuildBlockWithSignedTestTransactions(chain.BlockTree.Head!);
             Block child = BuildBlockWithSignedTestTransactions(parent);
-            InMemoryReceiptStorage receiptStorage = new();
+            PersistentReceiptStorage receiptStorage = TestPersistentReceiptStorage.Create();
             using FeeHistoryOracle feeHistoryOracle = GetSubstitutedFeeHistoryOracle(blockTree: chain.BlockTree, receiptStorage: receiptStorage);
             // Stored before they are processed, as newPayload does, so they have no receipts yet.
             chain.BlockTree.SuggestBlock(parent, BlockTreeSuggestOptions.ForceDontSetAsMain);
@@ -863,7 +863,7 @@ namespace Nethermind.JsonRpc.Test.Modules
             BlockParameter newestBlockParameter = new(0UL);
             blockTree.FindBlock(newestBlockParameter).Returns(headBlock);
             blockTree.FindBlock(headBlock.Hash!, Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>()).Returns(headBlock);
-            InMemoryReceiptStorage receiptStorage = new();
+            PersistentReceiptStorage receiptStorage = TestPersistentReceiptStorage.Create();
             FeeHistoryOracle feeHistoryOracle = GetSubstitutedFeeHistoryOracle(blockTree: blockTree, receiptStorage: receiptStorage);
 
             feeHistoryOracle.GetFeeHistory(1, newestBlockParameter, []).Dispose();
@@ -878,20 +878,20 @@ namespace Nethermind.JsonRpc.Test.Modules
         public async Task GetFeeHistory_RewardPercentilesWeighEachReceiptByItsOwnGas([Values] bool eip8116Enabled, [Values] ReceiptSource receiptSource)
         {
             using BasicTestBlockchain chain = await BasicTestBlockchain.Create();
-            Block headBlock = Build.A.Block.WithParent(chain.BlockTree.Head!).WithBaseFeePerGas(3).WithGasUsed(100).WithTransactions(GetTestTransactions()).TestObject;
+            Transaction[] transactions = GetTestTransactions();
+            // The storage caches inserted receipts only when every sender is known.
+            foreach (Transaction transaction in transactions) transaction.SenderAddress = TestItem.AddressA;
+            Block headBlock = Build.A.Block.WithParent(chain.BlockTree.Head!).WithBaseFeePerGas(3).WithGasUsed(100).WithTransactions(transactions).WithReceiptsRoot(TestItem.KeccakA).TestObject;
             // Skip processing: the chain's processor would reject this hand-built block and drop it from the tree.
             chain.BlockTree.SuggestBlock(headBlock, BlockTreeSuggestOptions.None);
             chain.BlockTree.TryUpdateMainChain(headBlock.Header, true, preloadedBlocks: headBlock);
             BlockParameter newestBlockParameter = new(headBlock.Number);
-            IReceiptStorage receiptStorage = receiptSource switch
-            {
-                ReceiptSource.InMemory => new InMemoryReceiptStorage(),
-                ReceiptSource.InMemoryWithoutIterator => new InMemoryReceiptStorage(allowReceiptIterator: false),
-                _ => chain.ReceiptStorage,
-            };
+            PersistentReceiptStorage receiptStorage = (PersistentReceiptStorage)chain.ReceiptStorage;
             receiptStorage.Insert(headBlock, BuildReceiptsWithGasUsed([10, 20, 30, 40], eip8116Enabled), ensureCanonical: false);
             // Read the receipts back from the database rather than the insert-populated cache.
-            if (receiptSource == ReceiptSource.Database) ((PersistentReceiptStorage)receiptStorage).ClearCache();
+            if (receiptSource != ReceiptSource.Cache) receiptStorage.ClearCache();
+            // Receipts below the migration pointer are read without the iterator.
+            if (receiptSource == ReceiptSource.DatabaseWithoutIterator) receiptStorage.MigratedBlockNumber = ulong.MaxValue;
             TestSpecProvider specProvider = new(new OverridableReleaseSpec(Bogota.Instance) { IsEip8116Enabled = eip8116Enabled });
             using FeeHistoryOracle feeHistoryOracle = GetSubstitutedFeeHistoryOracle(blockTree: chain.BlockTree, receiptStorage: receiptStorage, specProvider: specProvider);
 
@@ -924,7 +924,7 @@ namespace Nethermind.JsonRpc.Test.Modules
             blockTree.FindBlock(newestBlockParameter).Returns(headBlock);
 
             // A null case means no receipts, which is how the pruned-receipts fallback onto tx gas limits is reached.
-            IReceiptStorage receiptStorage = GetTestReceiptStorageForBlockWithGasUsed(headBlock, receiptGasUsed ?? []);
+            IReceiptStorage receiptStorage = receiptGasUsed is null ? TestPersistentReceiptStorage.Create() : GetTestReceiptStorageForBlockWithGasUsed(headBlock, receiptGasUsed);
 
             FeeHistoryOracle feeHistoryOracle = GetSubstitutedFeeHistoryOracle(blockTree: blockTree, receiptStorage: receiptStorage);
 
@@ -977,16 +977,16 @@ namespace Nethermind.JsonRpc.Test.Modules
 
         private static IReceiptStorage GetTestReceiptStorageForBlockWithGasUsed(Block block, ulong[] gasUsedArray)
         {
-            InMemoryReceiptStorage receiptStorage = new();
+            PersistentReceiptStorage receiptStorage = TestPersistentReceiptStorage.Create();
             receiptStorage.Insert(block, BuildReceiptsWithGasUsed(gasUsedArray, eip8116Receipts: false), ensureCanonical: false);
             return receiptStorage;
         }
 
         public enum ReceiptSource
         {
-            InMemory,
-            InMemoryWithoutIterator,
+            Cache,
             Database,
+            DatabaseWithoutIterator,
         }
 
         private static TxReceipt[] BuildReceiptsWithGasUsed(ulong[] gasUsedArray, bool eip8116Receipts)
@@ -1071,9 +1071,9 @@ namespace Nethermind.JsonRpc.Test.Modules
                 blockTree.FindParent(secondBlock, BlockTreeLookupOptions.RequireCanonical).Returns(firstBlock);
                 blockTree.FindBlock(firstBlock.Hash!, options, firstBlock.Number).Returns(firstBlock);
 
-                InMemoryReceiptStorage receiptStorage = new();
-                receiptStorage.Insert(firstBlock, [new() { GasUsed = 3 }], ensureCanonical: false);
-                receiptStorage.Insert(secondBlock, [new() { GasUsed = 2 }], ensureCanonical: false);
+                PersistentReceiptStorage receiptStorage = TestPersistentReceiptStorage.Create();
+                receiptStorage.Insert(firstBlock, [new() { GasUsed = 3, Logs = [] }], ensureCanonical: false);
+                receiptStorage.Insert(secondBlock, [new() { GasUsed = 2, Logs = [] }], ensureCanonical: false);
                 FeeHistoryOracle feeHistoryOracle1 =
                     GetSubstitutedFeeHistoryOracle(blockTree: blockTree, receiptStorage: receiptStorage, spec: spec);
                 return feeHistoryOracle1;

@@ -78,7 +78,9 @@ public class DiscoveryAddressPolicyTests
         {
             ExternalIp = external == "0.0.0.0" ? null : external,
             EnableExternalIpResolution = false,
-            P2PPort = RlpxHostIntegrationTests.GetAvailablePort(),
+            // Nothing dials this listener, so the bind itself picks the port: a port probed earlier is not held,
+            // and the probe looks at the loopback while the listener binds the wildcard address.
+            P2PPort = 0,
             ProcessingThreadCount = 1,
             RlpxHostShutdownCloseTimeoutMs = 100
         };

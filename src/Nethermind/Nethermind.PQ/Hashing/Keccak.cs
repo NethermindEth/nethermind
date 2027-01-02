@@ -4,6 +4,7 @@
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 
 namespace Nethermind.PQ.Hashing;
 
@@ -251,5 +252,13 @@ public ref struct KeccakSponge
             }
         }
         _position = position;
+    }
+
+    /// <summary>Clears the state, for a sponge that absorbed secret data, and starts a new message.</summary>
+    public void Clear()
+    {
+        CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes((Span<ulong>)_state));
+        _position = 0;
+        _squeezing = false;
     }
 }

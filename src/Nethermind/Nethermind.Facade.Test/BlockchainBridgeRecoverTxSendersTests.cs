@@ -201,6 +201,7 @@ public class BlockchainBridgeRecoverTxSendersTests(bool compactReceipts)
         ISpecProvider specProvider = _container.Resolve<ISpecProvider>();
         return new PersistentReceiptStorage(
             _receiptsDb,
+            TestTieredBlockDataStore.DatabaseOnly(_receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)),
             specProvider,
             new ReceiptsRecovery(_ecdsa, specProvider),
             Substitute.For<IBlockTree>(),
@@ -249,8 +250,6 @@ public class BlockchainBridgeRecoverTxSendersTests(bool compactReceipts)
             FullReads++;
             return Inner.Get(blockHash, recover);
         }
-
-        public bool CanGetReceiptsByHash(ulong blockNumber) => Inner.CanGetReceiptsByHash(blockNumber);
 
         public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator)
         {

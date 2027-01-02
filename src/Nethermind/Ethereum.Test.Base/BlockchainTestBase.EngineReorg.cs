@@ -522,7 +522,7 @@ public abstract partial class BlockchainTestBase
 
         private async Task<RpcResult> Call(string method, string parameters)
         {
-            JsonRpcResponse response = await SendRpc(_rpcService, _context, method, parameters);
+            using JsonRpcResponse response = await SendRpc(_rpcService, _context, method, parameters);
             if (TryGetRpcError(response, out int errorCode, out string? errorMessage))
                 return new RpcResult(default, errorCode, errorMessage);
 

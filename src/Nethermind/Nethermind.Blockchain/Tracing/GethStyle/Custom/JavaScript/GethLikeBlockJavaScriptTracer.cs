@@ -18,19 +18,24 @@ namespace Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;
 
 public class GethLikeBlockJavaScriptTracer : BlockTracerBase<GethLikeTxTrace, GethLikeJavaScriptTxTracer>, IDisposable
 {
-    private readonly IReleaseSpec _spec;
+    private readonly ISpecProvider? _specProvider;
+    private IReleaseSpec _spec;
     private readonly GethTraceOptions _options;
     private readonly Func<CancellationToken, JavaScriptTracerWorker>? _startWorker;
     private readonly Context _ctx = new();
     private readonly Db _db;
     private int _index;
     private Transaction? _indexedCall;
+    private Transaction? _simulatedTransaction;
     private TracerRuntime? _runtime;
     private JavaScriptTracerWorker? _worker;
     private GethLikeJavaScriptTxTracer? _currentTxTracer;
     private Hash256? _blockHash;
     private Address? _coinbase;
     private UInt256 _baseFee;
+
+    internal GethLikeBlockJavaScriptTracer(IWorldState worldState, ISpecProvider specProvider, GethTraceOptions options)
+        : this(worldState, specProvider.GenesisSpec, options) => _specProvider = specProvider;
 
     public GethLikeBlockJavaScriptTracer(IWorldState worldState, IReleaseSpec spec, GethTraceOptions options)
         : this(worldState, spec, options, JavaScriptTracerWorker.IsRunnerProcess ? JavaScriptTracerWorker.Start : (Func<CancellationToken, JavaScriptTracerWorker>?)null)
@@ -107,9 +112,12 @@ public class GethLikeBlockJavaScriptTracer : BlockTracerBase<GethLikeTxTrace, Ge
 
     public override void StartNewBlockTrace(Block block)
     {
+        // Simulation creates one tracer at the parent, but each child has its own gas schedule.
+        if (_specProvider is not null) _spec = _specProvider.GetSpec(block.Header);
         _ctx.block = block.Number;
         _coinbase = block.Header.GasBeneficiary ?? Address.Zero;
-        _blockHash = block.Hash;
+        // result(ctx, db) must run against this transaction's state, before the simulated header is final.
+        _blockHash = _options.IsSimulation ? null : block.Hash;
         _baseFee = block.BaseFeePerGas;
         _index = _options.TxHash is { } txHash ? block.GetTransactionIndex(txHash.ValueHash256) : 0;
         _indexedCall = _options.TxIndex is { } index && index < (ulong)block.Transactions.Length ? block.Transactions[(int)index] : null;
@@ -130,7 +138,7 @@ public class GethLikeBlockJavaScriptTracer : BlockTracerBase<GethLikeTxTrace, Ge
     {
         ArgumentNullException.ThrowIfNull(tx);
         SetTransactionCtx(tx);
-        bool isFrameTransaction = tx.SupportsFrames;
+        IReleaseSpec? frameTxSpec = tx.SupportsFrames ? _spec : null;
         if (_worker is { } worker)
         {
             if (!worker.CanReuse)
@@ -140,7 +148,8 @@ public class GethLikeBlockJavaScriptTracer : BlockTracerBase<GethLikeTxTrace, Ge
             }
             return _currentTxTracer = new GethLikeJavaScriptTxTracer(_worker, _db, _ctx, _options, _spec.IsPrecompile)
             {
-                IsFrameTransaction = isFrameTransaction,
+                Transaction = tx,
+                FrameTxSpec = frameTxSpec,
                 IsEip8565Enabled = _spec.IsEip8565Enabled
             };
         }
@@ -150,7 +159,8 @@ public class GethLikeBlockJavaScriptTracer : BlockTracerBase<GethLikeTxTrace, Ge
         {
             return _currentTxTracer = new GethLikeJavaScriptTxTracer(engine, _db, _ctx, _options)
             {
-                IsFrameTransaction = isFrameTransaction,
+                Transaction = tx,
+                FrameTxSpec = frameTxSpec,
                 IsEip8565Enabled = _spec.IsEip8565Enabled
             };
         }
@@ -170,11 +180,11 @@ public class GethLikeBlockJavaScriptTracer : BlockTracerBase<GethLikeTxTrace, Ge
         _ctx.gasUsed = 0;
         // Geth exposes the effective gas tip, not the effective gas price, as ctx.gasPrice.
         _ctx.GasPrice = tx.CalculateMaxPriorityFeePerGas(_spec.IsEip1559Enabled, _baseFee);
-        _ctx.TxHash = tx.Hash;
+        if (_options.IsSimulation) _simulatedTransaction = tx;
+        else _ctx.TxHash = tx.Hash;
         // A seeded synthetic call can share a hash with an earlier transaction that was skipped.
         if (_options.TxIndex is { } index && ReferenceEquals(tx, _indexedCall)) _index = (int)index;
         _ctx.txIndex = tx.Hash is not null ? _index++ : null;
-        _ctx.gas = tx.GasLimit;
         _ctx.type = "CALL";
         _ctx.From = tx.SenderAddress;
         _ctx.To = tx.To;
@@ -201,6 +211,12 @@ public class GethLikeBlockJavaScriptTracer : BlockTracerBase<GethLikeTxTrace, Ge
 
     protected override GethLikeTxTrace OnEnd(GethLikeJavaScriptTxTracer txTracer)
     {
+        // Simulation fills in the nonce and gas limit after the tracer starts.
+        if (_simulatedTransaction is { } tx)
+        {
+            _ctx.TxHash = tx.Hash;
+            _simulatedTransaction = null;
+        }
         GethLikeTxTrace trace = txTracer.BuildResult();
         _currentTxTracer = null;
         return trace;

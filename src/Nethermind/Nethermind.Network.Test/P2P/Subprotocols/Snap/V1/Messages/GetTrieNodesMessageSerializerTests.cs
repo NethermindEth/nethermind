@@ -109,6 +109,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Snap.V1.Messages
         [Test]
         public void Does_not_copy_path_too_long_for_any_trie()
         {
+            const int pathLength = 1 << 20;
             GetTrieNodesMessageSerializer serializer = new();
             byte[] Encode(int length)
             {
@@ -123,7 +124,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Snap.V1.Messages
             // Decodes a group once first, so the measured one allocates nothing the first decode does.
             using (GetTrieNodesMessage warmUp = serializer.Deserialize(Encode(PathGroup.MaxPathLength + 1)))
                 _ = warmUp.Paths[0];
-            using GetTrieNodesMessage deserialized = serializer.Deserialize(Encode(1 << 20));
+            using GetTrieNodesMessage deserialized = serializer.Deserialize(Encode(pathLength));
 
             long before = GC.GetAllocatedBytesForCurrentThread();
             byte[][] decoded = deserialized.Paths[0].Group;
@@ -133,7 +134,9 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Snap.V1.Messages
             {
                 Assert.That(decoded, Has.Length.EqualTo(1));
                 Assert.That(decoded[0], Is.SameAs(PathGroup.TooLongPath));
-                Assert.That(allocated, Is.LessThan(4096), "the 1 MB path is not copied");
+                // Bounded by the path rather than a few KB: a background GC can charge up to one allocation quantum
+                // (8 KB) the thread never allocated, see dotnet/runtime#134724.
+                Assert.That(allocated, Is.LessThan(pathLength), "the 1 MB path is not copied");
             }
         }
 

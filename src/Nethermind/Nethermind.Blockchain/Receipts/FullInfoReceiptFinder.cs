@@ -46,7 +46,6 @@ namespace Nethermind.Blockchain.Receipts
             return receipts;
         }
 
-        public bool CanGetReceiptsByHash(ulong blockNumber) => _receiptStorage.CanGetReceiptsByHash(blockNumber);
         public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator) => _receiptStorage.TryGetReceiptsIterator(blockNumber, blockHash, out iterator);
         public bool TryAppendNetworkReceipts(BlockHeader header, bool withBloom, ArrayPoolList<byte> destination) =>
             _receiptStorage.TryAppendNetworkReceipts(header, withBloom, destination);

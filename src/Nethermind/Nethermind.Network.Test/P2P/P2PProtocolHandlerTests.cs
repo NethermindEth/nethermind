@@ -262,6 +262,28 @@ namespace Nethermind.Network.Test.P2P
             Assert.That(disconnects, Is.EqualTo(new[] { (reason, snappy) }));
         }
 
+        [TestCase((byte)4, (byte)4)]
+        [TestCase((byte)5, (byte)5)]
+        [TestCase((byte)22, (byte)5)]
+        public void Negotiates_p2p_version_with_remote_peer(byte remoteVersion, byte expectedVersion)
+        {
+            using P2PProtocolHandler handler = CreateSession();
+            handler.AddSupportedCapability(new Capability(Protocol.Eth, 68));
+
+            using HelloMessage hello = new()
+            {
+                Capabilities = new ArrayPoolList<Capability>(1) { new(Protocol.Eth, 68) },
+                NodeId = TestItem.PublicKeyB,
+                ClientId = "Nethermind/v1.0",
+                ListenPort = 30303,
+                P2PVersion = remoteVersion,
+            };
+
+            handler.HandleMessage(CreateP2PPacket(hello));
+
+            Assert.That(handler.ProtocolVersion, Is.EqualTo(expectedVersion));
+        }
+
         [Test]
         public void Pongs_to_ping()
         {

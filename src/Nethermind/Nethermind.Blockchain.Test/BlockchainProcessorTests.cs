@@ -82,6 +82,59 @@ public class BlockchainProcessorTests
         }
     }
 
+    /// <summary>
+    /// A copy is visible to a re-submission as soon as it is queued for its verdict, while the block is still being
+    /// read back from storage, and its verdict is shared only with the same inclusion list and only until it is given.
+    /// </summary>
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public async Task Pending_verdict_is_found_by_block_and_inclusion_list_until_it_is_given([Values] bool withInclusionList)
+    {
+        Transaction[] inclusionList = [Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyA).TestObject];
+        Transaction[] otherList = [Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyB).TestObject];
+        Block block = Build.A.Block.WithNumber(1).TestObject;
+        if (withInclusionList) block.InclusionListTransactions = inclusionList;
+        Block sameList = new(block.Header, block.Body) { InclusionListTransactions = withInclusionList ? [.. inclusionList] : [] };
+        Block differentList = new(block.Header, block.Body) { InclusionListTransactions = otherList };
+
+        using ManualResetEventSlim releaseLookup = new();
+        await using IContainer container = new ContainerBuilder()
+            .AddModule(new TestNethermindModule())
+            .AddDecorator<IBlockTree>((_, blockTree) => new HeldLookupBlockTree(blockTree, block.Hash!, releaseLookup))
+            .Build();
+        BlockchainProcessor processor = (BlockchainProcessor)container.Resolve<IMainProcessingContext>().BlockchainProcessor;
+        processor.SoftMaxRecoveryQueueSizeInTx = 0;
+
+        Task<BlockVerdict> verdict = processor.EnqueueAndWaitForVerdictAsync(block, ProcessingOptions.None);
+        Task removed = processor.WaitUntilRemovedAsync(block.Hash!).AsTask();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(processor.TryGetPendingVerdict(sameList, out _), Is.True);
+            Assert.That(processor.TryGetPendingVerdict(differentList, out _), Is.False);
+            Assert.That(processor.TryGetPendingVerdict(Build.A.Block.WithNumber(2).TestObject, out _), Is.False);
+            Assert.That(removed.IsCompleted, Is.False);
+        }
+
+        releaseLookup.Set();
+        // A block with a list is not read back, so it waits in the queue until the stop answers it.
+        await processor.StopAsync();
+        BlockVerdict given = await verdict.WaitAsync(TimeSpan.FromSeconds(10));
+        await removed.WaitAsync(TimeSpan.FromSeconds(10));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(given.Result, Is.EqualTo(ProcessingResult.QueueException).Or.EqualTo(ProcessingResult.MissingBlock));
+            Assert.That(processor.TryGetPendingVerdict(sameList, out _), Is.False);
+        }
+    }
+
+    private sealed class HeldLookupBlockTree(IBlockTree inner, Hash256 heldHash, ManualResetEventSlim release) : BlockTreeTestDouble(inner)
+    {
+        public override Block? FindBlock(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null)
+        {
+            if (blockHash == heldHash && !release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("The lookup was not released");
+            return base.FindBlock(blockHash, options, blockNumber);
+        }
+    }
+
     private sealed class FailingLookupBlockTree(IBlockTree inner, Hash256 failingHash) : BlockTreeTestDouble(inner)
     {
         public override Block? FindBlock(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null) =>
@@ -337,7 +390,8 @@ public class BlockchainProcessorTests
                                 {
                                     if (_allowedToFail.TryRemove(hash))
                                     {
-                                        BlockProcessed?.Invoke(this, new BlockProcessedEventArgs(suggestedBlock, []));
+                                        // Not BlockProcessed: the real processor raises that only for a block that completed.
+                                        BlockFailed?.Invoke(this, new BlockEventArgs(suggestedBlock));
                                         throw new InvalidBlockException(suggestedBlock, "allowed to fail");
                                     }
 
@@ -383,6 +437,7 @@ public class BlockchainProcessorTests
             public event EventHandler<BlockExecutedEventArgs>? BlockExecuted;
 
             public event EventHandler<BlockProcessedEventArgs>? BlockProcessed;
+            public event EventHandler<BlockEventArgs>? BlockFailed;
         }
 
         private class RecoveryStepMock(ILogManager logManager) : IBlockPreprocessorStep
@@ -513,8 +568,36 @@ public class BlockchainProcessorTests
 
         public ProcessingTestContext IsProcessingBlocks(bool expectedIsProcessingBlocks, ulong maxInterval)
         {
-            bool actual = _processor.IsProcessingBlocks(maxInterval);
-            Assert.That(actual, Is.EqualTo(expectedIsProcessingBlocks));
+            if (expectedIsProcessingBlocks)
+            {
+                // The test learns of a new head before the processor has noted it, so the answer can lag by a moment.
+                Assert.That(() => _processor.IsProcessingBlocks(maxInterval), Is.True.After(ProcessingWait, 10));
+            }
+            else
+            {
+                Assert.That(_processor.IsProcessingBlocks(maxInterval), Is.False);
+            }
+
+            return this;
+        }
+
+        public DateTime? FirstFailureSinceLastProcessedBlock => _processor.FirstFailureSinceLastProcessedBlock;
+
+        public ProcessingTestContext HasFailedSinceLastProcessedBlock(bool expected)
+        {
+            Assert.That(() => _processor.FirstFailureSinceLastProcessedBlock.HasValue, Is.EqualTo(expected).After(ProcessingWait, 10));
+            return this;
+        }
+
+        public ProcessingTestContext Paused()
+        {
+            _processor.Pause();
+            return this;
+        }
+
+        public ProcessingTestContext Resumed()
+        {
+            _processor.Resume();
             return this;
         }
 
@@ -571,7 +654,7 @@ public class BlockchainProcessorTests
             _headBefore = _blockTree.Head?.Hash;
             ManualResetEvent processedEvent = new(false);
             bool wasProcessed = false;
-            _branchProcessor.BlockProcessed += (_, args) =>
+            _branchProcessor.BlockFailed += (_, args) =>
             {
                 if (args.Block.Hash == block.Hash)
                 {
@@ -808,7 +891,9 @@ public class BlockchainProcessorTests
 
         public Task EnqueueDirectly(Block block) => Task.Run(async () => await _processor.Enqueue(block, ProcessingOptions.None));
 
-        public Task<BlockVerdict> EnqueueForVerdict(Block block) => _processor.EnqueueAndWaitForVerdictAsync(block, ProcessingOptions.None);
+        public Task<BlockVerdict> EnqueueForVerdict(Block block, ProcessingOptions options = ProcessingOptions.None) => _processor.EnqueueAndWaitForVerdictAsync(block, options);
+
+        public bool HasPendingVerdict(Block block) => _processor.TryGetPendingVerdict(block, out _);
 
         public ProcessingTestContext OnBlockExecuted(Action<BlockExecutedEventArgs> action)
         {
@@ -1276,6 +1361,7 @@ public class BlockchainProcessorTests
             .OnBlockExecuted(args => answered |= args.Block.Hash == _block1D2.Hash && args.Answered);
         // Taken once the block is suggested, so it carries the total difficulty the tree gave it.
         Block secondCopy = UnrecoveredCopy(_block1D2);
+        secondCopy.InclusionListTransactions = [Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyA).TestObject];
 
         Task<BlockVerdict> first = context.EnqueueForVerdict(_block1D2);
         await processing.Task.WaitAsync(TimeSpan.FromSeconds(10));
@@ -1286,6 +1372,8 @@ public class BlockchainProcessorTests
         {
             Assert.That(firstVerdict.Result, Is.EqualTo(ProcessingResult.Success));
             Assert.That(firstVerdict.Removed.IsCompleted, Is.False, "the verdict comes before the commit");
+            Assert.That(context.HasPendingVerdict(_block1D2), Is.False, "a copy that has had its verdict has none pending");
+            Assert.That(context.HasPendingVerdict(secondCopy), Is.True);
             Assert.That(answered, Is.True, "a verdict handed out makes a later failure the commit's");
             Assert.That(second.IsCompleted, Is.False, "the first copy's verdict is not the second copy's");
         }
@@ -1302,7 +1390,7 @@ public class BlockchainProcessorTests
         BlockVerdict lateVerdict = await context.EnqueueForVerdict(_block2D4).WaitAsync(TimeSpan.FromSeconds(10));
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(secondVerdict.Result, Is.EqualTo(ProcessingResult.ProcessingError), "skipped as no better than the head the first copy became");
+            Assert.That(secondVerdict.Result, Is.EqualTo(ProcessingResult.Skipped), "skipped as no better than the head the first copy became");
             Assert.That(secondVerdict.Removed.IsCompleted, Is.True, "a removal verdict arrives with its removal done");
             Assert.That(strandedVerdict.Result, Is.EqualTo(ProcessingResult.QueueException));
             Assert.That(lateVerdict.Result, Is.EqualTo(ProcessingResult.QueueException));
@@ -1363,10 +1451,13 @@ public class BlockchainProcessorTests
             Assert.That(failedVerdict.Removed.IsCompleted, Is.True);
         }
 
+        context.HasFailedSinceLastProcessedBlock(true);
+
         // The loop survived the failure: the block queued behind it is recovered and processed into the head.
         context.Processed(_block1D2).BecomesNewHead()
             .Processed(_blockC2D100).BecomesNewHead()
-            .IsProcessingBlocks(true, 60);
+            .IsProcessingBlocks(true, 60)
+            .HasFailedSinceLastProcessedBlock(false);
     }
 
     // Same hash, but a header of its own without the author recovery sets, so the recovery step sees it afresh.
@@ -1962,6 +2053,151 @@ public class BlockchainProcessorTests
             .IsProcessingBlocks(false, 1)
             .FullyProcessed(_block3D6).BecomesNewHead()
             .IsProcessingBlocks(true, 1);
+
+    /// <summary>
+    /// A block that arrives and fails is not a processed block: a node that fails every block it is given must not
+    /// look as if it were processing, however often blocks arrive.
+    /// </summary>
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void IsProcessingBlocks_returns_false_when_arriving_blocks_only_fail() => When.ProcessingBlocks
+            .FullyProcessed(_block0).BecomesGenesis()
+            .FullyProcessed(_block1D2).BecomesNewHead()
+            .Sleep(2000)
+            .IsProcessingBlocks(false, 1)
+            .FullyProcessedFail(_block2D4).IsDeletedAsInvalid()
+            .IsProcessingBlocks(false, 1)
+            .FullyProcessed(_blockB2D4).BecomesNewHead()
+            .IsProcessingBlocks(true, 1);
+
+    /// <summary>
+    /// One queue entry can be a whole branch, as in a reorg or catching up. Its blocks count as they complete, so a
+    /// branch that takes longer than the interval does not read as a stopped processor.
+    /// </summary>
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void IsProcessingBlocks_returns_true_while_blocks_of_a_branch_complete()
+    {
+        (Block block1, Block block2) = BuildTwoBlockBranch();
+        ProcessingTestContext context = When.ProcessingBlocks
+            .FullyProcessed(_block0).BecomesGenesis()
+            .Sleep(2000)
+            .IsProcessingBlocks(false, 1)
+            .QueuedAsBranch(block1, block2);
+
+        context.Processed(block1);
+        context.IsProcessingBlocks(true, 1);
+        context.Processed(block2).BecomesNewHead();
+    }
+
+    /// <summary>
+    /// The blocks of a branch that fails are not kept as processed, so a retry of the branch runs them again. They do
+    /// not count then: a node that only ever fails the last block of its branch must not look as if it were
+    /// processing on every retry.
+    /// </summary>
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public async Task IsProcessingBlocks_returns_false_while_a_retried_branch_runs_its_first_blocks_again()
+    {
+        const int timeoutMs = 1_000;
+        (Block block1, Block block2) = BuildTwoBlockBranch();
+        BlockDeadlineTimeProvider time = new();
+        int block1Runs = 0;
+        using ManualResetEventSlim ranAgain = new(false);
+        await using ProcessingTestContext context = new ProcessingTestContext(true, timeoutMs, time)
+            .FullyProcessed(_block0).BecomesGenesis()
+            .OnBlockProcessed(block =>
+            {
+                if (block.Hash != block1.Hash) return;
+                // The first run uses up the time of the block after it, so the branch fails without a verdict.
+                if (++block1Runs == 1) time.Advance(TimeSpan.FromMilliseconds(timeoutMs * 3 / 2));
+                else ranAgain.Set();
+            })
+            .QueuedAsBranch(block1, block2);
+
+        Task removed = context.WaitUntilRemoved(block2);
+        context.Processed(block1);
+        await removed.WaitAsync(TimeSpan.FromSeconds(10));
+        context.Sleep(2000).IsProcessingBlocks(false, 1).HasFailedSinceLastProcessedBlock(true);
+
+        Task retry = Task.Run(() => context.EnqueuedAgain(block2));
+        Assert.That(ranAgain.Wait(10_000), Is.True, "the retry should run the first block of the branch again");
+        context.IsProcessingBlocks(false, 1);
+
+        context.Processed(block2).BecomesNewHead().IsProcessingBlocks(true, 1).HasFailedSinceLastProcessedBlock(false);
+        await retry;
+    }
+
+    /// <summary>
+    /// The engine API queues a payload to be processed without moving the head, which a later fork choice does. Such
+    /// a block is processed all the same, so it counts without waiting for a new head.
+    /// </summary>
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public async Task IsProcessingBlocks_returns_true_when_block_is_processed_without_becoming_head()
+    {
+        ProcessingTestContext context = When.ProcessingBlocks
+            .FullyProcessed(_block0).BecomesGenesis()
+            .FullyProcessed(_block1D2).BecomesNewHead()
+            .Sleep(2000)
+            .IsProcessingBlocks(false, 1)
+            .Suggested(_block2D4, BlockTreeSuggestOptions.None);
+
+        Task<BlockVerdict> processed = context.EnqueueForVerdict(_block2D4, ProcessingOptions.DoNotUpdateHead);
+        ProcessingTestContext.AfterBlock afterBlock = context.Recovered(_block2D4).Processed(_block2D4);
+        BlockVerdict verdict = await processed.WaitAsync(TimeSpan.FromSeconds(10));
+        await verdict.Removed.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.That(verdict.Result, Is.EqualTo(ProcessingResult.Success));
+        context.IsProcessingBlocks(true, 1);
+        afterBlock.IsKeptOnBranch();
+    }
+
+    /// <summary>
+    /// Time spent paused is not time without a processed block: a processor resumed after a pause longer than the
+    /// interval is working through what arrived meanwhile, not stalled.
+    /// </summary>
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void IsProcessingBlocks_returns_true_when_processing_is_resumed() => When.ProcessingBlocks
+            .FullyProcessed(_block0).BecomesGenesis()
+            .FullyProcessed(_block1D2).BecomesNewHead()
+            .Paused()
+            .Sleep(2000)
+            .IsProcessingBlocks(true, 1)
+            .Suggested(_block2D4)
+            .Resumed()
+            .IsProcessingBlocks(true, 1)
+            .Recovered(_block2D4)
+            .Processed(_block2D4).BecomesNewHead();
+
+    /// <summary>
+    /// What the health check reads to tell a syncing node that fails every block from one that waits for blocks: the
+    /// first failed block sets the time, a skipped block and a further failure leave it where it is, and only a
+    /// processed block clears it.
+    /// </summary>
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public async Task First_failure_since_last_processed_block_is_kept_until_a_block_is_processed()
+    {
+        DateTime start = DateTime.UtcNow;
+        await using ProcessingTestContext context = When.ProcessingBlocks
+            .FullyProcessed(_block0).BecomesGenesis()
+            .FullyProcessed(_block1D2).BecomesNewHead()
+            .HasFailedSinceLastProcessedBlock(false)
+            .FullyProcessedFail(_block2D4).IsDeletedAsInvalid()
+            .HasFailedSinceLastProcessedBlock(true);
+        DateTime? firstFailure = context.FirstFailureSinceLastProcessedBlock;
+        Assert.That(firstFailure, Is.InRange(start, DateTime.UtcNow));
+
+        BlockVerdict skipped = await context.EnqueueForVerdict(_block1D2).WaitAsync(TimeSpan.FromSeconds(10));
+        await skipped.Removed.WaitAsync(TimeSpan.FromSeconds(10));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(skipped.Result, Is.EqualTo(ProcessingResult.Skipped), "skipped as no better than the head");
+            Assert.That(context.FirstFailureSinceLastProcessedBlock, Is.EqualTo(firstFailure), "a skipped block does not move it");
+        }
+
+        context.FullyProcessedFail(_blockC2D100).IsDeletedAsInvalid();
+        Assert.That(context.FirstFailureSinceLastProcessedBlock, Is.EqualTo(firstFailure), "a further failure does not move it");
+
+        context.FullyProcessed(_blockB2D4).BecomesNewHead()
+            .HasFailedSinceLastProcessedBlock(false);
+    }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
     public void ProcessorIsNotStarted_returns_false() => When.ProcessorIsNotStarted

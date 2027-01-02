@@ -14,6 +14,7 @@ using Nethermind.Db;
 using Nethermind.Specs;
 using NSubstitute;
 using NUnit.Framework;
+using Nethermind.Core.Test;
 
 namespace Nethermind.TxPool.Test
 {
@@ -28,7 +29,6 @@ namespace Nethermind.TxPool.Test
         private IEthereumEcdsa _ethereumEcdsa = null!;
         private IReceiptStorage _persistentStorage = null!;
         private IReceiptFinder _receiptFinder = null!;
-        private IReceiptStorage _inMemoryStorage = null!;
         private IBlockTree _blockTree = null!;
         private IBlockStore _blockStore = null!;
 
@@ -42,8 +42,10 @@ namespace Nethermind.TxPool.Test
                 .TestObject;
             _blockStore = Substitute.For<IBlockStore>();
             ReceiptsRecovery receiptsRecovery = new(_ethereumEcdsa, _specProvider);
+            MemColumnsDb<ReceiptsColumns> receiptsDb = new();
             _persistentStorage = new PersistentReceiptStorage(
-                new MemColumnsDb<ReceiptsColumns>(),
+                receiptsDb,
+                TestTieredBlockDataStore.DatabaseOnly(receiptsDb.GetColumnDb(ReceiptsColumns.Blocks)),
                 _specProvider,
                 receiptsRecovery,
                 _blockTree,
@@ -51,12 +53,7 @@ namespace Nethermind.TxPool.Test
                 new ReceiptConfig()
             );
             _receiptFinder = new FullInfoReceiptFinder(_persistentStorage, receiptsRecovery, Substitute.For<IBlockFinder>());
-            _inMemoryStorage = new InMemoryReceiptStorage();
         }
-
-        [Test]
-        public void should_add_and_fetch_receipt_from_in_memory_storage()
-            => TestAddAndGetReceipt(_inMemoryStorage, clearSender: false);
 
         [Test]
         public void should_add_and_fetch_receipt_from_persistent_storage()
@@ -65,28 +62,6 @@ namespace Nethermind.TxPool.Test
         [Test]
         public void should_add_and_fetch_receipt_from_persistent_storage_with_eip_658()
             => TestAddAndGetReceipt(_persistentStorage, clearSender: false);
-
-        [Test]
-        public void In_memory_storage_indexes_and_removes_receipts_of_block_without_cached_hashes()
-        {
-            Transaction transaction = GetSignedTransaction();
-            Block block = GetBlock(transaction);
-            TxReceipt receipt = GetReceipt(transaction, block);
-            Hash256 blockHash = block.Hash!;
-            Hash256 transactionHash = transaction.Hash!;
-            block.Header.Hash = null;
-            transaction.Hash = null;
-
-            _inMemoryStorage.Insert(block, receipt);
-            Assert.That(_inMemoryStorage.FindBlockHash(transactionHash), Is.EqualTo(blockHash));
-
-            _inMemoryStorage.RemoveReceipts(block);
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(_inMemoryStorage.FindBlockHash(transactionHash), Is.Null);
-                Assert.That(_inMemoryStorage.Get(blockHash), Is.Empty);
-            }
-        }
 
         [TestCase(true, TestName = "should_not_throw_if_receiptFinder_asked_for_not_existing_receipts_by_block")]
         [TestCase(false, TestName = "should_not_throw_if_receiptFinder_asked_for_not_existing_receipts_by_hash")]

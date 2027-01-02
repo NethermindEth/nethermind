@@ -66,6 +66,9 @@ public sealed class EraReader(E2StoreReader e2) : IAsyncEnumerable<(Block, TxRec
         return (block, body!, receipts, totalDifficulty);
     }
 
+    /// <summary>Whether the file stores an accumulator root. A post-merge epoch has none.</summary>
+    internal bool HasAccumulatorRoot => e2.AccumulatorRootOffset >= 0;
+
     public ValueHash256 ReadAccumulatorRoot()
     {
         long offset = e2.AccumulatorRootOffset;

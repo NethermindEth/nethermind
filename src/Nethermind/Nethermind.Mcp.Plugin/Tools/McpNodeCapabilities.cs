@@ -8,6 +8,7 @@ using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Db;
 using Nethermind.Facade.Eth;
 using Nethermind.History;
@@ -226,13 +227,21 @@ public sealed class McpNodeCapabilities(
         string hint = oldest > 1
             ? $" This node keeps transaction history only from block {oldest} (see node_status); older transactions cannot be found here."
             : string.Empty;
-        if (receiptConfig.TxLookupLimit == ulong.MaxValue)
+        ulong limit = receiptConfig.TxLookupLimit.GetValueOrDefault();
+        if (limit == ulong.MaxValue)
             hint += " The transaction index is disabled (Receipt.TxLookupLimit=18446744073709551615); historical hash lookups are unavailable.";
-        else if (receiptConfig.TxLookupLimit is > 0 and { } limit && availability.HeadNumber >= 0 && (ulong)availability.HeadNumber > limit)
+        else
         {
-            // PersistentReceiptStorage removes index entries through head - limit, inclusively.
-            ulong lookupFloor = (ulong)availability.HeadNumber - limit + 1;
-            hint += $" This node retains transaction hash lookups only from block {lookupFloor} (Receipt.TxLookupLimit={limit}), even if older bodies and receipts are stored.";
+            // As in eth_capabilities, the index window can run ahead of the processed head during sync.
+            ulong head = (ulong)availability.HeadNumber;
+            ulong configuredFloor = limit == 0 ? 0 : Math.Max(head, blockTree.BestSuggestedHeader?.Number ?? 0).SaturatingSub(limit - 1);
+            ulong recordedFloor = receiptStorage?.LowestIndexedTxBlockNumber ?? 0;
+            if (Math.Max(configuredFloor, recordedFloor) > head)
+                hint += " The transaction index starts above the current head, so historical hash lookups are unavailable.";
+            else if (recordedFloor > configuredFloor)
+                hint += $" This node retains transaction hash lookups only from block {recordedFloor}, even if older bodies and receipts are stored.";
+            else if (configuredFloor > 0)
+                hint += $" This node retains transaction hash lookups only from block {configuredFloor} (Receipt.TxLookupLimit={limit}), even if older bodies and receipts are stored.";
         }
         if (hint.Length > 0) hint += " If you know the block, try get_block or get_block_receipts for its stored transactions and receipts.";
         return hint;
@@ -354,7 +363,7 @@ public sealed class McpNodeCapabilities(
         long? oldestBody = floors.Body ?? Oldest(capabilities?.Blocks);
         long? oldestReceipt = !receiptConfig.StoreReceipts ? null
             : receiptConfig.DeriveFromState ? oldestBody
-            : floors.Receipt ?? Oldest(capabilities?.Receipts);
+            : floors.Receipt ?? Oldest(capabilities?.Logs);
         long? stateRetention = capabilities?.State.DeleteStrategy is { } stateWindow ? ToLong(stateWindow.RetentionBlocks) : null;
 
         // The detected summary names the configured boundary; the window actually kept is what eth_capabilities reports.

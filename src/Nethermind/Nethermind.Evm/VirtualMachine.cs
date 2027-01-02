@@ -87,11 +87,6 @@ public static class VirtualMachineStatics
     /// pool.</remarks>
     internal const int MaxCachedFrameDepth = 16;
 
-    public static readonly UInt256 P255Int = new(0, 0, 0, 9223372036854775808); // 2^255
-    public static ref readonly UInt256 P255 => ref P255Int;
-    public static readonly UInt256 BigInt256 = 256;
-    public static readonly UInt256 BigInt32 = 32;
-
     public static readonly byte[] BytesZero = [0];
 
     public static readonly byte[] BytesZero32 =
@@ -148,6 +143,50 @@ public static class VirtualMachineStatics
     }
 }
 
+internal sealed class KeccakMemo
+{
+    public const int Sets32Bits = 8;
+    public const int Sets32 = 1 << Sets32Bits;
+    public const int Set32Words = 16; // 2 ways * (4 key + 4 digest) = 128B (32 KiB total, below LOH)
+
+    public const int Sets64Bits = 8;
+    public const int Sets64 = 1 << Sets64Bits;
+    public const int Way64Words = 12; // 8 key + 4 digest = 96B
+    public const int Set64Words = 2 * Way64Words; // 2 ways = 192B (48 KiB total, below LOH)
+
+    [InlineArray(Sets32)]
+    public struct Tags32Map
+    {
+        private uint _element0;
+    }
+
+    [InlineArray(Sets32 / 64)]
+    public struct Victim32Map
+    {
+        private ulong _element0;
+    }
+
+    [InlineArray(Sets64)]
+    public struct Tags64Map
+    {
+        private uint _element0;
+    }
+
+    [InlineArray(Sets64 / 64)]
+    public struct Victim64Map
+    {
+        private ulong _element0;
+    }
+
+    public ulong[]? Entries32;
+    public ulong[]? Entries64;
+    public uint Misses;
+    public Tags32Map Tags32;
+    public Victim32Map Victim32;
+    public Tags64Map Tags64;
+    public Victim64Map Victim64;
+}
+
 /// <summary>Retains nested return scratch and tracks the logical length of the currently staged output.</summary>
 internal struct ReturnDataScratch
 {
@@ -158,6 +197,11 @@ internal struct ReturnDataScratch
     public ReturnDataScratch() => _retained = [];
 
     internal int RetainedLength => _retained.Length;
+
+    /// <summary>Returns the retained array when the current output starts at its first byte.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal byte[]? GetRetainedSource(ReadOnlyMemory<byte> data) =>
+        _retained is { } retained && data[..0].Equals(retained.AsMemory(0, 0)) ? retained : null;
 
     /// <param name="laidOut">Whether <paramref name="returnData"/> is swizzled memory, which this then copies out in natural order.</param>
     internal byte[] Stage(ReadOnlySpan<byte> returnData, bool allowReuse, bool laidOut = false)
@@ -234,9 +278,6 @@ public partial class VirtualMachine<TGasPolicy>(
     /// <summary>Storage-read registrations scoped to this machine; absent for machines that do not opt into the shortcut.</summary>
     internal StorageReadCallRegistry? StorageReadCalls => _storageReadCalls;
 
-    /// <summary>Whether this machine offers frames to a runner; the storage-read shortcut must not bypass those offers.</summary>
-    internal bool HasFrameCodeRunner => _frameCodeRunner is not null;
-
     private readonly UInt256 _chainId = (specProvider ?? throw new ArgumentNullException(nameof(specProvider))).ChainId;
 
     private readonly IBlockhashProvider _blockHashProvider = blockHashProvider ?? throw new ArgumentNullException(nameof(blockHashProvider));
@@ -278,6 +319,9 @@ public partial class VirtualMachine<TGasPolicy>(
     /// <remarks>Rented on first use and handed back when the transaction ends, so the buffer a single outsized
     /// call needs is borrowed for that transaction rather than kept for the life of this instance.</remarks>
     private byte[]? _pooledPrecompileScratch;
+
+    /// <summary>Lazily allocated 2-way set-associative 32/64-byte Keccak memo storing digests in stack limb layout.</summary>
+    internal KeccakMemo? _keccakMemo;
 
     /// <summary>Whether a pooled precompile scratch is currently borrowed. Always false between transactions.</summary>
     internal bool HoldsPooledPrecompileScratch => _pooledPrecompileScratch is not null;
@@ -338,12 +382,26 @@ public partial class VirtualMachine<TGasPolicy>(
     internal bool IsTracingOperationStart { get => DispatchFlags.Tracing(field); private set; }
     private ITxTracer? _stackPushTracer;
 
+    private SpecGasCosts? _gasCosts;
+    internal SpecGasCosts GasCosts
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get
+        {
+            if (typeof(TGasPolicy) != typeof(EthereumGasPolicy)) return Spec.GasCosts;
+            Debug.Assert(_gasCosts is not null);
+            return _gasCosts;
+        }
+    }
+
     private BlockExecutionContext _blockExecutionContext;
     public virtual void SetBlockExecutionContext(in BlockExecutionContext blockExecutionContext)
     {
         if (!ReferenceEquals(_blockExecutionContext.Spec, blockExecutionContext.Spec))
         {
             _executionHandlers = null;
+            if (typeof(TGasPolicy) == typeof(EthereumGasPolicy))
+                _gasCosts = blockExecutionContext.Spec?.GasCosts;
             ResetSpecCaches();
         }
         _blockExecutionContext = blockExecutionContext;
@@ -927,6 +985,7 @@ public partial class VirtualMachine<TGasPolicy>(
     {
         VmState<TGasPolicy>?[] frames = Interlocked.Exchange(ref FrameCache, Array.Empty<VmState<TGasPolicy>?>());
         EnvironmentCache = Array.Empty<ExecutionEnvironment?>();
+        _keccakMemo = null;
         if (_currentState is null && _stateStack.Count == 0)
         {
             VmState<TGasPolicy>.ReturnCachedStacks(frames);
@@ -2397,7 +2456,7 @@ public partial class VirtualMachine<TGasPolicy>(
     public void AddTransferLog<TEip7708>(Address from, Address to, in UInt256 value)
         where TEip7708 : struct, IFlag
     {
-        if (TEip7708.IsActive && !value.IsZero && from != to)
+        if (TEip7708.IsActive && !value.IsZero && from != to && !TxExecutionContext.SuppressLogs)
             AddLog(TransferLog.CreateTransfer(from, to, value));
     }
 

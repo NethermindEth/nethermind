@@ -67,4 +67,41 @@ public class ProtocolValidatorTests
         AssertDisconnect(session, shouldDisconnect, DisconnectReason.ClientFiltered);
     }
 
+    [TestCase(3, false)]
+    [TestCase(4, true)]
+    [TestCase(5, true)]
+    [TestCase(6, true)]
+    [TestCase(22, true)]
+    [TestCase(byte.MaxValue, true)]
+    public void On_hello_with_p2p_version(byte p2pVersion, bool shouldAccept)
+    {
+        ProtocolValidator protocolValidator = new(
+            Substitute.For<INodeStatsManager>(),
+            Substitute.For<IBlockTree>(),
+            Substitute.For<IForkInfo>(),
+            new NetworkConfig(),
+            LimboLogs.Instance
+        );
+
+        ISession session = CreateSession();
+        IProtocolHandler protocolHandler = Substitute.For<IProtocolHandler>();
+
+        bool result = protocolValidator.ValidateOrDisconnect(
+            Protocol.P2P,
+            session,
+            new P2PProtocolInitializedEventArgs(protocolHandler)
+            {
+                ClientId = "test-client",
+                Capabilities = [],
+                P2PVersion = p2pVersion
+            });
+
+        Assert.That(result, Is.EqualTo(shouldAccept));
+
+        AssertDisconnect(
+            session,
+            !shouldAccept,
+            DisconnectReason.IncompatibleP2PVersion);
+    }
+
 }

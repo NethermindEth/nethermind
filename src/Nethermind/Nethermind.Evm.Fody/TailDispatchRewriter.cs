@@ -8,7 +8,7 @@ using Mono.Cecil.Rocks;
 
 namespace Nethermind.Evm.Fody;
 
-internal static class GuestDispatchRewriter
+internal static class TailDispatchRewriter
 {
     internal static void Rewrite(TypeDefinition dispatch)
     {
@@ -18,17 +18,18 @@ internal static class GuestDispatchRewriter
         {
             if (method.Name == "TailDispatch")
             {
-                if (marker is not null) throw new WeavingException("Multiple guest tail dispatch markers.");
+                if (marker is not null) throw new WeavingException("Multiple tail dispatch markers.");
                 marker = method;
             }
             if (method.Name == "ExecuteOpcode") template = method;
         }
         if (marker is null) return;
-        if (template is null || !marker.IsPrivate || marker.HasThis || marker.HasGenericParameters
+        if (template is null || template.Parameters.Count is not (5 or 8)
+            || !marker.IsPrivate || marker.HasThis || marker.HasGenericParameters
             || marker.CallingConvention != MethodCallingConvention.Default
-            || marker.Parameters.Count != 9 || marker.Parameters[8].ParameterType.MetadataType != MetadataType.IntPtr
-            || !MatchesHandler(marker, template))
-            throw new WeavingException("Invalid guest tail dispatch marker signature.");
+            || !MatchesHandler(marker, template)
+            || marker.Parameters[template.Parameters.Count].ParameterType.MetadataType != MetadataType.IntPtr)
+            throw new WeavingException("Invalid tail dispatch marker signature.");
 
         int rewritten = 0;
         foreach (TypeDefinition type in dispatch.Module.GetTypes())
@@ -40,12 +41,23 @@ internal static class GuestDispatchRewriter
                 for (int i = 0; i < method.Body.Instructions.Count; i++)
                 {
                     Instruction instruction = method.Body.Instructions[i];
-                    if (instruction.Operand is not MethodReference reference || reference.Name != marker.Name
+                    if (instruction.Operand is not MethodReference reference
                         || reference.DeclaringType.GetElementType().FullName != dispatch.FullName) continue;
-                    if (reference.Resolve() != marker || instruction.OpCode != OpCodes.Call
-                        || method.DeclaringType != dispatch || !MatchesHandler(marker, method)
+
+                    // The host can call a known fallback or helper directly. Preserve its constructed type arguments
+                    // and enforce the same tail position as an indirect transfer through the dispatch table.
+                    bool direct = template.Parameters.Count == 5 && method.DeclaringType == dispatch
+                        && instruction.OpCode == OpCodes.Call
+                        && reference.Name is "ExecuteOpcode" or "ExecuteJumpIfOpcode" or "ExecuteSelectorChain"
+                            or "ReadPaddedInput" or "DupMStoreExpand" or "FailCheckedOpcode" or "ExecuteKeccakMemoMiss"
+                            or "ImmediateKeccakMiss" or "ExecuteWidePowerOfTwo";
+                    if (!direct && reference.Name != marker.Name) continue;
+                    MethodDefinition target = reference.Resolve();
+                    if (target is null || target.DeclaringType != dispatch
+                        || (direct ? !MatchesHandler(marker, target) : target != marker)
+                        || instruction.OpCode != OpCodes.Call || method.DeclaringType != dispatch || !MatchesHandler(marker, method)
                         || method.Body.HasExceptionHandlers || !ReturnsCallResult(instruction.Next))
-                        throw new WeavingException($"Unsupported guest tail dispatch use in {method.FullName}.");
+                        throw new WeavingException($"Unsupported tail dispatch use in {method.FullName}.");
 
                     // Each rewrite grows the body, which can push a short branch's target out of its range; branches
                     // take their long forms while the body changes and the shortest that fits once it is done.
@@ -55,23 +67,31 @@ internal static class GuestDispatchRewriter
                         simplified = true;
                     }
 
-                    // Use the call site's constructed types, including its enclosing gas-policy argument.
-                    CallSite signature = new(reference.ReturnType) { CallingConvention = MethodCallingConvention.Default };
-                    for (int parameter = 0; parameter < reference.Parameters.Count - 1; parameter++)
-                        signature.Parameters.Add(new ParameterDefinition(reference.Parameters[parameter].ParameterType));
+                    Instruction call;
+                    if (direct)
+                    {
+                        call = il.Create(OpCodes.Call, reference);
+                    }
+                    else
+                    {
+                        // Use the call site's constructed types, including its enclosing gas-policy argument.
+                        CallSite signature = new(reference.ReturnType) { CallingConvention = MethodCallingConvention.Default };
+                        for (int parameter = 0; parameter < reference.Parameters.Count - 1; parameter++)
+                            signature.Parameters.Add(new ParameterDefinition(reference.Parameters[parameter].ParameterType));
+                        call = il.Create(OpCodes.Calli, signature);
+                        rewritten++;
+                    }
                     instruction.OpCode = OpCodes.Tail;
                     instruction.Operand = null;
-                    Instruction call = il.Create(OpCodes.Calli, signature);
                     il.InsertAfter(instruction, call);
                     il.InsertAfter(call, il.Create(OpCodes.Ret));
                     i += 2;
-                    rewritten++;
                 }
 
                 if (simplified) method.Body.OptimizeMacros();
             }
 
-        if (rewritten == 0) throw new WeavingException("Guest tail dispatch marker has no callers.");
+        if (rewritten == 0) throw new WeavingException("Tail dispatch marker has no callers.");
         // Every operand referring to the marker was either rewritten or rejected above.
         dispatch.Methods.Remove(marker);
     }

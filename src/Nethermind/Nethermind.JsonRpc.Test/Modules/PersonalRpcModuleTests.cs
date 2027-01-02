@@ -83,6 +83,18 @@ namespace Nethermind.JsonRpc.Test.Modules
         }
 
         [Test]
+        public async Task Personal_import_raw_key_reports_key_store_failure()
+        {
+            const string error = "Error during persisting key";
+            _keyStore.StoreKey(Arg.Any<PrivateKey>(), Arg.Any<SecureString>()).Returns(Result.Fail(error));
+            IPersonalRpcModule rpcModule = new PersonalRpcModule(_ecdsa, _wallet, _keyStore);
+
+            string serialized = await RpcTest.TestSerializedRequest(rpcModule, "personal_importRawKey", "a8fceb14d53045b1c8baedf7bc1f38b2540ce132ac28b1ec8b93b8113165abc0", "testPass");
+
+            Assert.That(serialized, Is.EqualTo($"{{\"jsonrpc\":\"2.0\",\"error\":{{\"code\":-32603,\"message\":\"{error}\"}},\"id\":67}}"));
+        }
+
+        [Test]
         public async Task Personal_new_account()
         {
             int accountsBefore = _wallet.GetAccounts().Length;

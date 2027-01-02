@@ -277,28 +277,42 @@ public sealed class StorageTransitionAccountingTests
         }
     }
 
-    // Clearing slot 0 under legacy metering with 4,999 gas left fails the reset charge; restoring a dirty slot under
-    // EIP-1283 with 199 gas left fails the net-metered charge. Both traces report the policy's refund.
-    [TestCase(false, 21_000UL + 6 + 4_999)]
-    [TestCase(true, 21_000UL + 6 + GasCostOf.SSet + 6 + 199)]
-    public void Failed_sstore_traces_policy_refund_selectors(bool reversal, ulong gasLimit)
+    [Test]
+    public void Failed_clean_sstore_traces_policy_clear_refund([Values] bool legacyMetering)
+    {
+        byte[] code = Prepare.EvmCode.SSTORE(0, [0]).Done;
+        const ulong gasLimit = GasCostOf.Transaction + 6 + GasCostOf.SReset - 1;
+        AssertFailedSstoreRefund(code, UInt256.One, gasLimit,
+            legacyMetering ? ConstantinopleFix.Instance : Constantinople.Instance, CustomClearRefund);
+    }
+
+    [TestCase(0, 1, 0, CustomReversalRefund)]
+    [TestCase(1, 2, 0, CustomClearRefund)]
+    [TestCase(1, 0, 2, -CustomClearRefund)]
+    [TestCase(1, 0, 1, CustomReversalRefund - CustomClearRefund)]
+    [TestCase(1, 2, 3, 0L)]
+    public void Failed_dirty_sstore_traces_policy_refund_delta(byte original, byte current, byte next, long expectedRefund)
+    {
+        byte[] code = Prepare.EvmCode.SSTORE(0, [current]).SSTORE(0, [next]).Done;
+        ulong firstWrite = original == 0 ? GasCostOf.SSet : GasCostOf.SReset;
+        ulong gasLimit = GasCostOf.Transaction + 6 + firstWrite + 6 + GasCostOf.SStoreNetMeteredEip1283 - 1;
+        AssertFailedSstoreRefund(code, new UInt256(original), gasLimit, Constantinople.Instance, expectedRefund);
+    }
+
+    private void AssertFailedSstoreRefund(byte[] code, UInt256 initialValue, ulong gasLimit, IReleaseSpec spec, long expectedRefund)
     {
         _probe.StorageClearRefund = CustomClearRefund;
         _probe.StorageReversalRefund = CustomReversalRefund;
 
-        byte[] code = reversal
-            ? Prepare.EvmCode.SSTORE(0, [1]).SSTORE(0, [0]).Done
-            : Prepare.EvmCode.SSTORE(0, [0]).Done;
-        (Block block, Transaction transaction) = PrepareTransaction(code, reversal ? UInt256.Zero : UInt256.One, gasLimit: gasLimit);
+        (Block block, Transaction transaction) = PrepareTransaction(code, initialValue, gasLimit: gasLimit);
         StorageRefundTracer tracer = new();
 
-        TransactionResult result = Execute(transaction, block, tracer,
-            reversal ? Constantinople.Instance : ConstantinopleFix.Instance);
+        TransactionResult result = Execute(transaction, block, tracer, spec);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.EvmExceptionType, Is.EqualTo(EvmExceptionType.OutOfGas));
-            Assert.That(tracer.StorageRefund, Is.EqualTo(reversal ? CustomReversalRefund : CustomClearRefund));
+            Assert.That(tracer.StorageRefund, Is.EqualTo(expectedRefund));
         }
     }
 

@@ -375,15 +375,17 @@ public class EraExporterTests
             await AssertReadsBack(container, store, 0, 31);
     }
 
-    [TestCase(false)]
-    [TestCase(true)]
-    public async Task Export_WhenExportFails_DeletesNoEarlierFile(bool failManifest)
+    [TestCase(null)]
+    [TestCase(EraExporter.AccumulatorFileName)]
+    [TestCase(EraExporter.ChecksumsSHA256FileName)]
+    [TestCase(EraExporter.ChecksumsFileName)]
+    public async Task Export_WhenExportFails_DeletesNoEarlierFile(string? failedManifest)
     {
         bool fail = false;
         await using IContainer container = EraETestModule.BuildContainerBuilderWithBlockTreeOfLength(48)
             .AddSingleton(CreateFaultyFileSystem(
-                path => fail && !failManifest && Path.GetFileName(path).Contains("-00002-"),
-                path => fail && failManifest && Path.GetFileName(path) == EraExporter.AccumulatorFileName)).Build();
+                path => fail && failedManifest is null && Path.GetFileName(path).Contains("-00002-"),
+                path => fail && failedManifest is not null && IsManifest(path, failedManifest))).Build();
         string directory = container.ResolveTempDirPath();
         IEraExporter sut = container.Resolve<IEraExporter>();
         await sut.Export(directory, 0, 20);
@@ -392,7 +394,196 @@ public class EraExporterTests
 
         // Epoch 1 is rewritten as 16-31 and supersedes its earlier file, then epoch 2 or the manifests fail.
         Assert.That(() => sut.Export(directory, 0, 40), Throws.TypeOf<IOException>());
-        Assert.That(before.Keys.Where(File.Exists).ToDictionary(static f => f, File.ReadAllBytes), Is.EqualTo(before));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(before.Keys.Where(File.Exists).ToDictionary(static f => f, File.ReadAllBytes), Is.EqualTo(before));
+            Assert.That(Directory.GetFiles(directory, "*.tmp"), Is.Empty);
+        }
+    }
+
+    [Test]
+    public async Task Export_AfterAManifestCouldNotBeWritten_WritesTheManifestsOfAnExportThatNeverFailed(
+        [Values(EraExporter.AccumulatorFileName, EraExporter.ChecksumsSHA256FileName, EraExporter.ChecksumsFileName)] string failedManifest)
+    {
+        bool fail = false;
+        await using IContainer container = EraETestModule.BuildContainerBuilderWithBlockTreeOfLength(48)
+            .AddSingleton(CreateFaultyFileSystem(static _ => false, path => fail && IsManifest(path, failedManifest))).Build();
+        string directory = container.ResolveTempDirPath();
+        IEraExporter sut = container.Resolve<IEraExporter>();
+        using TempPath reference = TempPath.GetTempDirectory();
+        await sut.Export(directory, 0, 31);
+        await sut.Export(reference.Path, 0, 31);
+        await sut.Export(reference.Path, 32, 47);
+        fail = true;
+        Assert.That(() => sut.Export(directory, 32, 47), Throws.TypeOf<IOException>());
+        fail = false;
+
+        await sut.Export(directory, 32, 47);
+
+        using (Assert.EnterMultipleScope())
+        {
+            foreach (string manifest in new[] { EraExporter.AccumulatorFileName, EraExporter.ChecksumsSHA256FileName, EraExporter.ChecksumsFileName })
+            {
+                Assert.That(File.ReadAllLines(Path.Combine(directory, manifest)),
+                    Is.EqualTo(File.ReadAllLines(Path.Combine(reference.Path, manifest))), manifest);
+            }
+        }
+    }
+
+    [Test]
+    public async Task Export_WhenAccumulatorManifestLacksEarlierEpochs_WritesTheRootsStoredInTheirFiles([Values] bool postMerge, [Values] bool reuse)
+    {
+        // The genesis of the post-merge fixture is pre-merge, so its export starts at 1.
+        ulong first = postMerge ? 1UL : 0UL;
+        await using IContainer container = (postMerge
+            ? EraETestModule.BuildContainerBuilderWithPostMergeBlockTreeOfLength(48)
+            : EraETestModule.BuildContainerBuilderWithBlockTreeOfLength(48)).Build();
+        string directory = container.ResolveTempDirPath();
+        IEraExporter sut = container.Resolve<IEraExporter>();
+        using TempPath reference = TempPath.GetTempDirectory();
+        await sut.Export(reference.Path, first, 47);
+        await sut.Export(directory, first, 31);
+        File.Delete(Path.Combine(directory, EraExporter.AccumulatorFileName));
+
+        // Epochs 0 and 1 are reused when the range holds them, and carried over from the checksum manifest when it does not.
+        await sut.Export(directory, reuse ? first : 32UL, 47);
+
+        using (Assert.EnterMultipleScope())
+        {
+            foreach (string manifest in new[] { EraExporter.AccumulatorFileName, EraExporter.ChecksumsSHA256FileName, EraExporter.ChecksumsFileName })
+            {
+                Assert.That(File.ReadAllLines(Path.Combine(directory, manifest)),
+                    Is.EqualTo(File.ReadAllLines(Path.Combine(reference.Path, manifest))), manifest);
+            }
+        }
+    }
+
+    [Test]
+    public async Task Export_WhenAFileTheAccumulatorManifestLacksIsUnreadable_ThrowsAndChangesNothing([Values] bool cancelled)
+    {
+        await using IContainer container = EraETestModule.BuildContainerBuilderWithBlockTreeOfLength(48).Build();
+        string directory = container.ResolveTempDirPath();
+        IEraExporter sut = container.Resolve<IEraExporter>();
+        await sut.Export(directory, 0, 15);
+        string epoch0 = Directory.GetFiles(directory).Single(EraPathUtils.IsEraFile);
+        File.Delete(Path.Combine(directory, EraExporter.AccumulatorFileName));
+        await File.WriteAllTextAsync(epoch0, "not an era file");
+        Dictionary<string, byte[]> before = Directory.GetFiles(directory).ToDictionary(static f => f, File.ReadAllBytes);
+
+        // The checksum manifest still lists epoch 0, so the export of epoch 1 carries it over, unless it is cancelled first.
+        Assert.That(() => sut.Export(directory, 16, 31, new CancellationToken(cancelled)), cancelled
+            ? Throws.InstanceOf<OperationCanceledException>()
+            : Throws.TypeOf<EraException>().With.Message.Contains(Path.GetFileName(epoch0)));
+        Assert.That(Directory.GetFiles(directory).ToDictionary(static f => f, File.ReadAllBytes), Is.EqualTo(before));
+    }
+
+    [TestCase("abc-00001-12345678.era1")]
+    [TestCase("xyz-00001-12345678-noproofs.ere")]
+    public async Task Export_WhenTheChecksumManifestListsAnotherKindOfFile_CarriesItsRowOverWithoutReadingIt(string name)
+    {
+        await using IContainer container = EraETestModule.BuildContainerBuilderWithBlockTreeOfLength(16).Build();
+        string directory = container.ResolveTempDirPath();
+        Directory.CreateDirectory(directory);
+        await File.WriteAllTextAsync(Path.Combine(directory, name), "not an EraE file of this network");
+        string row = $"{new string('1', 64)}  {name}";
+        await File.WriteAllTextAsync(Path.Combine(directory, EraExporter.ChecksumsSHA256FileName), row + "\n");
+
+        await container.Resolve<IEraExporter>().Export(directory, 0, 15);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(await File.ReadAllLinesAsync(Path.Combine(directory, EraExporter.ChecksumsSHA256FileName)), Does.Contain(row));
+            Assert.That(await File.ReadAllLinesAsync(Path.Combine(directory, EraExporter.AccumulatorFileName)), Does.Contain($"{new string('0', 64)}  {name}"));
+        }
+    }
+
+    [Test]
+    public async Task Export_WhenAnEarlierFileIsMovedAwayWhileEpochsAreWritten_DropsItsRows()
+    {
+        string moved = "";
+        using TempPath elsewhere = TempPath.GetTempDirectory();
+        Directory.CreateDirectory(elsewhere.Path);
+        await using IContainer container = EraETestModule.BuildContainerBuilderWithBlockTreeOfLength(32)
+            .AddSingleton(CreateFaultyFileSystem(
+                path =>
+                {
+                    if (moved.Length != 0 && Path.GetFileName(path).Contains("-00001-"))
+                        File.Move(moved, Path.Combine(elsewhere.Path, Path.GetFileName(moved)));
+                    return false;
+                },
+                static _ => false)).Build();
+        string directory = container.ResolveTempDirPath();
+        IEraExporter sut = container.Resolve<IEraExporter>();
+        await sut.Export(directory, 0, 15);
+        moved = Directory.GetFiles(directory).Single(EraPathUtils.IsEraFile);
+
+        await sut.Export(directory, 16, 31);
+
+        string epoch1 = Path.GetFileName(Directory.GetFiles(directory).Single(EraPathUtils.IsEraFile));
+        using (Assert.EnterMultipleScope())
+        {
+            foreach (string manifest in new[] { EraExporter.AccumulatorFileName, EraExporter.ChecksumsSHA256FileName })
+                Assert.That((await File.ReadAllLinesAsync(Path.Combine(directory, manifest))).Single(), Does.EndWith("  " + epoch1), manifest);
+            Assert.That(await File.ReadAllLinesAsync(Path.Combine(directory, EraExporter.ChecksumsFileName)), Has.Length.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public async Task Export_WhenAnInterruptedExportsPlaceholderIsListed_SupersedesIt()
+    {
+        await using IContainer container = EraETestModule.BuildContainerBuilderWithBlockTreeOfLength(16).Build();
+        string directory = container.ResolveTempDirPath();
+        Directory.CreateDirectory(directory);
+        string placeholder = EraPathUtils.Filename(EraETestModule.TestNetwork, 0, Keccak.Zero);
+        // A version entry alone, as an interrupted export leaves it: no index to read an accumulator root from.
+        await File.WriteAllBytesAsync(Path.Combine(directory, placeholder), [0x65, 0x32, 0, 0, 0, 0, 0, 0]);
+        await File.WriteAllTextAsync(Path.Combine(directory, EraExporter.ChecksumsSHA256FileName), $"{new string('1', 64)}  {placeholder}\n");
+
+        await container.Resolve<IEraExporter>().Export(directory, 0, 15);
+
+        string epoch0 = Path.GetFileName(Directory.GetFiles(directory).Single(EraPathUtils.IsEraFile));
+        Assert.That((await File.ReadAllLinesAsync(Path.Combine(directory, EraExporter.ChecksumsSHA256FileName))).Single(), Does.EndWith("  " + epoch0));
+    }
+
+    [Test]
+    public async Task Export_WhenAReusedFileIsLockedAfterEpochsAreWritten_DoesNotReopenIt()
+    {
+        string epoch0 = "";
+        string epoch1 = "";
+        FileStream? held = null;
+        bool armed = false;
+        await using IContainer container = EraETestModule.BuildContainerBuilderWithBlockTreeOfLength(48)
+            .AddSingleton<IEraEConfig>(new EraEConfig { MaxEraSize = 16, NetworkName = EraETestModule.TestNetwork, Concurrency = 1 })
+            .AddSingleton(CreateFaultyFileSystem(
+                path =>
+                {
+                    if (armed && path == epoch0) held = new FileStream(epoch1, FileMode.Open, FileAccess.Read, FileShare.None);
+                    return false;
+                },
+                static _ => false)).Build();
+        string directory = container.ResolveTempDirPath();
+        IEraExporter sut = container.Resolve<IEraExporter>();
+        await sut.Export(directory, 8, 31);
+        epoch0 = Directory.GetFiles(directory, $"{EraETestModule.TestNetwork}-00000-*").Single();
+        epoch1 = Directory.GetFiles(directory, $"{EraETestModule.TestNetwork}-00001-*").Single();
+        File.Delete(Path.Combine(directory, EraExporter.AccumulatorFileName));
+        armed = true;
+
+        try
+        {
+            // Epoch 0 is replaced under its own name, then epoch 1 is reused while another process holds it.
+            await sut.Export(directory, 0, 31);
+        }
+        finally
+        {
+            held?.Dispose();
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(held, Is.Not.Null, "the file was locked during the export");
+            Assert.That(await File.ReadAllLinesAsync(Path.Combine(directory, EraExporter.ChecksumsSHA256FileName)), Has.Length.EqualTo(2));
+        }
     }
 
     [Test]
@@ -417,7 +608,7 @@ public class EraExporterTests
                 path =>
                 {
                     // Only after the move, so the manifests can still be rewritten before any epoch is written.
-                    bool fail = armed && moves > 0 && Path.GetFileName(path) == EraExporter.AccumulatorFileName;
+                    bool fail = armed && moves > 0 && IsManifest(path, EraExporter.AccumulatorFileName);
                     if (fail) faults++;
                     return fail;
                 })).Build();
@@ -472,7 +663,7 @@ public class EraExporterTests
     {
         bool fail = false;
         await using IContainer container = EraETestModule.BuildContainerBuilderWithBlockTreeOfLength(48)
-            .AddSingleton(CreateFaultyFileSystem(static _ => false, path => fail && Path.GetFileName(path) == EraExporter.AccumulatorFileName)).Build();
+            .AddSingleton(CreateFaultyFileSystem(static _ => false, path => fail && IsManifest(path, EraExporter.AccumulatorFileName))).Build();
         string directory = container.ResolveTempDirPath();
         IEraExporter sut = container.Resolve<IEraExporter>();
         await sut.Export(directory, 8, 20);
@@ -770,28 +961,32 @@ public class EraExporterTests
         return fileSystem;
     }
 
-    /// <summary>The real file system, except that File.Move and File.Delete throw for the paths the predicates select.</summary>
-    private static IFileSystem CreateFaultyFileSystem(Func<string, bool> failMove, Func<string, bool> failDelete)
+    /// <summary>Whether the path is the manifest of that name or a file the exporter writes on the way to it.</summary>
+    private static bool IsManifest(string path, string manifest) => Path.GetFileName(path).StartsWith(manifest, StringComparison.Ordinal);
+
+    /// <summary>The real file system, except that File.Move and opening a file stream throw for the paths the predicates select.</summary>
+    private static IFileSystem CreateFaultyFileSystem(Func<string, bool> failMove, Func<string, bool> failOpen)
     {
         IFileSystem real = new RealFileSystem();
         IFile file = Substitute.For<IFile>();
         file.Exists(Arg.Any<string>()).Returns(static c => File.Exists(c.Arg<string>()));
         file.Create(Arg.Any<string>()).Returns(c => real.File.Create(c.Arg<string>()));
         file.ReadAllLines(Arg.Any<string>()).Returns(static c => File.ReadAllLines(c.Arg<string>()));
-        file.When(static f => f.Delete(Arg.Any<string>())).Do(c =>
-        {
-            if (failDelete(c.Arg<string>())) throw new IOException("delete failed");
-            File.Delete(c.Arg<string>());
-        });
+        file.When(static f => f.Delete(Arg.Any<string>())).Do(static c => File.Delete(c.Arg<string>()));
         file.When(static f => f.Move(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<bool>())).Do(c =>
         {
             if (failMove(c.ArgAt<string>(1))) throw new IOException("move failed");
             File.Move(c.ArgAt<string>(0), c.ArgAt<string>(1), c.ArgAt<bool>(2));
         });
+        IFileStreamFactory streams = Substitute.For<IFileStreamFactory>();
+        streams.New(Arg.Any<string>(), Arg.Any<FileMode>(), Arg.Any<FileAccess>(), Arg.Any<FileShare>()).Returns(c =>
+            failOpen(c.ArgAt<string>(0))
+                ? throw new IOException("open failed")
+                : real.FileStream.New(c.ArgAt<string>(0), c.ArgAt<FileMode>(1), c.ArgAt<FileAccess>(2), c.ArgAt<FileShare>(3)));
         IFileSystem fileSystem = Substitute.For<IFileSystem>();
         fileSystem.File.Returns(file);
         fileSystem.Directory.Returns(real.Directory);
-        fileSystem.FileStream.Returns(real.FileStream);
+        fileSystem.FileStream.Returns(streams);
         return fileSystem;
     }
 

@@ -20,12 +20,10 @@ namespace Nethermind.Consensus.Receipts;
 /// <remarks>
 /// Decorates the read path only. Block processing writes through <see cref="IReceiptStorage"/>, which is left
 /// untouched, so nothing here can affect what gets persisted. A block with transactions but no stored receipts is
-/// the signal to regenerate; regeneration that fails its root check falls through to the stored (empty) result
-/// rather than substituting unverified receipts.
+/// the signal to regenerate. If regeneration fails its root check, the query fails rather than reporting no logs.
 /// </remarks>
 public sealed class RegeneratingReceiptFinder(
     IReceiptFinder inner,
-    IReceiptStorage storage,
     IBlockFinder blockFinder,
     ReceiptsRegenerator regenerator) : IReceiptFinder
 {
@@ -33,8 +31,6 @@ public sealed class RegeneratingReceiptFinder(
     private readonly LruCache<ValueHash256, TxReceipt[]> _regenerated = new(CacheSize, CacheSize, "regenerated receipts");
 
     public Hash256? FindBlockHash(Hash256 txHash) => inner.FindBlockHash(txHash);
-
-    public bool CanGetReceiptsByHash(ulong blockNumber) => inner.CanGetReceiptsByHash(blockNumber);
 
     public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks) => inner.Prefetch(blocks);
     public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks, bool prefetchBodies) => inner.Prefetch(blocks, prefetchBodies);
@@ -65,27 +61,34 @@ public sealed class RegeneratingReceiptFinder(
 
     public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator)
     {
-        // The storage answers true with an empty iterator when the body is absent, so it cannot be used to detect
-        // that; probe for the body first, or eth_getLogs reports no logs at all for a derived block.
-        if (storage.HasBlock(blockNumber, blockHash))
+        // The storage answers true with an empty iterator when the body is absent, so only an iterator that has a
+        // receipt proves the receipts are stored; otherwise eth_getLogs reports no logs at all for a derived block.
+        bool got = inner.TryGetReceiptsIterator(blockNumber, blockHash, out iterator);
+        TxReceipt[]? regenerated;
+        try
         {
-            bool got = inner.TryGetReceiptsIterator(blockNumber, blockHash, out iterator);
-            // The probe answers from the receipts cache too. If the entry is evicted between the probe and the read,
-            // the read falls through to disk and yields the empty iterator the probe exists to rule out — re-probing
-            // detects the eviction (nothing re-inserts a block whose body is deliberately not written).
-            if (got && storage.HasBlock(blockNumber, blockHash)) return true;
-            iterator.Dispose();
+            if (got && !iterator.IsEmpty) return true;
+
+            Block? found = FindBlock(blockHash);
+            // The storage also answers false when it has the receipts but cannot iterate them.
+            regenerated = got || found is null ? [] : inner.Get(found);
+            if (regenerated.Length == 0 && !TryRegenerate(found, out regenerated))
+            {
+                ThrowIfUnanswerable(found);
+                // No transactions, or an unknown block: the stored answer stands.
+                return got;
+            }
+        }
+        catch
+        {
+            // Only a successful read transfers ownership; the caller never takes it when this throws.
+            if (got) iterator.Dispose();
+            throw;
         }
 
-        Block? found = FindBlock(blockHash);
-        if (!TryRegenerate(found, out TxReceipt[]? regenerated))
-        {
-            ThrowIfUnanswerable(found);
-            return inner.TryGetReceiptsIterator(blockNumber, blockHash, out iterator);
-        }
-
-        // The array-backed iterator is the same one InMemoryReceiptStorage uses; the obsoletion targets the
-        // storage-side callers that should stream from disk, which a regenerated block by definition cannot.
+        if (got) iterator.Dispose();
+        // The obsoletion targets the storage-side callers that should stream from disk, which a regenerated block by
+        // definition cannot.
 #pragma warning disable 618
         iterator = new ReceiptsIterator(regenerated);
 #pragma warning restore 618

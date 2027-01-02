@@ -88,6 +88,8 @@ public class SendPolicyTxSenderTests
         yield return Case("stranger carrying the owner's delegation to granted code", () => Delegate(Stranger, Owner, Spender), null);
         yield return Case("stranger delegating itself", () => Delegate(Stranger, Stranger, Unlisted), null);
         yield return Case("stranger carrying the owner's delegation to the zero address", () => Delegate(Stranger, Owner, Address.Zero), null);
+        yield return Case("malformed proof claim", () => FrameTxTestFrames.FrameTx(Owner.Address, FrameTxTestFrames.Secp256k1Proof(Address.Zero)), FrameTxValidation.ProofFrameZeroKey);
+        yield return Case("fees of 2^128", () => WithMaxFee(FrameTxTestFrames.FrameTx(Owner.Address, FrameTxTestFrames.Secp256k1Proof(Owner.Address)), UInt256.One << 128), FrameTxValidation.FeeTooHigh);
         yield return Case("owner frame transaction", () => Build.A.Transaction.WithType(TxType.FrameTx).WithSenderAddress(Owner.Address).TestObject, "frame transaction is not allowed");
     }
 
@@ -499,6 +501,12 @@ public class SendPolicyTxSenderTests
             .WithAuthorizationCode(Ecdsa.Sign(authority, ChainId, code, 0))
             .SignedAndResolved(Ecdsa, sender)
             .TestObject;
+
+    private static Transaction WithMaxFee(Transaction tx, UInt256 maxFee)
+    {
+        tx.MaxFee = maxFee;
+        return tx;
+    }
 
     private static Transaction Unresolved(Transaction tx)
     {

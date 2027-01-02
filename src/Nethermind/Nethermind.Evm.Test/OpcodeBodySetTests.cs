@@ -48,6 +48,19 @@ public class OpcodeBodySetTests
     }
 
     [TestCaseSource(nameof(Forks))]
+    public void Checked_bodies_fall_through_at_a_known_price_and_push2_can_jump(IReleaseSpec spec)
+    {
+        OpcodeBodySet set = Of(spec);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(set[Instruction.PUSH2].MayJump, Is.True);
+            Assert.That(set[Instruction.PUSH2].ChargesFixedGas, Is.True);
+            Assert.That(set.Bodies.Where(static body => body.HasCheckedBody &&
+                (body.MayJump || body.Flow != OpcodeFlow.Continues || body.FixedGas == ulong.MaxValue)), Is.Empty);
+        }
+    }
+
+    [TestCaseSource(nameof(Forks))]
     public void Gives_every_body_an_entry_point(IReleaseSpec spec)
     {
         OpcodeBodySet set = Of(spec);
@@ -103,12 +116,13 @@ public class OpcodeBodySetTests
     }
 
     [Test]
-    public void Describes_the_shifts_from_constantinople()
+    public void Describes_the_shifts_from_constantinople([Values(Instruction.SHL, Instruction.SHR, Instruction.SAR)] Instruction shift)
     {
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(Of(Byzantium.Instance).Bodies[(int)Instruction.SHL].IsDefined, Is.False);
-            Assert.That(Of(Constantinople.Instance).Bodies[(int)Instruction.SHL].IsDefined, Is.True);
+            Assert.That(Of(Byzantium.Instance).Bodies[(int)shift].IsDefined, Is.False);
+            Assert.That(Of(Constantinople.Instance).Bodies[(int)shift].IsDefined, Is.True);
+            Assert.That(Of(Constantinople.Instance).Bodies[(int)shift].HasCheckedBody, Is.True);
         }
     }
 
@@ -119,8 +133,12 @@ public class OpcodeBodySetTests
 
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(set.Bodies[(int)Instruction.KECCAK256].HasUntracedFastPath, Is.True);
             Assert.That(set.Bodies[(int)Instruction.CALLDATALOAD].HasUntracedFastPath, Is.True);
             Assert.That(set.Bodies[(int)Instruction.CALLDATALOAD].UsesVm, Is.False);
+            Assert.That(set.Bodies[(int)Instruction.CALLDATACOPY].HasUntracedFastPath, Is.True);
+            Assert.That(set.Bodies[(int)Instruction.CODECOPY].HasUntracedFastPath, Is.True);
+            Assert.That(set.Bodies[(int)Instruction.RETURNDATACOPY].HasUntracedFastPath, Is.EqualTo(spec.ReturnDataOpcodesEnabled));
             Assert.That(set.Bodies[(int)Instruction.MLOAD].HasUntracedFastPath, Is.True);
             Assert.That(set.Bodies[(int)Instruction.MSTORE].HasUntracedFastPath, Is.True);
             Assert.That(set.Bodies[(int)Instruction.MSTORE8].HasUntracedFastPath, Is.True);

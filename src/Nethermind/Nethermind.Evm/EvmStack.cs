@@ -8,6 +8,8 @@ using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
+using System.Runtime.Intrinsics.X86;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -58,30 +60,6 @@ public ref partial struct EvmStack
     [MemberNotNullWhen(true, nameof(_tracer))]
     internal readonly bool TracesPushes => _tracer is not null;
     private readonly ref byte _stack;
-    internal readonly ref byte Code;
-    /// <summary>The index of the next free stack slot.</summary>
-    /// <remarks>
-    /// Native width for the same reason as <see cref="CodeLength"/>, and more so: this is read and
-    /// written by every push and pop, and the zkEVM guest bills a 4-byte read-modify-write at roughly
-    /// ten times an aligned one. It occupies padding the struct already had, so nothing grows.
-    /// Every accessor keeps the index at this width. A cast to <see cref="uint"/> puts the narrow
-    /// access back.
-    /// </remarks>
-    public nint Head;
-    /// <summary>The length of <see cref="Code"/>.</summary>
-    /// <remarks>
-    /// Native width rather than <see cref="int"/>: the dispatch tests the program counter against it on
-    /// every opcode, and the zkEVM guest bills a 4-byte read as an unaligned access, roughly eight times
-    /// the cost of an aligned one. Every consumer already widens it to <see cref="nint"/> to combine it
-    /// with a program counter.
-    /// </remarks>
-    internal readonly nint CodeLength;
-    /// <summary>The first byte of the frame's input data, set by <see cref="HoistInputData"/>.</summary>
-    /// <remarks>Empty until hoisted: a stack built for execution must call <see cref="HoistInputData"/>, or calldata reads return zeros.</remarks>
-    internal ref readonly byte InputData;
-    /// <summary>The length of <see cref="InputData"/>; native width for the same reason as <see cref="CodeLength"/>.</summary>
-    internal nint InputDataLength;
-    private readonly CodeInfo? _codeInfo;
 
     /// <summary>The first byte of the stack's slots; slot <c>i</c> from the bottom is at byte <c>i * WordSize</c>, in the <see cref="UInt256"/> limb layout.</summary>
     /// <remarks>For frame code runners, which read and write stack words in place below <see cref="Head"/>.</remarks>
@@ -96,7 +74,6 @@ public ref partial struct EvmStack
     /// <summary>The length of the frame's input data in bytes.</summary>
     [Experimental("NMEVM0001")]
     public readonly nint InputDataSize => InputDataLength;
-    private long[]? _jumpDestinations;
 
     /// <summary>Records the frame's input data so CALLDATALOAD and CALLDATACOPY skip resolving it on every opcode.</summary>
     /// <remarks>
@@ -149,18 +126,58 @@ public ref partial struct EvmStack
         return ref Unsafe.Add(ref _stack, headOffset * WordSize);
     }
 
+    /// <summary>Writes a value below 2^64 into a stack slot, in the stack's limb layout.</summary>
+    /// <remarks>
+    /// Writing the limbs in place avoids spilling a full <see cref="EvmWord"/> to the frame on scalar targets.
+    /// </remarks>
+    [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static EvmWord CreateAcceleratedWordFromUInt64(ulong value)
-        => Vector256.CreateScalar(value).AsByte();
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void WriteScalarWordFromUInt64(ref EvmWord word, ulong value)
+    internal static void WriteSmallWordToSlot(ref byte slot, ulong value)
     {
-        ref ulong parts = ref Unsafe.As<EvmWord, ulong>(ref word);
-        parts = value;
-        Unsafe.Add(ref parts, 1) = 0;
-        Unsafe.Add(ref parts, 2) = 0;
-        Unsafe.Add(ref parts, 3) = 0;
+        // The next opcode usually reads the slot back with a full-width vector load, which the CPU can
+        // forward only from a single store covering it. Build the word in a register and store it whole.
+        // ARM64 can use two paired integer stores without moving the value into a vector register.
+        if (Vector256.IsHardwareAccelerated)
+        {
+            Vector256.CreateScalar(value).AsByte().StoreUnsafe(ref slot);
+        }
+        else if (Sse2.IsSupported)
+        {
+            Vector128.CreateScalar(value).AsByte().StoreUnsafe(ref slot);
+            Vector128<byte>.Zero.StoreUnsafe(ref slot, (nuint)Vector128<byte>.Count);
+        }
+        else
+        {
+            ref ulong parts = ref Unsafe.As<byte, ulong>(ref slot);
+            parts = value;
+            Unsafe.Add(ref parts, 1) = 0;
+            Unsafe.Add(ref parts, 2) = 0;
+            Unsafe.Add(ref parts, 3) = 0;
+        }
+    }
+
+    /// <summary>Writes a value below 2^128 into a stack slot, in the stack's limb layout.</summary>
+    [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void WriteTwoLimbsToSlot(ref byte slot, ulong low, ulong high)
+    {
+        if (Vector256.IsHardwareAccelerated)
+        {
+            Vector128.Create(low, high).ToVector256().AsByte().StoreUnsafe(ref slot);
+        }
+        else if (Sse2.IsSupported)
+        {
+            Vector128.Create(low, high).AsByte().StoreUnsafe(ref slot);
+            Vector128<byte>.Zero.StoreUnsafe(ref slot, (nuint)Vector128<byte>.Count);
+        }
+        else
+        {
+            ref ulong parts = ref Unsafe.As<byte, ulong>(ref slot);
+            parts = low;
+            Unsafe.Add(ref parts, 1) = high;
+            Unsafe.Add(ref parts, 2) = 0;
+            Unsafe.Add(ref parts, 3) = 0;
+        }
     }
 
     /// <summary>
@@ -171,7 +188,7 @@ public ref partial struct EvmStack
     /// Each limb is built in a register and the word stored once. Writing the big-endian bytes first
     /// and reversing the slot afterwards costs a reload that overlaps the stores which just wrote it.
     /// <para>
-    /// A limb the value covers is one reversed 8-byte load. The single limb it covers only partly
+    /// The scalar path uses one reversed 8-byte load per full limb. A partial limb
     /// reads the first 8 bytes - in range for every <paramref name="length"/> here - and keeps the
     /// leading <c>length % 8</c> of them. <paramref name="length"/> is a literal at every call site,
     /// so the tests and shifts below fold away.
@@ -181,9 +198,49 @@ public ref partial struct EvmStack
     internal static void WriteWordFromBigEndianBytes(ref EvmWord word, ref byte value, int length)
     {
         Debug.Assert(length is > sizeof(ulong) and <= WordSize, "Shorter values reach the stack through one limb.");
-        if (Vector256.IsHardwareAccelerated && length == WordSize)
+        if ((Vector256.IsHardwareAccelerated || AdvSimd.Arm64.IsSupported) && length == WordSize)
         {
             word = Unsafe.ReadUnaligned<EvmWord>(ref value).ByteSwap();
+            return;
+        }
+        if (Avx2.IsSupported && length >= HalfWord.Count)
+        {
+            // The low lane reverses the last 16 bytes. Negative indices in the high lane zero the overlap.
+            HalfWord last = Vector128.LoadUnsafe(ref value, (nuint)(length - HalfWord.Count));
+            HalfWord first = Vector128.LoadUnsafe(ref value);
+            EvmWord indices = Vector256.Create(Vector128.Create((byte)(HalfWord.Count - 1)), Vector128.Create((byte)(length - 1))) - EvmWord.Indices;
+            word = Avx2.Shuffle(Vector256.Create(last, first), indices);
+            return;
+        }
+        if (AdvSimd.Arm64.IsSupported && length >= HalfWord.Count)
+        {
+            // TBL zeroes out-of-range wrapped indices, keeping both 16-byte loads strictly inside [0, length).
+            HalfWord last = Vector128.LoadUnsafe(ref value, (nuint)(length - HalfWord.Count));
+            HalfWord low = AdvSimd.Arm64.VectorTableLookup(last, Vector128.Create((byte)(HalfWord.Count - 1)) - HalfWord.Indices);
+            HalfWord high = length == HalfWord.Count
+                ? HalfWord.Zero
+                : AdvSimd.Arm64.VectorTableLookup(
+                    Vector128.LoadUnsafe(ref value),
+                    Vector128.Create((byte)(length - HalfWord.Count - 1)) - HalfWord.Indices);
+            word = Vector256.Create(low, high);
+            return;
+        }
+        if (Avx2.IsSupported || AdvSimd.Arm64.IsSupported)
+        {
+            // The low eight shuffle indices select the last load, the rest select the unshared prefix.
+            static ulong RepeatByte(int index) => Vector128.Create((byte)index).AsUInt64().ToScalar();
+
+            ulong first = Unsafe.ReadUnaligned<ulong>(ref value);
+            ulong last = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref value, length - sizeof(ulong)));
+            HalfWord indices = Vector128.Create(RepeatByte(HalfWord.Count - 1), RepeatByte(length - 1)).AsByte() - HalfWord.Indices;
+            HalfWord pair = Vector128.Create(first, last).AsByte();
+            if (AdvSimd.Arm64.IsSupported)
+            {
+                word = Vector256.Create(AdvSimd.Arm64.VectorTableLookup(pair, indices), HalfWord.Zero);
+                return;
+            }
+            // Every byte in the unspecified upper lane is masked out.
+            word = Avx2.Shuffle(pair.ToVector256Unsafe(), Vector256.Create(indices, HalfWord.AllBitsSet));
             return;
         }
         if (IntPtr.Size == sizeof(uint))
@@ -279,24 +336,37 @@ public ref partial struct EvmStack
     /// limb before writing any is what lets the swap run over the slot in place.
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void SwapSlot(ref byte slot)
+    private static void SwapSlot(ref byte slot) => WriteReversedWord(ref slot, ref slot);
+
+    /// <summary>Copies a word in reverse byte order. Both ranges may be unaligned and may overlap.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void WriteReversedWord(ref byte destination, ref byte source)
     {
-        if (Vector256.IsHardwareAccelerated)
+        if (Avx2.IsSupported || AdvSimd.Arm64.IsSupported)
         {
-            Unsafe.WriteUnaligned(ref slot, Unsafe.ReadUnaligned<EvmWord>(ref slot).ByteSwap());
+            Unsafe.WriteUnaligned(ref destination, Unsafe.ReadUnaligned<EvmWord>(ref source).ByteSwap());
             return;
         }
 
-        ref ulong limbs = ref Unsafe.As<byte, ulong>(ref slot);
-        ulong limb0 = limbs;
-        ulong limb1 = Unsafe.Add(ref limbs, 1);
-        ulong limb2 = Unsafe.Add(ref limbs, 2);
-        ulong limb3 = Unsafe.Add(ref limbs, 3);
+        if (Ssse3.IsSupported)
+        {
+            HalfWord mask = Vector128.Create((byte)15) - HalfWord.Indices;
+            HalfWord first = Vector128.LoadUnsafe(ref source);
+            HalfWord last = Vector128.LoadUnsafe(ref source, 16);
+            Ssse3.Shuffle(last, mask).StoreUnsafe(ref destination);
+            Ssse3.Shuffle(first, mask).StoreUnsafe(ref destination, 16);
+            return;
+        }
+
+        ulong limb0 = Unsafe.ReadUnaligned<ulong>(ref source);
+        ulong limb1 = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref source, 8));
+        ulong limb2 = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref source, 16));
+        ulong limb3 = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref source, 24));
         Bytes.Bswap64Hoist swap = Bytes.HoistBswap64();
-        limbs = swap.Bswap64(limb3);
-        Unsafe.Add(ref limbs, 1) = swap.Bswap64(limb2);
-        Unsafe.Add(ref limbs, 2) = swap.Bswap64(limb1);
-        Unsafe.Add(ref limbs, 3) = swap.Bswap64(limb0);
+        Unsafe.WriteUnaligned(ref destination, swap.Bswap64(limb3));
+        Unsafe.WriteUnaligned(ref Unsafe.Add(ref destination, 8), swap.Bswap64(limb2));
+        Unsafe.WriteUnaligned(ref Unsafe.Add(ref destination, 16), swap.Bswap64(limb1));
+        Unsafe.WriteUnaligned(ref Unsafe.Add(ref destination, 24), swap.Bswap64(limb0));
     }
 
     /// <summary>
@@ -307,9 +377,7 @@ public ref partial struct EvmStack
     internal static void WriteBigEndianWord(ReadOnlySpan<byte> slot, Span<byte> word)
     {
         Debug.Assert(slot.Length >= WordSize && word.Length >= WordSize, "Both sides hold a whole word.");
-        Unsafe.WriteUnaligned(
-            ref MemoryMarshal.GetReference(word),
-            Unsafe.ReadUnaligned<EvmWord>(ref MemoryMarshal.GetReference(slot)).ByteSwap());
+        WriteReversedWord(ref MemoryMarshal.GetReference(word), ref MemoryMarshal.GetReference(slot));
     }
 
     /// <summary><inheritdoc cref="WriteBigEndianWord" path="/summary"/> for every whole slot in <paramref name="slots"/>.</summary>
@@ -460,98 +528,50 @@ public ref partial struct EvmStack
     private EvmExceptionType PushBytesPartialZeroPadded<TTracingInst>(ref byte dst, ref byte src, nuint length)
         where TTracingInst : struct, IFlag
     {
-        if (Vector256.IsHardwareAccelerated)
-            return PushRightPaddedVector<TTracingInst>(ref dst, ref src, length);
-
-        nuint q = length >> 3;
-        nuint r = length & 7;
-        Bytes.Bswap64Hoist swap = Bytes.HoistBswap64();
-        ref byte tail = ref Unsafe.Add(ref src, (int)(q << 3));
-        ulong partial = r == 0 ? 0 : swap.Bswap64(PackLoU64(ref tail, r));
-
-        // The source is right-padded, so its first bytes occupy the most significant limb.
-        ulong limb3 = q > 0 ? swap.Bswap64(Unsafe.ReadUnaligned<ulong>(ref src)) : partial;
-        ulong limb2 = q > 1 ? swap.Bswap64(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref src, 8))) : q == 1 ? partial : 0;
-        ulong limb1 = q > 2 ? swap.Bswap64(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref src, 16))) : q == 2 ? partial : 0;
-        ulong limb0 = q == 3 ? partial : 0;
-        if (Vector256.IsHardwareAccelerated)
+        if ((Ssse3.IsSupported || AdvSimd.Arm64.IsSupported) && length >= (nuint)HalfWord.Count)
         {
-            Unsafe.WriteUnaligned(ref dst, Vector256.Create(limb0, limb1, limb2, limb3));
+            HalfWord first = Vector128.LoadUnsafe(ref src);
+            HalfWord last = Vector128.LoadUnsafe(ref src, length - (nuint)HalfWord.Count);
+            // Negative indices clear the duplicated prefix. XOR reverses the remaining indices in the lane.
+            HalfWord mask = (HalfWord.Indices + Vector128.Create(unchecked((byte)(length - WordSize)))) ^ Vector128.Create((byte)15);
+            HalfWord low = Ssse3.IsSupported ? Ssse3.Shuffle(last, mask) : Vector128.Shuffle(last, mask);
+            HalfWord high = Vector128.Shuffle(first, Vector128.Create((byte)15) - HalfWord.Indices);
+            Unsafe.WriteUnaligned(ref dst, low);
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref dst, HalfWord.Count), high);
         }
-        else
+        else if (length > sizeof(ulong))
         {
+            Bytes.Bswap64Hoist swap = Bytes.HoistBswap64();
+            // The last load overlaps the previous limb. Shift the repeated bytes out of the word.
+            ulong last = swap.Bswap64(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref src, length - sizeof(ulong))));
+            ulong tail = last << ((-(int)length & 7) * 8);
+            ulong limb3 = swap.Bswap64(Unsafe.ReadUnaligned<ulong>(ref src));
+            ulong limb2 = length > 16 ? swap.Bswap64(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref src, 8))) : tail;
+            ulong limb1 = length > 24 ? swap.Bswap64(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref src, 16))) : length > 16 ? tail : 0;
+            ulong limb0 = length > 24 ? tail : 0;
             WriteUInt256ToSlot(ref dst, new UInt256(limb0, limb1, limb2, limb3));
         }
-        if (TTracingInst.IsActive)
-            ReportPushWord(ref dst);
-        return EvmExceptionType.None;
-    }
-
-    [SkipLocalsInit]
-    private EvmExceptionType PushRightPaddedVector<TTracingInst>(ref byte dst, ref byte src, nuint length)
-        where TTracingInst : struct, IFlag
-    {
-        nuint q = length >> 3; // full 8-byte chunks: 0..3
-        nuint r = length & 7;  // remainder: 0..7
-
-        // The partial bytes (if any) live at src + 8*q
-        ref byte tail = ref Unsafe.Add(ref src, (int)(q << 3));
-        ulong partial = r == 0 ? 0UL : PackLoU64(ref tail, r);
-
-        Vector128<ulong> lo, hi;
-
-        if (q == 0)
-        {
-            // length 0..7  -> lane0 partial, rest zero
-            lo = Vector128.Create(partial, 0UL);
-            hi = default;
-        }
-        else if (q == 1)
-        {
-            // length 8..15 -> lane0 full, lane1 partial, rest zero
-            lo = Vector128.Create(Unsafe.ReadUnaligned<ulong>(ref src), partial);
-            hi = default;
-        }
-        else if (q == 2)
-        {
-            // length 16..23 -> lanes0..1 full, lane2 partial, lane3 zero
-            lo = Unsafe.ReadUnaligned<Vector128<ulong>>(ref src);
-            hi = Vector128.Create(partial, 0UL);
-        }
         else
         {
-            // q == 3, length 24..31 -> lanes0..2 full, lane3 partial
-            lo = Unsafe.ReadUnaligned<Vector128<ulong>>(ref src);
-            hi = Vector128.Create(
-                Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref src, 16)),
-                partial);
+            WriteUInt256ToSlot(ref dst, new UInt256(0, 0, 0, Bytes.Bswap64(PackLoU64(ref src, length))));
         }
 
-        Unsafe.WriteUnaligned(ref dst, Vector256.Create(lo, hi).AsByte().ByteSwap());
-        if (TTracingInst.IsActive)
-            ReportPushWord(ref dst);
+        if (TTracingInst.IsActive) ReportPushWord(ref dst);
         return EvmExceptionType.None;
     }
 
-    // r is 1..7. Subtract 1 to get 0..6 for contiguous jump table
-    [SkipLocalsInit]
+    // For up to eight bytes the two reads can overlap. Each repeated byte lands in the same position.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ulong PackLoU64(ref byte src, nuint r)
-    => (r - 1) switch
+    private static ulong PackLoU64(ref byte src, nuint length)
     {
-        0 => (ulong)src,
-        1 => Unsafe.ReadUnaligned<ushort>(ref src),
-        2 => (ulong)Unsafe.ReadUnaligned<ushort>(ref src) |
-           ((ulong)Unsafe.Add(ref src, 2) << 16),
-        3 => Unsafe.ReadUnaligned<uint>(ref src),
-        4 => (ulong)Unsafe.ReadUnaligned<uint>(ref src) |
-           ((ulong)Unsafe.Add(ref src, 4) << 32),
-        5 => (ulong)Unsafe.ReadUnaligned<uint>(ref src) |
-           ((ulong)Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref src, 4)) << 32),
-        _ => (ulong)Unsafe.ReadUnaligned<uint>(ref src) |
-           ((ulong)Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref src, 4)) << 32) |
-           ((ulong)Unsafe.Add(ref src, 6) << 48),
-    };
+        if (length >= 4)
+            return Unsafe.ReadUnaligned<uint>(ref src)
+                | ((ulong)Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref src, length - 4)) << ((int)(length - 4) * 8));
+        if (length >= 2)
+            return Unsafe.ReadUnaligned<ushort>(ref src)
+                | ((ulong)Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref src, length - 2)) << ((int)(length - 2) * 8));
+        return length == 0 ? 0UL : src;
+    }
 
     /// <summary>
     /// Reports the raw 32-byte word at the given stack slot to the tracer as a stack push
@@ -1115,17 +1135,21 @@ public ref partial struct EvmStack
             _tracer.TraceBytes(in value, 2);
         }
 
-        ref EvmWord head = ref Unsafe.As<byte, EvmWord>(ref Unsafe.Add(ref _stack, headOffset * WordSize));
+        ref byte head = ref Unsafe.Add(ref _stack, headOffset * WordSize);
 
-        // Build the full 32-byte value in a register and emit a single vector store;
-        // zero-then-overwrite would be two stores.
-        ulong word = Bytes.Bswap64((ulong)Unsafe.ReadUnaligned<ushort>(ref value) << 48);
-        if (Vector128.IsHardwareAccelerated)
-            head = CreateAcceleratedWordFromUInt64(word);
-        else
-            WriteScalarWordFromUInt64(ref head, word);
+        ulong word = ReadPush2(ref value);
+        WriteSmallWordToSlot(ref head, word);
 
         return EvmExceptionType.None;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static ulong ReadPush2(ref byte value)
+    {
+        ushort immediate = Unsafe.ReadUnaligned<ushort>(ref value);
+        return X86Base.X64.IsSupported
+            ? BinaryPrimitives.ReverseEndianness(immediate)
+            : Bytes.Bswap64((ulong)immediate << 48);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1218,16 +1242,13 @@ public ref partial struct EvmStack
             _tracer.TraceBytes(in value, 3);
         }
 
-        ref EvmWord head = ref Unsafe.As<byte, EvmWord>(ref Unsafe.Add(ref _stack, headOffset * WordSize));
+        ref byte head = ref Unsafe.Add(ref _stack, headOffset * WordSize);
 
         ulong word =
             ((ulong)Unsafe.ReadUnaligned<ushort>(ref value) << 40) |
             ((ulong)Unsafe.Add(ref value, 2) << 56);
         word = Bytes.Bswap64(word); // the immediate's bytes, read as a lane, reversed into the value
-        if (Vector128.IsHardwareAccelerated)
-            head = CreateAcceleratedWordFromUInt64(word);
-        else
-            WriteScalarWordFromUInt64(ref head, word);
+        WriteSmallWordToSlot(ref head, word);
 
         return EvmExceptionType.None;
     }
@@ -1250,13 +1271,13 @@ public ref partial struct EvmStack
             _tracer.TraceBytes(in value, 4);
         }
 
-        ref EvmWord head = ref Unsafe.As<byte, EvmWord>(ref Unsafe.Add(ref _stack, headOffset * WordSize));
+        ref byte head = ref Unsafe.Add(ref _stack, headOffset * WordSize);
 
-        ulong word = Bytes.Bswap64((ulong)Unsafe.ReadUnaligned<uint>(ref value) << 32);
-        if (Vector128.IsHardwareAccelerated)
-            head = CreateAcceleratedWordFromUInt64(word);
-        else
-            WriteScalarWordFromUInt64(ref head, word);
+        uint immediate = Unsafe.ReadUnaligned<uint>(ref value);
+        ulong word = X86Base.X64.IsSupported
+            ? BinaryPrimitives.ReverseEndianness(immediate)
+            : Bytes.Bswap64((ulong)immediate << 32);
+        WriteSmallWordToSlot(ref head, word);
 
         return EvmExceptionType.None;
     }
@@ -1279,16 +1300,13 @@ public ref partial struct EvmStack
             _tracer.TraceBytes(in value, 5);
         }
 
-        ref EvmWord head = ref Unsafe.As<byte, EvmWord>(ref Unsafe.Add(ref _stack, headOffset * WordSize));
+        ref byte head = ref Unsafe.Add(ref _stack, headOffset * WordSize);
 
         ulong word =
             ((ulong)Unsafe.ReadUnaligned<uint>(ref value) << 24) |
             ((ulong)Unsafe.Add(ref value, 4) << 56);
         word = Bytes.Bswap64(word); // the immediate's bytes, read as a lane, reversed into the value
-        if (Vector128.IsHardwareAccelerated)
-            head = CreateAcceleratedWordFromUInt64(word);
-        else
-            WriteScalarWordFromUInt64(ref head, word);
+        WriteSmallWordToSlot(ref head, word);
 
         return EvmExceptionType.None;
     }
@@ -1311,16 +1329,13 @@ public ref partial struct EvmStack
             _tracer.TraceBytes(in value, 6);
         }
 
-        ref EvmWord head = ref Unsafe.As<byte, EvmWord>(ref Unsafe.Add(ref _stack, headOffset * WordSize));
+        ref byte head = ref Unsafe.Add(ref _stack, headOffset * WordSize);
 
         ulong word =
             ((ulong)Unsafe.ReadUnaligned<uint>(ref value) << 16) |
             ((ulong)Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref value, 4)) << 48);
         word = Bytes.Bswap64(word); // the immediate's bytes, read as a lane, reversed into the value
-        if (Vector128.IsHardwareAccelerated)
-            head = CreateAcceleratedWordFromUInt64(word);
-        else
-            WriteScalarWordFromUInt64(ref head, word);
+        WriteSmallWordToSlot(ref head, word);
 
         return EvmExceptionType.None;
     }
@@ -1343,17 +1358,14 @@ public ref partial struct EvmStack
             _tracer.TraceBytes(in value, 7);
         }
 
-        ref EvmWord head = ref Unsafe.As<byte, EvmWord>(ref Unsafe.Add(ref _stack, headOffset * WordSize));
+        ref byte head = ref Unsafe.Add(ref _stack, headOffset * WordSize);
 
         ulong word =
             ((ulong)Unsafe.ReadUnaligned<uint>(ref value) << 8) |
             ((ulong)Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref value, 4)) << 40) |
             ((ulong)Unsafe.Add(ref value, 6) << 56);
         word = Bytes.Bswap64(word); // the immediate's bytes, read as a lane, reversed into the value
-        if (Vector128.IsHardwareAccelerated)
-            head = CreateAcceleratedWordFromUInt64(word);
-        else
-            WriteScalarWordFromUInt64(ref head, word);
+        WriteSmallWordToSlot(ref head, word);
 
         return EvmExceptionType.None;
     }
@@ -1376,13 +1388,10 @@ public ref partial struct EvmStack
             _tracer.TraceBytes(in value, 8);
         }
 
-        ref EvmWord head = ref Unsafe.As<byte, EvmWord>(ref Unsafe.Add(ref _stack, headOffset * WordSize));
+        ref byte head = ref Unsafe.Add(ref _stack, headOffset * WordSize);
 
         ulong word = Bytes.Bswap64(Unsafe.ReadUnaligned<ulong>(ref value));
-        if (Vector128.IsHardwareAccelerated)
-            head = CreateAcceleratedWordFromUInt64(word);
-        else
-            WriteScalarWordFromUInt64(ref head, word);
+        WriteSmallWordToSlot(ref head, word);
 
         return EvmExceptionType.None;
     }
@@ -1429,12 +1438,9 @@ public ref partial struct EvmStack
             _tracer.ReportStackPush(value);
         }
 
-        ref EvmWord head = ref Unsafe.As<byte, EvmWord>(ref Unsafe.Add(ref _stack, headOffset * WordSize));
+        ref byte head = ref Unsafe.Add(ref _stack, headOffset * WordSize);
 
-        if (Vector128.IsHardwareAccelerated)
-            head = CreateAcceleratedWordFromUInt64(value);
-        else
-            WriteScalarWordFromUInt64(ref head, value);
+        WriteSmallWordToSlot(ref head, value);
 
         return EvmExceptionType.None;
     }
@@ -1561,12 +1567,9 @@ public ref partial struct EvmStack
         if (TTracingInst.IsActive && TracesPushes)
             _tracer.ReportStackPush(Bytes.OneByteSpan);
 
-        ref EvmWord head = ref Unsafe.As<byte, EvmWord>(ref Unsafe.Add(ref _stack, headOffset * WordSize));
+        ref byte head = ref Unsafe.Add(ref _stack, headOffset * WordSize);
 
-        if (Vector128.IsHardwareAccelerated)
-            head = CreateAcceleratedWordFromUInt64(1UL);
-        else
-            WriteScalarWordFromUInt64(ref head, 1UL);
+        WriteSmallWordToSlot(ref head, 1UL);
         return EvmExceptionType.None;
     }
 
@@ -1610,7 +1613,7 @@ public ref partial struct EvmStack
     {
         nint headOffset = Head;
         nint newOffset = headOffset + 1;
-        ref EvmWord head = ref Unsafe.As<byte, EvmWord>(ref Unsafe.Add(ref _stack, headOffset * WordSize));
+        ref byte head = ref Unsafe.Add(ref _stack, headOffset * WordSize);
         if (TCheckDepth.IsActive && newOffset >= MaxStackSize)
         {
             return EvmExceptionType.StackOverflow;
@@ -1622,11 +1625,7 @@ public ref partial struct EvmStack
             uint bigEndian = BinaryPrimitives.ReverseEndianness(value);
             _tracer.TraceBytes(in Unsafe.As<uint, byte>(ref bigEndian), sizeof(uint));
         }
-        ulong word = value;
-        if (Vector128.IsHardwareAccelerated)
-            head = CreateAcceleratedWordFromUInt64(word);
-        else
-            WriteScalarWordFromUInt64(ref head, word);
+        WriteSmallWordToSlot(ref head, value);
         return EvmExceptionType.None;
     }
 
@@ -1637,7 +1636,7 @@ public ref partial struct EvmStack
     {
         nint headOffset = Head;
         nint newOffset = headOffset + 1;
-        ref EvmWord head = ref Unsafe.As<byte, EvmWord>(ref Unsafe.Add(ref _stack, headOffset * WordSize));
+        ref byte head = ref Unsafe.Add(ref _stack, headOffset * WordSize);
         if (TCheckDepth.IsActive && newOffset >= MaxStackSize)
         {
             return EvmExceptionType.StackOverflow;
@@ -1649,10 +1648,7 @@ public ref partial struct EvmStack
             ulong bigEndian = Bytes.Bswap64(value);
             _tracer.TraceBytes(in Unsafe.As<ulong, byte>(ref bigEndian), sizeof(ulong));
         }
-        if (Vector128.IsHardwareAccelerated)
-            head = CreateAcceleratedWordFromUInt64(value);
-        else
-            WriteScalarWordFromUInt64(ref head, value);
+        WriteSmallWordToSlot(ref head, value);
         return EvmExceptionType.None;
     }
 
@@ -2160,21 +2156,14 @@ public ref partial struct EvmStack
             return EvmExceptionType.StackUnderflow;
         }
 
-        ref byte bytes = ref _stack;
-        // Use nuint to eliminate sign extension; parallel shifts
-        nuint headOffset = (nuint)head << 5;
-        nuint depthBytes = (nuint)(uint)depth << 5;
-
-        ref byte to = ref Unsafe.Add(ref bytes, headOffset);
-        ref byte from = ref Unsafe.Add(ref bytes, headOffset - depthBytes);
-
-        head++;
-        if (TCheckDepth.IsActive && head >= MaxStackSize)
+        if (TCheckDepth.IsActive && head + 1 >= MaxStackSize)
         {
             return EvmExceptionType.StackOverflow;
         }
 
-        Head = head;
+        Head = head + 1;
+        ref byte to = ref Unsafe.Add(ref _stack, (nuint)head * WordSize);
+        ref byte from = ref Unsafe.Subtract(ref to, (nuint)(uint)depth * WordSize);
         Unsafe.WriteUnaligned(ref to, Unsafe.ReadUnaligned<EvmWord>(ref from));
 
         // Parity reports DUPn as the top n + 1 words after the copy.
@@ -2199,13 +2188,9 @@ public ref partial struct EvmStack
             return EvmExceptionType.StackUnderflow;
         }
 
-        ref byte bytes = ref _stack;
-
-        nuint headOffset = (nuint)head << 5;
-        nuint depthBytes = (nuint)(uint)depth << 5;
-
-        ref byte bottom = ref Unsafe.Add(ref bytes, headOffset - depthBytes);
-        ref byte top = ref Unsafe.Add(ref bytes, headOffset - WordSize);
+        ref byte end = ref Unsafe.Add(ref _stack, (nuint)head * WordSize);
+        ref byte bottom = ref Unsafe.Subtract(ref end, (nuint)(uint)depth * WordSize);
+        ref byte top = ref Unsafe.Subtract(ref end, WordSize);
 
         SwapWords(ref bottom, ref top);
 

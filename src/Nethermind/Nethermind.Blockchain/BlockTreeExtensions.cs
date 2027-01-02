@@ -11,15 +11,20 @@ namespace Nethermind.Blockchain
 
         public static BlockHeader? GetProducedBlockParent(this IBlockTree blockTree, BlockHeader? parentHeader) => parentHeader ?? blockTree.Head?.Header;
 
+        /// <remarks>
+        /// A best suggested header more than <paramref name="maxDistanceForSynced"/> above the head on a branch the chain
+        /// left is not one to sync to, so the head number is returned in its place.
+        /// </remarks>
         public static (bool isSyncing, ulong headNumber, ulong bestSuggested) IsSyncing(this IBlockTree blockTree, int maxDistanceForSynced = 0)
         {
             BlockHeader? bestSuggested = blockTree.FindBestSuggestedHeader();
             ulong bestSuggestedNumber = bestSuggested?.Number ?? 0;
             ulong headNumberOrZero = blockTree.Head?.Number ?? 0;
-            bool isSyncing = bestSuggested is null || bestSuggestedNumber == 0 ||
-                (bestSuggestedNumber > headNumberOrZero + (ulong)maxDistanceForSynced && !IsOnAbandonedBranch(blockTree, bestSuggested));
+            bool isAhead = bestSuggestedNumber > headNumberOrZero + (ulong)maxDistanceForSynced;
+            bool isAbandoned = isAhead && IsOnAbandonedBranch(blockTree, bestSuggested!);
+            bool isSyncing = bestSuggested is null || bestSuggestedNumber == 0 || (isAhead && !isAbandoned);
 
-            return (isSyncing, headNumberOrZero, bestSuggestedNumber);
+            return (isSyncing, headNumberOrZero, isAbandoned ? headNumberOrZero : bestSuggestedNumber);
         }
 
         /// <summary>Whether the chain switched from the processed <paramref name="header"/> to another branch.</summary>

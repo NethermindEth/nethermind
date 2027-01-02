@@ -81,17 +81,23 @@ public readonly struct TraceMemory(ulong size, ReadOnlyMemory<byte> memory)
                 int paddingNeeded = start + length - span.Length;
                 if (paddingNeeded > MemoryPadLimit) throw new InvalidOperationException($"reached limit for padding memory slice: {paddingNeeded}");
             }
-            byte[] result = new byte[length];
-            int overlap = span.Length - start;
-            if (overlap > 0)
-            {
-                span.Slice(start, overlap).CopyTo(result.AsSpan(0, overlap));
-            }
-
-            return result;
+            return CopyPaddedSlice(start, length);
         }
 
         return span.Slice(start, length);
+    }
+
+    /// <summary>Returns an owned copy, zero-padded past the visible memory.</summary>
+    public byte[] CopyPaddedSlice(int start, int length)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(start);
+        ArgumentOutOfRangeException.ThrowIfNegative(length);
+        if (length == 0) return [];
+
+        byte[] result = new byte[length];
+        int overlap = Math.Min(length, _memory.Length - start);
+        if (overlap > 0) _memory.Span.Slice(start, overlap).CopyTo(result);
+        return result;
     }
 
     public BigInteger GetUint(int offset) =>

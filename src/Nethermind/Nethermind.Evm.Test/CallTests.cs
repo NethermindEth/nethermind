@@ -308,11 +308,11 @@ namespace Nethermind.Evm.Test
             public override void ReportStackPush(in ReadOnlySpan<byte> stackItem) => StackPushes.Add(stackItem.ToArray());
         }
 
-        [TestCase(false)]
-        [TestCase(true)]
-        public void Nested_return_scratch_keeps_logical_length_after_larger_sibling(bool smallReverts)
+        [Test]
+        public void Nested_return_scratch_keeps_logical_length_after_larger_sibling(
+            [Values] bool smallReverts, [Values(2, 32)] int length, [Values(0, 1)] int sourceOffset)
         {
-            (Address largeTarget, Address smallTarget, byte[] largeOutput, byte[] smallOutput) = SetUpSiblingReturnTargets(smallReverts);
+            (Address largeTarget, Address smallTarget, byte[] largeOutput, byte[] smallOutput) = SetUpSiblingReturnTargets(smallReverts, length);
 
             byte[] dirtyMemory = Enumerable.Repeat(byte.MaxValue, EvmPooledMemory.WordSize).ToArray();
             byte[] parentCode = Prepare.EvmCode
@@ -320,7 +320,7 @@ namespace Nethermind.Evm.Test
                 .CALL(100_000, smallTarget, 0, 0, 0, 0, 0).Op(Instruction.POP)
                 .StoreDataInMemory(0, dirtyMemory)
                 .Op(Instruction.RETURNDATASIZE).MSTORE(EvmPooledMemory.WordSize)
-                .RETURNDATACOPY(0, 0, (UInt256)smallOutput.Length)
+                .RETURNDATACOPY(0, (UInt256)sourceOffset, (UInt256)smallOutput.Length)
                 .RETURN(0, EvmPooledMemory.WordSize * 2)
                 .Done;
 
@@ -330,6 +330,11 @@ namespace Nethermind.Evm.Test
             ((UInt256)smallOutput.Length).ToBigEndian().CopyTo(expected, EvmPooledMemory.WordSize);
 
             TransactionSubstate result = ExecuteDirect(parentCode, new ReceiptOnlyTracer());
+            if (sourceOffset != 0)
+            {
+                Assert.That(result.EvmExceptionType, Is.EqualTo(EvmExceptionType.AccessViolation));
+                return;
+            }
 
             using (Assert.EnterMultipleScope())
             {
@@ -549,12 +554,12 @@ namespace Nethermind.Evm.Test
             public bool IsTracingOutput => tracesOutput;
         }
 
-        private (Address LargeTarget, Address SmallTarget, byte[] LargeOutput, byte[] SmallOutput) SetUpSiblingReturnTargets(bool smallReverts)
+        private (Address LargeTarget, Address SmallTarget, byte[] LargeOutput, byte[] SmallOutput) SetUpSiblingReturnTargets(bool smallReverts, int smallLength = 2)
         {
             Address largeTarget = TestItem.AddressC;
             Address smallTarget = TestItem.AddressD;
             byte[] largeOutput = Enumerable.Repeat((byte)0xa5, 2048).ToArray();
-            byte[] smallOutput = [0x12, 0x34];
+            byte[] smallOutput = Enumerable.Range(1, smallLength).Select(static i => (byte)i).ToArray();
             TestState.CreateAccount(largeTarget, UInt256.Zero);
             TestState.CreateAccount(smallTarget, UInt256.Zero);
             TestState.InsertCode(largeTarget,

@@ -39,6 +39,7 @@ using Nethermind.Stats.Model;
 using Nethermind.Synchronization.Blocks;
 using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
+using Nethermind.Trie;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -118,7 +119,7 @@ public partial class BlockDownloaderTests
         bool withReceipts = enableFastSync;
         ulong notSyncedTreeStartingBlockNumber = 3;
 
-        InMemoryReceiptStorage? receiptStorage = withReceipts ? new InMemoryReceiptStorage() : null;
+        PersistentReceiptStorage? receiptStorage = withReceipts ? TestPersistentReceiptStorage.Create() : null;
         BlockTreeTests.BlockTreeTestScenario.ScenarioBuilder blockTrees = BlockTreeTests.BlockTreeTestScenario
             .GoesLikeThis()
             .WithBlockTrees(notSyncedTreeStartingBlockNumber + 1, headNumber + 1, receiptStorage: receiptStorage)
@@ -175,7 +176,7 @@ public partial class BlockDownloaderTests
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(ctx.ReceiptStorage.Count, Is.EqualTo(withReceipts ? (int)receiptCount : 0));
+                Assert.That(ctx.ReceiptCount, Is.EqualTo(withReceipts ? (int)receiptCount : 0));
                 Assert.That(ctx.BeaconPivot.ProcessDestination?.Number, Is.EqualTo(ulong.Max(insertedBeaconBlocks - fastSyncLag, beaconPivot)));
             }
         }
@@ -721,15 +722,18 @@ public partial class BlockDownloaderTests
     }
 
     [TestCase(new byte[] { 0xd2, 0x89, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01 }, new byte[0], true, TestName = "Committed body with a legacy nonce above 64 bits marks its block invalid")]
-    [TestCase(new byte[] { 0x83, 0x06, 0xc1, 0x80 }, new byte[0], true, TestName = "Committed body with a malformed frame transaction marks its block invalid")]
+    [TestCase(new byte[] { 0x83, 0x06, 0xc1, 0x80 }, new byte[0], false, TestName = "Malformed frame transaction body without an SSZ root leaves its block unmarked")]
     [TestCase(new byte[] { 0xea, 0x80, 0x01, 0x01, 0x80, 0xa1, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x80, 0x1b, 0x01, 0x01 }, new byte[0], true, TestName = "Committed body with a value above 256 bits marks its block invalid")]
     [TestCase(new byte[] { 0xd2, 0x89, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01 }, new byte[] { 0xc1, 0xc0 }, false, TestName = "Undecodable body with items its header does not bind leaves its block unmarked")]
     [TestCase(new byte[] { 0x8a, 0xc9, 0x80, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01 }, new byte[0], false, TestName = "Valid legacy transaction wrapped in a string leaves its block unmarked")]
     public async Task Records_block_whose_committed_body_does_not_decode(byte[] encodedTx, byte[] extraItems, bool tracked)
     {
         byte[] leaf = encodedTx[0] >= Rlp.EmptyListByte ? encodedTx : encodedTx[(encodedTx[0] > 0xb7 ? 2 : 1)..];
+        PatriciaTree txTrie = new();
+        txTrie.Set(Rlp.Encode(0), leaf);
+        txTrie.UpdateRootHash();
         (BlockDownloader downloader, IInvalidChainTracker tracker, Context ctx, IContainer node, BlockHeader invalidChild) =
-            CreateMergeDownloaderWithChild(TxTrie.CalculateRoot([leaf]));
+            CreateMergeDownloaderWithChild(txTrie.RootHash);
         await using IContainer container = node;
 
         BlocksRequest request = (await downloader.PrepareRequest(CancellationToken.None))!;
@@ -787,12 +791,59 @@ public partial class BlockDownloaderTests
     }
 
     [Test]
-    public async Task Committed_body_with_more_frames_than_a_transaction_may_carry_marks_its_block_invalid()
+    public async Task Frame_transaction_body_with_more_frames_than_allowed_leaves_its_block_unmarked()
     {
         byte[] frames = [0xf8, (byte)(Eip8141Constants.MaxFrames + 1), .. Enumerable.Repeat(Rlp.EmptyListByte, Eip8141Constants.MaxFrames + 1)];
         byte[] payload = [0x01, Rlp.EmptyListByte, 0x80, 0x80 + Address.Size, .. new byte[Address.Size], .. frames];
         byte[] leaf = [(byte)TxType.FrameTx, 0xf8, (byte)payload.Length, .. payload];
-        await Records_block_whose_committed_body_does_not_decode([0xb8, (byte)leaf.Length, .. leaf], [], true);
+        await Records_block_whose_committed_body_does_not_decode([0xb8, (byte)leaf.Length, .. leaf], [], false);
+    }
+
+    [TestCase(Eip8141Constants.MaxFrames + 1, 0)]
+    [TestCase(1, Eip8250Constants.MaxNonceKeys + 1)]
+    public async Task Frame_transaction_body_over_a_count_limit_marks_its_block_invalid(int frameCount, int keyCount)
+    {
+        Transaction tx = new()
+        {
+            Type = TxType.FrameTx,
+            ChainId = 1,
+            SenderAddress = TestItem.AddressA,
+            MaxFee = 1,
+            GasPrice = 0,
+            NonceKeys = keyCount == 0 ? null : [.. Enumerable.Range(1, keyCount).Select(static i => (UInt256)i)],
+            Frames = [.. Enumerable.Repeat(new TxFrame(FrameMode.Default, FrameFlags.None, null, 1, 0, UInt256.Zero, default), frameCount)],
+        };
+        byte[] encoded = TxDecoder.Instance.Encode(tx, RlpBehaviors.SkipTypedWrapping);
+        byte[] leaf = new byte[1 + FrameTxSsz.RootLength];
+        leaf[0] = (byte)TxType.FrameTx;
+        FrameTxSsz.WriteTransactionRoot(tx, leaf.AsSpan(1));
+        PatriciaTree txTrie = new();
+        txTrie.Set(Rlp.Encode(0), leaf);
+        txTrie.UpdateRootHash();
+        (BlockDownloader downloader, IInvalidChainTracker tracker, Context _, IContainer node, BlockHeader child) =
+            CreateMergeDownloaderWithChild(txTrie.RootHash);
+        await using IContainer container = node;
+
+        BlocksRequest request = (await downloader.PrepareRequest(CancellationToken.None))!;
+        byte[] body = Prefixed(0xc0, [.. Prefixed(0xc0, Prefixed(0x80, encoded)), Rlp.EmptyListByte]);
+        request.OwnedBodies = EncodedBodies(body);
+        PeerInfo peerInfo = new(Substitute.For<ISyncPeer>());
+        SyncResponseHandlingResult result = downloader.HandleResponse(request, peerInfo);
+        using BlocksRequest? retry = await downloader.PrepareRequest(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
+            Assert.That(tracker.IsOnKnownInvalidChain(child.Hash!, out _), Is.True);
+            Assert.That(retry, Is.Null);
+        }
+
+        static byte[] Prefixed(byte offset, byte[] content)
+        {
+            if (content.Length <= 55) return [(byte)(offset + content.Length), .. content];
+            byte[] length = BitConverter.GetBytes(content.Length).Reverse().SkipWhile(static b => b == 0).ToArray();
+            return [(byte)(offset + 55 + length.Length), .. length, .. content];
+        }
     }
 
     [Test]
@@ -975,7 +1026,7 @@ public partial class BlockDownloaderTests
         SyncFeedComponent<BlocksRequest> ForwardSyncFeedComponent,
         IForwardSyncController ForwardSyncController,
         IBlockTree BlockTree,
-        InMemoryReceiptStorage ReceiptStorage,
+        IReceiptStorage ReceiptStorage,
         ISyncPeerPool PeerPool
     ) : Context(
         ResponseBuilder,

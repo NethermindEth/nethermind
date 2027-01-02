@@ -29,7 +29,6 @@ using Nethermind.Db;
 using Nethermind.Evm;
 using Nethermind.Int256;
 using Nethermind.Logging;
-using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State;
 using Nethermind.State.Repositories;
@@ -68,6 +67,7 @@ namespace Nethermind.Blockchain
         protected readonly ILogger Logger;
         protected readonly ISpecProvider SpecProvider;
         private readonly ISyncConfig _syncConfig;
+        private readonly ISyncPivotStore _syncPivotStore;
         private readonly IChainLevelInfoRepository _chainLevelInfoRepository;
         private readonly IStateBoundary _stateBoundary;
         private readonly BlockTreeMutationLock _mutationLock;
@@ -99,7 +99,7 @@ namespace Nethermind.Blockchain
         private BlockHeader? _lowestInsertedHeader;
 
         /// <inheritdoc/>
-        public bool StoredPivotDisabledUpdater { get; private set; }
+        public bool StoredPivotDisabledUpdater => _syncPivotStore.StoredPivotDisabledUpdater;
 
         public BlockHeader? BestSuggestedBeaconHeader { get; private set; }
 
@@ -149,6 +149,7 @@ namespace Nethermind.Blockchain
             IChainLevelInfoRepository chainLevelInfoRepository,
             ISpecProvider specProvider,
             ISyncConfig syncConfig,
+            ISyncPivotStore syncPivotStore,
             IStateBoundary stateBoundary,
             ILogManager logManager,
             BlockTreeMutationLock mutationLock,
@@ -163,14 +164,13 @@ namespace Nethermind.Blockchain
             _balStore = balStore;
             SpecProvider = specProvider;
             _syncConfig = syncConfig;
+            _syncPivotStore = syncPivotStore;
             _chainLevelInfoRepository = chainLevelInfoRepository;
             _stateBoundary = stateBoundary;
             _mutationLock = mutationLock;
             _oldestBlock = syncConfig.AncientBodiesBarrierCalc;
 
             _genesisBlockNumber = genesisBlockNumber;
-
-            LoadSyncPivot();
 
             byte[]? deletePointer = _blockInfoDb.Get(DeletePointerAddressInDb);
             if (deletePointer is not null)
@@ -253,53 +253,8 @@ namespace Nethermind.Blockchain
             _headerStore.Insert(header);
 
             bool isOnMainChain = (headerOptions & BlockTreeInsertHeaderOptions.NotOnMainChain) == 0;
-            BlockInfo blockInfo = new(header.Hash, totalDifficulty ?? 0);
-
             bool beaconInsert = (headerOptions & BlockTreeInsertHeaderOptions.BeaconHeaderMetadata) != 0;
-            if (!beaconInsert)
-            {
-                if (header.Number > BestKnownNumber)
-                {
-                    BestKnownNumber = header.Number;
-                }
-
-                if (header.Number > (BestSuggestedHeader?.Number ?? 0))
-                {
-                    BestSuggestedHeader = header;
-                }
-            }
-
-            if (beaconInsert)
-            {
-                if (header.Number > BestKnownBeaconNumber)
-                {
-                    BestKnownBeaconNumber = header.Number;
-                }
-
-                if (header.Number > (BestSuggestedBeaconHeader?.Number ?? 0))
-                {
-                    BestSuggestedBeaconHeader = header;
-                }
-            }
-
-            bool addBeaconHeaderMetadata = (headerOptions & BlockTreeInsertHeaderOptions.BeaconHeaderMetadata) != 0;
-            bool addBeaconBodyMetadata = (headerOptions & BlockTreeInsertHeaderOptions.BeaconBodyMetadata) != 0;
-            bool moveToBeaconMainChain = (headerOptions & BlockTreeInsertHeaderOptions.MoveToBeaconMainChain) != 0;
-            if (addBeaconHeaderMetadata)
-            {
-                blockInfo.Metadata |= BlockMetadata.BeaconHeader;
-            }
-
-            if (addBeaconBodyMetadata)
-            {
-                blockInfo.Metadata |= BlockMetadata.BeaconBody;
-            }
-
-
-            if (moveToBeaconMainChain)
-            {
-                blockInfo.Metadata |= BlockMetadata.BeaconMainChain;
-            }
+            BlockInfo blockInfo = TrackInsertedHeader(header, totalDifficulty, headerOptions);
 
             UpdateOrCreateLevel(header.Number, blockInfo, isOnMainChain);
 
@@ -329,55 +284,10 @@ namespace Nethermind.Blockchain
             for (int i = 0; i < headers.Count; i++)
             {
                 BlockHeader header = headers[i];
-                BlockInfo blockInfo = new(RequireHash(header), totalDifficulties[i] ?? 0);
-                if (!beaconInsert)
+                BlockInfo blockInfo = TrackInsertedHeader(header, totalDifficulties[i], headerOptions);
+                if (beaconInsert && header.Number < (lowestInsertedBeaconHeader?.Number ?? ulong.MaxValue))
                 {
-                    if (header.Number > BestKnownNumber)
-                    {
-                        BestKnownNumber = header.Number;
-                    }
-
-                    if (header.Number > (BestSuggestedHeader?.Number ?? 0))
-                    {
-                        BestSuggestedHeader = header;
-                    }
-                }
-
-                if (beaconInsert)
-                {
-                    if (header.Number > BestKnownBeaconNumber)
-                    {
-                        BestKnownBeaconNumber = header.Number;
-                    }
-
-                    if (header.Number > (BestSuggestedBeaconHeader?.Number ?? 0))
-                    {
-                        BestSuggestedBeaconHeader = header;
-                    }
-
-                    if (header.Number < (lowestInsertedBeaconHeader?.Number ?? ulong.MaxValue))
-                    {
-                        lowestInsertedBeaconHeader = header;
-                    }
-                }
-
-                bool addBeaconHeaderMetadata = (headerOptions & BlockTreeInsertHeaderOptions.BeaconHeaderMetadata) != 0;
-                bool addBeaconBodyMetadata = (headerOptions & BlockTreeInsertHeaderOptions.BeaconBodyMetadata) != 0;
-                bool moveToBeaconMainChain = (headerOptions & BlockTreeInsertHeaderOptions.MoveToBeaconMainChain) != 0;
-                if (addBeaconHeaderMetadata)
-                {
-                    blockInfo.Metadata |= BlockMetadata.BeaconHeader;
-                }
-
-                if (addBeaconBodyMetadata)
-                {
-                    blockInfo.Metadata |= BlockMetadata.BeaconBody;
-                }
-
-
-                if (moveToBeaconMainChain)
-                {
-                    blockInfo.Metadata |= BlockMetadata.BeaconMainChain;
+                    lowestInsertedBeaconHeader = header;
                 }
 
                 blockInfos.Add((header.Number, blockInfo));
@@ -390,6 +300,52 @@ namespace Nethermind.Blockchain
             {
                 LowerLowestInsertedBeaconHeader(lowestInsertedBeaconHeader);
             }
+        }
+
+        /// <summary>
+        /// Raises the best known and best suggested pointers to an inserted header and builds its level entry.
+        /// </summary>
+        private BlockInfo TrackInsertedHeader(BlockHeader header, UInt256? totalDifficulty, BlockTreeInsertHeaderOptions headerOptions)
+        {
+            BlockInfo blockInfo = new(RequireHash(header), totalDifficulty ?? 0);
+            if ((headerOptions & BlockTreeInsertHeaderOptions.BeaconHeaderMetadata) != 0)
+            {
+                if (header.Number > BestKnownBeaconNumber)
+                {
+                    BestKnownBeaconNumber = header.Number;
+                }
+
+                if (header.Number > (BestSuggestedBeaconHeader?.Number ?? 0))
+                {
+                    BestSuggestedBeaconHeader = header;
+                }
+
+                blockInfo.Metadata |= BlockMetadata.BeaconHeader;
+            }
+            else
+            {
+                if (header.Number > BestKnownNumber)
+                {
+                    BestKnownNumber = header.Number;
+                }
+
+                if (header.Number > (BestSuggestedHeader?.Number ?? 0))
+                {
+                    BestSuggestedHeader = header;
+                }
+            }
+
+            if ((headerOptions & BlockTreeInsertHeaderOptions.BeaconBodyMetadata) != 0)
+            {
+                blockInfo.Metadata |= BlockMetadata.BeaconBody;
+            }
+
+            if ((headerOptions & BlockTreeInsertHeaderOptions.MoveToBeaconMainChain) != 0)
+            {
+                blockInfo.Metadata |= BlockMetadata.BeaconMainChain;
+            }
+
+            return blockInfo;
         }
 
         /// <remarks>
@@ -807,27 +763,7 @@ namespace Nethermind.Blockchain
 
             if (requiresCanonical)
             {
-                (BlockInfo? blockInfo, ChainLevelInfo? level) = LoadInfo(header.Number, header.Hash, true);
-                if (level is null || blockInfo is null)
-                {
-                    // TODO: this is here because storing block data is not transactional
-                    // TODO: would be great to remove it, he?
-                    // TODO: we should remove it - readonly method modifies DB
-                    bool isSearchingForBeaconBlock = (BestKnownBeaconNumber > BestKnownNumber && header.Number > BestKnownNumber);  // if we're searching for beacon block we don't want to create level. We're creating it in different place with beacon metadata
-                    if (!createLevelIfMissing || isSearchingForBeaconBlock)
-                    {
-                        if (Logger.IsInfo) Logger.Info($"Missing block info - ignoring creation of the level in {nameof(FindHeader)} scope when head is {Head?.ToString(Block.Format.Short)}. BlockHeader {header.ToString(BlockHeader.Format.FullHashAndNumber)}, CreateLevelIfMissing: {createLevelIfMissing}. BestKnownBeaconNumber: {BestKnownBeaconNumber}, BestKnownNumber: {BestKnownNumber}");
-                    }
-                    else
-                    {
-                        if (Logger.IsInfo) Logger.Info($"Missing block info - creating level in {nameof(FindHeader)} scope when head is {Head?.ToString(Block.Format.Short)}. BlockHeader {header.ToString(BlockHeader.Format.FullHashAndNumber)}, CreateLevelIfMissing: {createLevelIfMissing}. BestKnownBeaconNumber: {BestKnownBeaconNumber}, BestKnownNumber: {BestKnownNumber}");
-                        blockInfo = new BlockInfo(header.Hash, CalculateTotalDifficulty(header));
-                        level = UpdateOrCreateLevel(header.Number, blockInfo, keepExistingMetadata: true);
-                    }
-                }
-
-                bool isMain = level?.MainChainBlock?.BlockHash?.Equals(blockHash) == true;
-                header = isMain ? header : null;
+                header = IsCanonicalOrCreateLevel(header, blockHash, createLevelIfMissing, nameof(FindHeader)) ? header : null;
             }
 
             if (header is not null && ShouldCache(header.Number))
@@ -837,6 +773,30 @@ namespace Nethermind.Blockchain
             }
 
             return header;
+        }
+
+        private bool IsCanonicalOrCreateLevel(BlockHeader header, Hash256 blockHash, bool createLevelIfMissing, string scope)
+        {
+            (BlockInfo? blockInfo, ChainLevelInfo? level) = LoadInfo(header.Number, blockHash, true);
+            if (level is null || blockInfo is null)
+            {
+                // TODO: this is here because storing block data is not transactional
+                // TODO: would be great to remove it, he?
+                // TODO: we should remove it - readonly method modifies DB
+                bool isSearchingForBeaconBlock = (BestKnownBeaconNumber > BestKnownNumber && header.Number > BestKnownNumber);  // if we're searching for beacon block we don't want to create level. We're creating it in different place with beacon metadata
+                if (!createLevelIfMissing || isSearchingForBeaconBlock)
+                {
+                    if (Logger.IsInfo) Logger.Info($"Missing block info - ignoring creation of the level in {scope} scope when head is {Head?.ToString(Block.Format.Short)}. BlockHeader {header.ToString(BlockHeader.Format.FullHashAndNumber)}, CreateLevelIfMissing: {createLevelIfMissing}. BestKnownBeaconNumber: {BestKnownBeaconNumber}, BestKnownNumber: {BestKnownNumber}");
+                }
+                else
+                {
+                    if (Logger.IsInfo) Logger.Info($"Missing block info - creating level in {scope} scope when head is {Head?.ToString(Block.Format.Short)}. BlockHeader {header.ToString(BlockHeader.Format.FullHashAndNumber)}, CreateLevelIfMissing: {createLevelIfMissing}. BestKnownBeaconNumber: {BestKnownBeaconNumber}, BestKnownNumber: {BestKnownNumber}");
+                    blockInfo = new BlockInfo(blockHash, CalculateTotalDifficulty(header));
+                    level = UpdateOrCreateLevel(header.Number, blockInfo, keepExistingMetadata: true);
+                }
+            }
+
+            return level?.MainChainBlock?.BlockHash.Equals(blockHash) == true;
         }
 
         /// <returns>
@@ -1627,41 +1587,16 @@ namespace Nethermind.Blockchain
             return _chainLevelInfoRepository.MultiLoadLevel(levelNumbers);
         }
 
-        private (ulong BlockNumber, Hash256? BlockHash) _syncPivot;
         public (ulong BlockNumber, Hash256? BlockHash) SyncPivot
         {
-            get => _syncPivot;
-            set
-            {
-                if (Logger.IsTrace) Logger.Trace($"Sync pivot updated from {SyncPivot} to {value}");
-
-                WriteSyncPivot(_metadataDb, value);
-                _syncPivot = value;
-            }
+            get => _syncPivotStore.SyncPivot;
+            set => _syncPivotStore.SyncPivot = value;
         }
 
         /// <inheritdoc/>
         public void ReplaceSyncPivot((ulong BlockNumber, Hash256 BlockHash) pivot)
         {
-            if (Logger.IsTrace) Logger.Trace($"Sync pivot replaced from {SyncPivot} to {pivot}");
-
-            using (IWriteBatch batch = _metadataDb.StartWriteBatch())
-            {
-                try
-                {
-                    WriteSyncPivot(batch, pivot);
-                    Span<byte> hashRlp = stackalloc byte[Rlp.LengthOfKeccakRlp];
-                    batch.PutSpan(MetadataDbKeys.LowestInsertedFastHeaderHash, Rlp.Encode((Hash256?)null, hashRlp));
-                    batch.PutSpan(MetadataDbKeys.ReplacedSyncPivotHash, Rlp.Encode(pivot.BlockHash, hashRlp));
-                }
-                catch
-                {
-                    batch.Clear();
-                    throw;
-                }
-            }
-
-            _syncPivot = pivot;
+            _syncPivotStore.ReplaceSyncPivot(pivot);
             _lowestInsertedHeader = null;
             ResetExecutionHeaderProgress();
         }
@@ -1672,16 +1607,6 @@ namespace Nethermind.Blockchain
             BestSuggestedHeader = Head?.Header;
             BestKnownNumber = Head?.Number ?? 0;
         }
-
-        private static void WriteSyncPivot(IWriteOnlyKeyValueStore store, (ulong BlockNumber, Hash256? BlockHash) pivot)
-        {
-            Span<byte> pivotData = stackalloc byte[Rlp.LengthOf(pivot.BlockNumber) + Rlp.LengthOf(pivot.BlockHash)];
-            RlpWriter writer = RlpWriter.ContentWriter(pivotData);
-            writer.Encode(pivot.BlockNumber);
-            writer.Encode(pivot.BlockHash);
-            store.PutSpan(((long)MetadataDbKeys.UpdatedPivotData).ToBigEndianSpanWithoutLeadingZeros(out _), pivotData);
-        }
-
 
         public virtual bool IsBetterThanHead(BlockHeader? header)
         {
@@ -1934,23 +1859,7 @@ namespace Nethermind.Blockchain
                 BestKnownNumber = number;
             }
 
-            ChainLevelInfo? level = LoadLevel(number, false);
-
-            if (level is not null)
-            {
-                level.InsertBlockInfo(blockInfo.BlockHash, blockInfo, setAsMain, keepExistingMetadata);
-            }
-            else
-            {
-                level = new ChainLevelInfo(false, new[] { blockInfo });
-            }
-
-            if (setAsMain)
-            {
-                level.HasBlockOnMainChain = true;
-            }
-
-            _chainLevelInfoRepository.PersistLevel(number, level, batch);
+            ChainLevelInfo level = StoreInLevel(number, LoadLevel(number, false), blockInfo, setAsMain, keepExistingMetadata, batch);
 
             if (setAsMain)
             {
@@ -1980,33 +1889,38 @@ namespace Nethermind.Blockchain
                     BestKnownNumber = number;
                 }
 
-                ChainLevelInfo? level = levelsSpan[i];
+                StoreInLevel(number, levelsSpan[i], blockInfo, setAsMain, keepExistingMetadata: false, batch);
 
-                if (level is not null)
+                if (setAsMain && number > highestCanonical)
                 {
-                    level.InsertBlockInfo(blockInfo.BlockHash, blockInfo, setAsMain);
+                    highestCanonical = number;
                 }
-                else
-                {
-                    level = new ChainLevelInfo(false, new[] { blockInfo });
-                }
-
-                if (setAsMain)
-                {
-                    level.HasBlockOnMainChain = true;
-                    if (number > highestCanonical)
-                    {
-                        highestCanonical = number;
-                    }
-                }
-
-                _chainLevelInfoRepository.PersistLevel(number, level, batch);
             }
 
             if (setAsMain && blockInfos.Count > 0)
             {
                 RaiseHighestCanonicalLevel(highestCanonical);
             }
+        }
+
+        private ChainLevelInfo StoreInLevel(ulong number, ChainLevelInfo? level, BlockInfo blockInfo, bool setAsMain, bool keepExistingMetadata, BatchWrite? batch)
+        {
+            if (level is not null)
+            {
+                level.InsertBlockInfo(blockInfo.BlockHash, blockInfo, setAsMain, keepExistingMetadata);
+            }
+            else
+            {
+                level = new ChainLevelInfo(false, new[] { blockInfo });
+            }
+
+            if (setAsMain)
+            {
+                level.HasBlockOnMainChain = true;
+            }
+
+            _chainLevelInfoRepository.PersistLevel(number, level, batch);
+            return level;
         }
 
         public (BlockInfo? Info, ChainLevelInfo? Level) GetInfo(ulong number, Hash256 blockHash) => LoadInfo(number, blockHash, true);
@@ -2075,27 +1989,7 @@ namespace Nethermind.Blockchain
 
             if (requiresCanonical)
             {
-                (BlockInfo? blockInfo, ChainLevelInfo? level) = LoadInfo(block.Number, blockHash, true);
-                if (level is null || blockInfo is null)
-                {
-                    // TODO: this is here because storing block data is not transactional
-                    // TODO: would be great to remove it, he?
-                    // TODO: we should remove it - readonly method modifies DB
-                    bool isSearchingForBeaconBlock = BestKnownBeaconNumber > BestKnownNumber && block.Number > BestKnownNumber;  // if we're searching for beacon block we don't want to create level. We're creating it in different place with beacon metadata
-                    if (!createLevelIfMissing || isSearchingForBeaconBlock)
-                    {
-                        if (Logger.IsInfo) Logger.Info($"Missing block info - ignoring creation of the level in {nameof(FindBlock)} scope when head is {Head?.ToString(Block.Format.Short)}. BlockHeader {block.ToString(Block.Format.FullHashAndNumber)}, CreateLevelIfMissing: {createLevelIfMissing}. BestKnownBeaconNumber: {BestKnownBeaconNumber}, BestKnownNumber: {BestKnownNumber}");
-                    }
-                    else
-                    {
-                        if (Logger.IsInfo) Logger.Info($"Missing block info - creating level in {nameof(FindBlock)} scope when head is {Head?.ToString(Block.Format.Short)}. BlockHeader {block.ToString(Block.Format.FullHashAndNumber)}, CreateLevelIfMissing: {createLevelIfMissing}. BestKnownBeaconNumber: {BestKnownBeaconNumber}, BestKnownNumber: {BestKnownNumber}");
-                        blockInfo = new BlockInfo(blockHash, CalculateTotalDifficulty(block.Header));
-                        level = UpdateOrCreateLevel(block.Number, blockInfo, keepExistingMetadata: true);
-                    }
-                }
-
-                bool isMain = level?.MainChainBlock?.BlockHash.Equals(blockHash) == true;
-                block = isMain ? block : null;
+                block = IsCanonicalOrCreateLevel(block.Header, blockHash, createLevelIfMissing, nameof(FindBlock)) ? block : null;
             }
 
             if (block is not null && ShouldCache(block.Number))

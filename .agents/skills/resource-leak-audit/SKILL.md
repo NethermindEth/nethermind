@@ -68,13 +68,13 @@ Record findings — used in Phase 1 backward searches.
 
 ### Parallelization
 
-If subagents are available:
+Work directly in PR Mode and whenever a few searches cover the scope; each subagent re-reads the code it needs. In Full Audit Mode, if subagents are available, split the wide search:
 
-- **Step 0:** Run 0a and 0b in parallel
 - **Phase 1:** One subagent per tier in references/pattern-categories.md (split a tier only when its search results are too large for one agent); each exhausts its categories completely
-- **Convergence checkpoint:** After first wave, review findings for cross-cutting patterns, launch second wave
-- **Phase 2:** Validation subagents for CRITICAL/HIGH candidates
+- **After the convergence checkpoint:** Launch a second wave only for cross-cutting patterns that need another wide search
 - **Final review:** Separate reviewer subagent with complete findings for fresh perspective
+
+Do Phase 2 validation yourself.
 
 ---
 

@@ -17,11 +17,11 @@ namespace Nethermind.PQ.Lms;
 /// The key holds the current tree of every level and the signatures that tie them together; when the lowest tree runs
 /// out, the next one is built (the cost of a key generation of that tree) and signed with the next leaf of its parent.
 /// Persist <see cref="ExportState"/> after every signature and before the signature is released. Signing is
-/// serialised by a lock.
+/// serialised by a lock. That lock does not cover the caller's storage: threads that share the key have to sign,
+/// export and store as one step, or one of them can replace a newer stored state with an older one.
 /// </remarks>
 public sealed class HssPrivateKey : IDisposable
 {
-    private const byte StateVersion = 1;
     private const int MaxLevels = 8;
     private readonly object _sync = new();
     private readonly LmsLevel[] _levels;
@@ -84,7 +84,7 @@ public sealed class HssPrivateKey : IDisposable
     }
 
     /// <summary>Generates a key with a random root seed and identifier.</summary>
-    /// <param name="levels">The parameters of each level, top tree first.</param>
+    /// <param name="levels">The parameters of each level, top tree first; all levels have one hash size.</param>
     /// <param name="maxDegreeOfParallelism">The number of threads to use; zero or less means all processors.</param>
     public static HssPrivateKey Generate(ReadOnlySpan<LmsLevel> levels, int maxDegreeOfParallelism = 1)
     {
@@ -96,6 +96,12 @@ public sealed class HssPrivateKey : IDisposable
     }
 
     /// <summary>Builds the key of the given root seed (n bytes of the top tree) and identifier (16 bytes), before its first signature.</summary>
+    /// <remarks>
+    /// The secret values of the one-time keys depend on the seed and the identifier only, and the public key on the
+    /// top level and the number of levels. A seed and identifier that already made a key must not be used with other
+    /// levels: the two keys would sign with the same secret values, and with the same top level and number of levels
+    /// they would have one public key for different trees below it.
+    /// </remarks>
     /// <param name="maxDegreeOfParallelism">The number of threads to use; zero or less means all processors.</param>
     public static HssPrivateKey FromSeed(ReadOnlySpan<LmsLevel> levels, ReadOnlySpan<byte> seed, ReadOnlySpan<byte> identifier, int maxDegreeOfParallelism = 1)
     {
@@ -114,6 +120,9 @@ public sealed class HssPrivateKey : IDisposable
         {
             if (level.Lms is null || level.Ots is null) throw new ArgumentException("A level has no parameters.", nameof(levels));
             if (level.Lms.M != level.Ots.N) throw new ArgumentException("The node size of a tree and the hash size of its one-time scheme differ.", nameof(levels));
+            // NIST SP 800-208, section 4: the hash function of the top tree is used for every tree below it.
+            // The parameter sets are SHA-256 and SHA-256/192, so the hash size tells the functions apart.
+            if (level.Lms.M != levels[0].Lms.M) throw new ArgumentException("The levels of an HSS key use one hash size.", nameof(levels));
         }
     }
 
@@ -123,7 +132,7 @@ public sealed class HssPrivateKey : IDisposable
         HssPrivateKey key = new(levels, seed.ToArray(), identifier.ToArray(), dop);
         try
         {
-            key._keys[0] = LmsPrivateKey.FromSeed(levels[0].Lms, levels[0].Ots, seed, identifier, dop, next[0]);
+            key._keys[0] = LmsPrivateKey.FromSeedAndIndex(levels[0].Lms, levels[0].Ots, seed, identifier, next[0], dop);
             key._publicKey.AsSpan().Clear();
             BinaryPrimitives.WriteUInt32BigEndian(key._publicKey, (uint)levels.Length);
             key._keys[0].PublicKey.CopyTo(key._publicKey.AsSpan(4));
@@ -150,7 +159,7 @@ public sealed class HssPrivateKey : IDisposable
         try
         {
             LmsEngine.DeriveChild(parent.Material, parentLeaf, level.Ots.N, childSeed, childIdentifier);
-            child = LmsPrivateKey.FromSeed(level.Lms, level.Ots, childSeed, childIdentifier, MaxDegreeOfParallelism, childNext);
+            child = LmsPrivateKey.FromSeedAndIndex(level.Lms, level.Ots, childSeed, childIdentifier, childNext, MaxDegreeOfParallelism);
         }
         finally
         {
@@ -205,11 +214,11 @@ public sealed class HssPrivateKey : IDisposable
     }
 
     /// <summary>The length of <see cref="ExportState"/> output.</summary>
-    public int StateLength => 2 + 8 * _levels.Length + 4 * _levels.Length + LmsLayout.IdentifierLength + _levels[0].Ots.N;
+    public int StateLength => 2 + 8 * _levels.Length + 4 * _levels.Length + LmsLayout.IdentifierLength + _levels[0].Ots.N + LmsState.DigestLength;
 
     /// <summary>
-    /// Writes the state: the parameters, the next leaf of every tree, the root identifier and the root seed (secret!).
-    /// The lower trees are rebuilt from them by <see cref="ImportState"/>. Returns the number of bytes written.
+    /// Writes the state: the parameters, the next leaf of every tree, the root identifier, the root seed (secret!) and
+    /// a checksum. The lower trees are rebuilt from them by <see cref="ImportState"/>. Returns the number of bytes written.
     /// </summary>
     public int ExportState(Span<byte> state)
     {
@@ -218,7 +227,7 @@ public sealed class HssPrivateKey : IDisposable
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            state[0] = StateVersion;
+            state[0] = LmsState.Version;
             state[1] = (byte)_levels.Length;
             int offset = 2;
             foreach (LmsLevel level in _levels)
@@ -235,6 +244,7 @@ public sealed class HssPrivateKey : IDisposable
             _rootIdentifier.CopyTo(state[offset..]);
             _rootSeed.CopyTo(state[(offset + LmsLayout.IdentifierLength)..]);
         }
+        LmsState.Seal(state[..length], length - LmsState.DigestLength);
         return length;
     }
 
@@ -248,10 +258,13 @@ public sealed class HssPrivateKey : IDisposable
 
     /// <summary>Restores a key from <see cref="ExportState(Span{byte})"/> output; every tree below the top is built again.</summary>
     /// <param name="maxDegreeOfParallelism">The number of threads to use; zero or less means all processors.</param>
+    /// <exception cref="ArgumentException">The format or a parameter set is unknown, the levels differ in hash size, or the state is damaged.</exception>
     public static HssPrivateKey ImportState(ReadOnlySpan<byte> state, int maxDegreeOfParallelism = 1)
     {
-        if (state.Length < 2 || state[0] != StateVersion || state[1] < 1 || state[1] > MaxLevels) throw new ArgumentException("Unknown state format.", nameof(state));
+        if (state.Length < 2 || state[0] != LmsState.Version || state[1] < 1 || state[1] > MaxLevels) throw new ArgumentException("Unknown state format.", nameof(state));
         int count = state[1];
+        if (state.Length < LmsState.DigestLength || !LmsState.IsSealed(state, state.Length - LmsState.DigestLength)) throw new ArgumentException("The state is damaged.", nameof(state));
+        state = state[..^LmsState.DigestLength];
         if (state.Length < 2 + 12 * count) throw new ArgumentException("The state is damaged.", nameof(state));
         LmsLevel[] levels = new LmsLevel[count];
         int offset = 2;
@@ -260,6 +273,7 @@ public sealed class HssPrivateKey : IDisposable
             if (!LmsParameters.TryGet(BinaryPrimitives.ReadUInt32BigEndian(state[offset..]), out LmsParameters? lms) ||
                 !LmotsParameters.TryGet(BinaryPrimitives.ReadUInt32BigEndian(state[(offset + 4)..]), out LmotsParameters? ots) || lms.M != ots.N)
                 throw new ArgumentException("Unknown parameter set in the state.", nameof(state));
+            if (l > 0 && lms.M != levels[0].Lms.M) throw new ArgumentException("The levels in the state differ in hash size.", nameof(state));
             levels[l] = new LmsLevel(lms, ots);
         }
         uint[] next = new uint[count];

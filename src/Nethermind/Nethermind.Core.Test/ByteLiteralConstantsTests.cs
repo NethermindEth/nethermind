@@ -61,8 +61,8 @@ public class ByteLiteralConstantsTests
         yield return new TestCaseData(Eip6110Constants.ChiadoDepositContractAddress, "0xb97036A26259B7147018913bD58a774cf91acf25").SetName("Eip6110Chiado");
         yield return new TestCaseData(Eip7002Constants.WithdrawalRequestPredeployAddress, "0x00000961Ef480Eb55e80D19ad83579A64c007002").SetName("Eip7002");
         yield return new TestCaseData(Eip7251Constants.ConsolidationRequestPredeployAddress, "0x0000BBdDc7CE488642fb579F8B00f3a590007251").SetName("Eip7251");
-        yield return new TestCaseData(Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress, "0x49712d0f0EB49256e45299F9b50F1Df6080A8483").SetName("Eip8483Validator");
-        yield return new TestCaseData(Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress, "0x6314E499445033fc9Cd5facdde35275e550B8483").SetName("Eip8483Builder");
+        yield return new TestCaseData(Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress, "0x8b60B223EedAaffD3d87794C0233a8cB540a8483").SetName("Eip8483Validator");
+        yield return new TestCaseData(Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress, "0xfdA7E1f25B9142e1E4E3e2B01cF8Be40620b8483").SetName("Eip8483Builder");
     }
 
     private static IEnumerable<TestCaseData> HashCases()

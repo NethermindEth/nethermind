@@ -10,13 +10,22 @@ namespace Nethermind.Blockchain.Receipts
     public interface IReceiptMigrationStore : IReceiptStorage
     {
         TxReceipt?[] GetForMigration(ulong blockNumber, Hash256 blockHash) => Get(blockHash, recover: false);
-        void InsertForMigration(Block block, TxReceipt[] receipts);
-        ulong MigratedBlockNumber { get; set; }
-        void EnsureCanonical(Block block);
 
-        /// <summary>Attempts to delete migrated transaction-index entries while keeping implementation-specific caches coherent.</summary>
+        /// <returns>Whether the insert indexed the block's transactions.</returns>
+        bool InsertForMigration(Block block, TxReceipt[] receipts);
+        ulong MigratedBlockNumber { get; set; }
+
+        /// <summary>Indexes the transactions of <paramref name="block"/> as canonical when <see cref="IReceiptConfig.TxLookupLimit"/> allows it.</summary>
+        /// <remarks>Stores and removes nothing else, so a refusal leaves <see cref="IReceiptStorage.LowestIndexedTxBlockNumber"/> as it is.</remarks>
+        /// <returns>False if the index policy refused the block.</returns>
+        bool EnsureCanonical(Block block);
+
+        /// <summary>Publishes a contiguous range rebuilt by an unlimited migration if the old floor still applies.</summary>
+        void RecordReindexedRange(ulong from, ulong previousFloor);
+
+        /// <summary>Deletes migrated transaction-index entries while keeping implementation-specific caches coherent.</summary>
+        /// <param name="blockNumber">The number of the block the transactions are in.</param>
         /// <param name="transactionHashes">The transaction hashes whose index entries should be deleted.</param>
-        /// <returns><see langword="true"/> when the store performed the deletion; otherwise, the migration uses its legacy database path.</returns>
-        bool TryDeleteTransactionIndexForMigration(ReadOnlySpan<Hash256> transactionHashes) => false;
+        void DeleteTransactionIndexForMigration(ulong blockNumber, ReadOnlySpan<Hash256> transactionHashes);
     }
 }

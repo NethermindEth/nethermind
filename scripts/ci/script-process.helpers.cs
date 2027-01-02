@@ -6,7 +6,7 @@ using System.Text;
 
 static class ScriptProcess
 {
-    internal static async Task<(int Code, string Output, string Error)> Run(string executable, string[] arguments, CancellationToken cancellationToken, bool echo = false, string? workingDirectory = null, bool capture = true)
+    internal static async Task<(int Code, string Output, string Error)> Run(string executable, string[] arguments, CancellationToken cancellationToken, bool echo = false, string? workingDirectory = null, bool capture = true, string? input = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var redirect = !echo || capture;
@@ -15,6 +15,7 @@ static class ScriptProcess
             UseShellExecute = false,
             RedirectStandardOutput = redirect,
             RedirectStandardError = redirect,
+            RedirectStandardInput = input is not null,
             WorkingDirectory = workingDirectory ?? Environment.CurrentDirectory
         };
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
@@ -23,6 +24,11 @@ static class ScriptProcess
         var stderr = redirect ? Drain(process.StandardError, echo ? Console.Error : null, capture, cancellationToken) : Task.FromResult("");
         try
         {
+            if (input is not null)
+            {
+                await process.StandardInput.WriteAsync(input.AsMemory(), cancellationToken);
+                process.StandardInput.Close();
+            }
             await process.WaitForExitAsync(cancellationToken);
             await Task.WhenAll(stdout, stderr);
             return (process.ExitCode, await stdout, await stderr);

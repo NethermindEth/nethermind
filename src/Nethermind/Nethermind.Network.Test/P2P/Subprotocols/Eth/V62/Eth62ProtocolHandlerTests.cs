@@ -33,6 +33,7 @@ using Nethermind.Network.P2P;
 using Nethermind.Network.P2P.Analyzers;
 using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.P2P.Subprotocols;
+using Nethermind.Network.P2P.Subprotocols.Eth;
 using Nethermind.Network.P2P.Subprotocols.Eth.V62;
 using Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V69.Messages;
@@ -945,6 +946,264 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             }
 
             return false;
+        }
+
+        internal sealed class CapturingSerializer<T>(IMessageSerializer<T> inner) : IMessageSerializer<T> where T : MessageBase
+        {
+            private T? _decoded;
+            public T Decoded => _decoded ?? throw new AssertionException("Message was not decoded");
+            public int Serialize(Span<byte> destination, T message) => inner.Serialize(destination, message);
+            public int GetLength(T message) => inner.GetLength(message);
+            public T Deserialize(ReadOnlySpan<byte> data) => _decoded = inner.Deserialize(data);
+        }
+
+        internal static void AssertPendingFrame(IOwnedReadOnlyList<MempoolTransaction> transactions, int index = 0)
+        {
+            Assert.That(transactions, Is.TypeOf<InboundTransactionBudget.Reservation>());
+            Transaction frame = transactions[index].Transaction;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(frame.Type, Is.EqualTo(TxType.FrameTx));
+                Assert.That(frame.Hash, Is.Null);
+                Assert.That(frame.FullHash, Is.Null);
+            }
+        }
+
+        private (DeferredBackgroundTaskScheduler Scheduler, CapturingSerializer<TransactionsMessage> Serializer) DeferBroadcasts()
+        {
+            CapturingSerializer<TransactionsMessage> serializer = new(new TransactionsMessageSerializer());
+            _svc = Build.A.SerializationService().WithEth().With(serializer).TestObject;
+            DeferredBackgroundTaskScheduler scheduler = new() { Defer = true };
+            UseBackgroundScheduler(scheduler);
+            HandleIncomingStatusMessage();
+            return (scheduler, serializer);
+        }
+
+        [Test]
+        public async Task Broadcast_hashes_frames_before_submission([Values] bool includeFrame)
+        {
+            (DeferredBackgroundTaskScheduler scheduler, CapturingSerializer<TransactionsMessage> serializer) = DeferBroadcasts();
+            Transaction ordinary = Build.A.Transaction.WithType(TxType.EIP1559).SignedAndResolved().TestObject;
+            Transaction frame = FrameTxTestFrames.FrameTx(FrameTxTestFrames.SelfVerify(), FrameTxTestFrames.Execution());
+            FrameTxHash.SetHashes(frame);
+            MempoolTransaction[] sent = includeFrame ? [ordinary, frame] : [ordinary];
+            using TransactionsMessage message = new(sent.ToPooledList());
+
+            HandleZeroMessage(message, Eth62MessageCode.Transactions);
+
+            IOwnedReadOnlyList<MempoolTransaction> pending = serializer.Decoded.Transactions;
+            Assert.That(pending[0].Hash, Is.EqualTo(ordinary.Hash));
+            if (includeFrame) AssertPendingFrame(pending, 1);
+            _transactionPool.DidNotReceive().SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
+            await scheduler.RunNext(CancellationToken.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(pending, Is.Empty);
+                Assert.That(scheduler.SchedulingAttempts, Is.EqualTo(1));
+                _transactionPool.Received(1).SubmitTx(Arg.Is<MempoolTransaction>(tx => tx.Hash == ordinary.Hash), Arg.Any<TxHandlingOptions>());
+                _transactionPool.Received(includeFrame ? 1 : 0).SubmitTx(Arg.Is<MempoolTransaction>(tx =>
+                    tx.Hash == frame.Hash && tx.Transaction.FullHash == frame.FullHash), Arg.Any<TxHandlingOptions>());
+            }
+        }
+
+        private static Transaction InvalidFrame()
+        {
+            Transaction frame = FrameTxTestFrames.FrameTx(FrameTxTestFrames.Execution());
+            frame.MaxFee = UInt256.One << 128;
+            return frame;
+        }
+
+        [Test]
+        public async Task Frame_hash_failure_rejects_the_entire_broadcast([Values] bool trusted)
+        {
+            (DeferredBackgroundTaskScheduler scheduler, CapturingSerializer<TransactionsMessage> serializer) = DeferBroadcasts();
+            _session.Node.IsTrusted = trusted;
+            using TransactionsMessage message = new(new ArrayPoolList<MempoolTransaction>(3)
+            {
+                Build.A.Transaction.WithType(TxType.EIP1559).SignedAndResolved().TestObject,
+                FrameTxTestFrames.FrameTx(FrameTxTestFrames.SelfVerify()),
+                InvalidFrame()
+            });
+
+            if (trusted)
+            {
+                HandleZeroMessage(message, Eth62MessageCode.Transactions);
+                await scheduler.RunNext(CancellationToken.None);
+                _session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
+            }
+            HandleZeroMessage(message, Eth62MessageCode.Transactions);
+            await scheduler.RunNext(CancellationToken.None);
+
+            Assert.That(serializer.Decoded.Transactions, Is.Empty);
+            _session.Received(1).InitiateDisconnect(DisconnectReason.BreachOfProtocol, Arg.Any<string>());
+            _transactionPool.DidNotReceive().SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
+        }
+
+        [Test]
+        public async Task Invalid_frame_broadcast_is_dropped_without_disconnect_when_hashing_does_not_run([Values] bool reject)
+        {
+            (DeferredBackgroundTaskScheduler scheduler, CapturingSerializer<TransactionsMessage> serializer) = DeferBroadcasts();
+            scheduler.Reject = reject;
+            using TransactionsMessage message = new(new ArrayPoolList<MempoolTransaction>(1) { InvalidFrame() });
+
+            HandleZeroMessage(message, Eth62MessageCode.Transactions);
+            if (!reject) await scheduler.RunNext(new CancellationToken(true));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(scheduler.SchedulingAttempts, Is.EqualTo(1));
+                Assert.That(serializer.Decoded.Transactions, Is.Empty);
+                _session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
+                _transactionPool.DidNotReceive().SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
+            }
+        }
+
+        [Test]
+        public async Task Cancellation_before_second_frame_hash_continues_before_submitting([Values] bool firstIsFrame, [Values] bool reject)
+        {
+            (DeferredBackgroundTaskScheduler scheduler, CapturingSerializer<TransactionsMessage> serializer) = DeferBroadcasts();
+            using TransactionsMessage message = new(new ArrayPoolList<MempoolTransaction>(2)
+            {
+                firstIsFrame ? FrameTxTestFrames.FrameTx(FrameTxTestFrames.SelfVerify()) : Build.A.Transaction.SignedAndResolved().TestObject,
+                FrameTxTestFrames.FrameTx(FrameTxTestFrames.Execution())
+            });
+            HandleZeroMessage(message, Eth62MessageCode.Transactions);
+            IOwnedReadOnlyList<MempoolTransaction> pending = serializer.Decoded.Transactions;
+            Transaction first = pending[0].Transaction;
+            Transaction second = pending[1].Transaction;
+            using CancellationTokenSource cancellation = new();
+            int closingChecks = 0;
+            _session.IsClosing.Returns(_ =>
+            {
+                if (firstIsFrame ? first.FullHash is not null : ++closingChecks == 3) cancellation.Cancel();
+                return false;
+            });
+            scheduler.Reject = reject;
+            await scheduler.RunNext(cancellation.Token);
+
+            Assert.That(scheduler.SchedulingAttempts, Is.EqualTo(2));
+            _transactionPool.DidNotReceive().SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
+            if (!reject)
+            {
+                Assert.That(first.Hash, Is.Not.Null);
+                AssertPendingFrame(pending, 1);
+                await scheduler.RunNext(CancellationToken.None);
+                _transactionPool.Received(1).SubmitTx(Arg.Is<MempoolTransaction>(tx =>
+                    tx.Transaction == first && tx.Hash != null), Arg.Any<TxHandlingOptions>());
+                _transactionPool.Received(1).SubmitTx(Arg.Is<MempoolTransaction>(tx =>
+                    tx.Transaction == second && tx.Hash != null && tx.Transaction.FullHash != null), Arg.Any<TxHandlingOptions>());
+            }
+            Assert.That(pending, Is.Empty);
+        }
+
+        [Test]
+        public async Task Frame_hashing_yields_the_worker_after_its_time_slice([Values] bool reject)
+        {
+            (DeferredBackgroundTaskScheduler scheduler, CapturingSerializer<TransactionsMessage> serializer) = DeferBroadcasts();
+            using TransactionsMessage message = new(new ArrayPoolList<MempoolTransaction>(2)
+            {
+                FrameTxTestFrames.FrameTx(FrameTxTestFrames.SelfVerify()),
+                FrameTxTestFrames.FrameTx(FrameTxTestFrames.Execution())
+            });
+            HandleZeroMessage(message, Eth62MessageCode.Transactions);
+            IOwnedReadOnlyList<MempoolTransaction> pending = serializer.Decoded.Transactions;
+            Transaction first = pending[0].Transaction;
+            Transaction second = pending[1].Transaction;
+            _session.IsClosing.Returns(_ =>
+            {
+                Thread.Sleep(120);
+                return false;
+            });
+            scheduler.Reject = reject;
+
+            await scheduler.RunNext(CancellationToken.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(scheduler.SchedulingAttempts, Is.EqualTo(2));
+                Assert.That(first.FullHash, reject ? Is.Null : Is.Not.Null);
+                Assert.That(second.FullHash, Is.Null);
+                _transactionPool.DidNotReceive().SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
+            }
+
+            _session.IsClosing.Returns(false);
+            if (!reject)
+            {
+                scheduler.Reject = false;
+                await scheduler.RunNext(CancellationToken.None);
+                _transactionPool.Received(1).SubmitTx(Arg.Is<MempoolTransaction>(tx =>
+                    tx.Transaction == second && tx.Transaction.FullHash != null), Arg.Any<TxHandlingOptions>());
+            }
+
+            Assert.That(pending, Is.Empty);
+        }
+
+        public enum FrameContinuation { Submit, Cancel, Reject }
+
+        [Test]
+        public Task Cancellation_after_frame_hashing_before_submission([Values] FrameContinuation continuation)
+        {
+            FrameHashCancellation scenario = new();
+            _svc = Build.A.SerializationService().WithEth().With(scenario.Serializer).TestObject;
+            UseBackgroundScheduler(scenario.Scheduler);
+            HandleIncomingStatusMessage();
+            return scenario.Verify(_session, _transactionPool, message => HandleZeroMessage(message, Eth62MessageCode.Transactions), continuation);
+        }
+
+        internal sealed class FrameHashCancellation
+        {
+            public DeferredBackgroundTaskScheduler Scheduler { get; } = new() { Defer = true, QueueCapacity = 16 };
+            public CapturingSerializer<TransactionsMessage> Serializer { get; } = new(new TransactionsMessageSerializer());
+
+            public async Task Verify(ISession session, ITxPool pool, Action<TransactionsMessage> broadcast, FrameContinuation continuation)
+            {
+                using TransactionsMessage message = new(new ArrayPoolList<MempoolTransaction>(2)
+                {
+                    FrameTxTestFrames.FrameTx(FrameTxTestFrames.SelfVerify()),
+                    FrameTxTestFrames.FrameTx(FrameTxTestFrames.Execution())
+                });
+                broadcast(message);
+                IOwnedReadOnlyList<MempoolTransaction> pending = Serializer.Decoded.Transactions;
+                Transaction[] expected = continuation == FrameContinuation.Submit ? [pending[0].Transaction, pending[1].Transaction] : [];
+                List<Transaction> submitted = [];
+                pool.SubmitTx(Arg.Do<MempoolTransaction>(tx => submitted.Add(tx.Transaction)), Arg.Any<TxHandlingOptions>())
+                    .Returns(AcceptTxResult.Accepted);
+                Transaction last = pending[1].Transaction;
+                using CancellationTokenSource cancellation = new();
+                int checksAfterLastHash = 0;
+                session.IsClosing.Returns(_ =>
+                {
+                    if (!cancellation.IsCancellationRequested && last.FullHash is not null && ++checksAfterLastHash == 2) cancellation.Cancel();
+                    return false;
+                });
+                Scheduler.Reject = continuation == FrameContinuation.Reject;
+                await Scheduler.RunNext(cancellation.Token);
+
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(Scheduler.SchedulingAttempts, Is.EqualTo(2));
+                    Assert.That(submitted, Is.Empty);
+                }
+                session.IsClosing.Returns(false);
+                if (!Scheduler.Reject)
+                {
+                    Assert.That(pending, Has.Count.EqualTo(2));
+                    await Scheduler.RunNext(new CancellationToken(continuation == FrameContinuation.Cancel));
+                }
+
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(Scheduler.SchedulingAttempts, Is.EqualTo(2));
+                    Assert.That(pending, Is.Empty);
+                    Assert.That(submitted, Is.EqualTo(expected));
+                }
+
+                Scheduler.Reject = false;
+                broadcast(message);
+                Assert.That(Scheduler.SchedulingAttempts, Is.EqualTo(3), "the peer's only work reservation must be available again");
+                await Scheduler.RunNext(new CancellationToken(true));
+            }
         }
 
         /// <summary>Decodes transaction messages as usual, attaching a witness to every transaction it decodes.</summary>

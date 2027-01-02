@@ -21,6 +21,7 @@ namespace Nethermind.State.Proofs;
 /// </summary>
 public sealed partial class ReceiptTrie : PatriciaTrie<TxReceipt>
 {
+    private const int FrameLeafLength = 1 + FrameTxSsz.RootLength;
     private readonly IRlpDecoder<TxReceipt> _decoder;
     /// <inheritdoc/>
     /// <param name="receipts">The transaction receipts to build the trie of.</param>
@@ -45,7 +46,16 @@ public sealed partial class ReceiptTrie : PatriciaTrie<TxReceipt>
 
         foreach (TxReceipt receipt in receipts)
         {
-            CappedArray<byte> buffer = _decoder.EncodeToCappedArray(receipt, rlpBehaviors: behavior, bufferPool: _bufferPool);
+            CappedArray<byte> buffer;
+            if (receipt?.TxType == TxType.FrameTx)
+            {
+                buffer = _bufferPool.SafeRent(FrameLeafLength);
+                WriteFrameLeaf(receipt, buffer.AsSpan());
+            }
+            else
+            {
+                buffer = _decoder.EncodeToCappedArray(receipt, rlpBehaviors: behavior, bufferPool: _bufferPool);
+            }
             CappedArray<byte> keyBuffer = Rlp.EncodeToCappedArray(key, _bufferPool);
             key++;
 
@@ -54,6 +64,12 @@ public sealed partial class ReceiptTrie : PatriciaTrie<TxReceipt>
     }
 
     protected override void Initialize(ReadOnlySpan<TxReceipt> list) => throw new NotSupportedException();
+
+    private static void WriteFrameLeaf(TxReceipt receipt, Span<byte> leaf)
+    {
+        leaf[0] = (byte)TxType.FrameTx;
+        FrameTxSsz.WriteReceiptRoot(receipt, leaf[1..]);
+    }
 
     public static Hash256 CalculateRoot(IReceiptSpec receiptSpec, ReadOnlySpan<TxReceipt> txReceipts, IRlpDecoder<TxReceipt> decoder)
     {
@@ -233,7 +249,20 @@ public sealed partial class ReceiptTrie : PatriciaTrie<TxReceipt>
         public IndexedTrieRoot.LeafBatching Batching => IndexedTrieRoot.LeafBatching.MultiBlock;
         public void PreparePositions(ReadOnlySpan<TxReceipt> items, int start, int end) { }
         public ReadOnlySpan<byte> GetEncodedValue(TxReceipt item) => default;
-        public int GetLength(TxReceipt item) => decoder.GetLength(item, behavior);
-        public void Encode(ref RlpWriter writer, TxReceipt item) => decoder.Encode(ref writer, item, behavior);
+        public int GetLength(TxReceipt item) => item?.TxType == TxType.FrameTx ? FrameLeafLength : decoder.GetLength(item, behavior);
+        public void Encode(ref RlpWriter writer, TxReceipt item)
+        {
+            if (item is null)
+            {
+                writer.EncodeNullObject();
+            }
+            else if (item.TxType == TxType.FrameTx)
+            {
+                Span<byte> leaf = stackalloc byte[FrameLeafLength];
+                WriteFrameLeaf(item, leaf);
+                writer.WriteEncoded(leaf);
+            }
+            else decoder.Encode(ref writer, item, behavior);
+        }
     }
 }

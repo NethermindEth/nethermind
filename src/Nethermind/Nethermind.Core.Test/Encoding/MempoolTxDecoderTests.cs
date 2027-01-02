@@ -48,16 +48,23 @@ public partial class MempoolTxDecoderTests
             if (mempoolTx.Transaction.Type == TxType.FrameTx && (rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0)
             {
                 Assert.That(decoded.Transaction.FrameSigHash, Is.EqualTo(FrameTxSigHash.Compute(decoded.Transaction)));
+                Assert.That(decoded.Transaction.FullHash, Is.EqualTo(FrameTxHash.ComputeFullHash(mempoolTx.Transaction)));
             }
             if (mempoolTx.NetworkWrapper is null)
             {
                 Assert.That(encoded, Is.EqualTo(canonical));
             }
-            if (mempoolTx.Transaction.Type == TxType.FrameTx && mempoolTx.NetworkWrapper is null && (rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0)
-            {
-                Assert.That(decoded.Transaction.FullHash, Is.EqualTo(FrameTxHash.ComputeFullHash(decoded.Transaction)));
-            }
         }
+    }
+
+    [Test]
+    public void Frame_without_sidecar_keeps_the_ssz_payload_hash()
+    {
+        byte[] encoded = Bytes.FromHexString(FrameTxSszTests.NoProofsTransaction);
+        MempoolTransaction decoded = _decoder.DecodeCompleteNotNull(encoded, RlpBehaviors.SkipTypedWrapping);
+
+        Hash256 expected = new(Bytes.FromHexString(FrameTxSszTests.NoProofsRoot).AsSpan(0, Hash256.Size));
+        Assert.That(decoded.Transaction.FullHash, Is.EqualTo(expected));
     }
 
     [TestCaseSource(nameof(ShardBlobTxTests))]

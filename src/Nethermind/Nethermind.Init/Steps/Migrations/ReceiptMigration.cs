@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
@@ -9,6 +10,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.FlatFiles;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -183,7 +185,14 @@ namespace Nethermind.Init.Steps.Migrations
                     ? new MigrationPointerTracker(_migrationStore, to, parallelism)
                     : null;
 
-                GetBlockBodiesForMigration(from, to, pointerTracker, token)
+                // A migration can skip missing data and still advance its schema pointer. The transaction
+                // index needs an unbroken range, and only an unlimited index is safe from concurrent pruning.
+                ulong floor = _migrationStore.LowestIndexedTxBlockNumber;
+                ReindexedRange? rebuilt = _receiptConfig.TxLookupLimit is null or 0 && from < floor && to >= floor - 1
+                    ? new ReindexedRange(from, floor)
+                    : null;
+
+                GetBlockBodiesForMigration(from, to, pointerTracker, rebuilt, token)
                     .AsParallel().WithDegreeOfParallelism(parallelism).ForAll((item) =>
                 {
                     (ulong blockNum, Hash256 blockHash) = item;
@@ -192,20 +201,18 @@ namespace Nethermind.Init.Steps.Migrations
                     if (storedBlock is null)
                     {
                         Interlocked.Increment(ref missingBlockBodies);
+                        rebuilt?.ReportGap(blockNum);
                         if (_logger.IsDebug) _logger.Debug($"Block {blockNum} not found. Logs will not be searchable for this block.");
                         pointerTracker?.ReportCompleted(blockNum);
                         return;
                     }
 
-                    bool migrationCompleted = MigrateBlock(storedBlock);
-                    if (migrationCompleted)
-                    {
-                        pointerTracker?.ReportCompleted(blockNum);
-                    }
-                    else
-                    {
-                        pointerTracker?.ReportIncomplete(blockNum);
-                    }
+                    MigrationResult result = MigrateBlock(storedBlock);
+                    // A rewind can replace the selected block while its receipts are being read.
+                    if (rebuilt is not null && (result != MigrationResult.Indexed || !_blockTree.IsMainChain(storedBlock.Header)))
+                        rebuilt.ReportGap(blockNum);
+                    if (result == MigrationResult.Incomplete) pointerTracker?.ReportIncomplete(blockNum);
+                    else pointerTracker?.ReportCompleted(blockNum);
                 });
 
                 if (missingBlockBodies > 0 && _logger.IsWarn)
@@ -221,6 +228,8 @@ namespace Nethermind.Init.Steps.Migrations
                     _txIndexDb.Compact();
                     if (_logger.IsInfo) _logger.Info("Compacting receipts block database");
                     _receiptsBlockDb.Compact();
+                    if (rebuilt is not null && !token.IsCancellationRequested)
+                        _migrationStore.RecordReindexedRange(rebuilt.Start, floor);
                 }
             }
             finally
@@ -235,7 +244,20 @@ namespace Nethermind.Init.Steps.Migrations
             }
         }
 
-        IEnumerable<(ulong, Hash256)> GetBlockBodiesForMigration(ulong from, ulong to, MigrationPointerTracker? pointerTracker, CancellationToken token)
+        // Workers finish out of order. Only the highest gap below the old floor limits the restored range.
+        private sealed class ReindexedRange(ulong from, ulong floor)
+        {
+            private readonly Lock _lock = new();
+            public ulong Start { get; private set; } = from;
+
+            public void ReportGap(ulong number)
+            {
+                if (number >= floor) return;
+                lock (_lock) Start = Math.Max(Start, number + 1);
+            }
+        }
+
+        private IEnumerable<(ulong, Hash256)> GetBlockBodiesForMigration(ulong from, ulong to, MigrationPointerTracker? pointerTracker, ReindexedRange? rebuilt, CancellationToken token)
         {
             bool TryGetMainChainBlockHashFromLevel(ulong number, out Hash256? blockHash, out bool incomplete)
             {
@@ -288,13 +310,11 @@ namespace Nethermind.Init.Steps.Migrations
                     {
                         yield return (i, blockHash!);
                     }
-                    else if (incomplete)
-                    {
-                        pointerTracker?.ReportIncomplete(i);
-                    }
                     else
                     {
-                        pointerTracker?.ReportCompleted(i);
+                        rebuilt?.ReportGap(i);
+                        if (incomplete) pointerTracker?.ReportIncomplete(i);
+                        else pointerTracker?.ReportCompleted(i);
                     }
 
                     if (i == from)
@@ -305,32 +325,45 @@ namespace Nethermind.Init.Steps.Migrations
             }
         }
 
-        private bool MigrateBlock(Block block)
+        private enum MigrationResult { Indexed, Skipped, Incomplete }
+
+        private MigrationResult MigrateBlock(Block block)
         {
             Hash256 blockHash = block.Hash
                 ?? throw new InvalidDataException($"Cannot migrate receipts for block {block.Number} without a block hash.");
             TxReceipt?[] receipts = _migrationStore.GetForMigration(block.Number, blockHash);
-            if (receipts.Length == 0) return true;
+            // A reorg during the read may have moved these transactions. Neither overwrite nor delete their new entries.
+            if (!_blockTree.IsMainChain(block.Header)) return MigrationResult.Incomplete;
+
+            if (receipts.Length == 0)
+            {
+                // Receipts in the flat file store are already in their final form, but the index policy still applies to them.
+                if (block.Transactions.Length == 0) return MigrationResult.Indexed;
+                if (!_migrationStore.HasBlock(block.Number, blockHash)) return MigrationResult.Skipped;
+
+                Hash256[] hashes = block.Transactions.Select(static tx => tx.Hash!).ToArray();
+                return MigrateTransactionIndex(block.Number, hashes, _migrationStore.EnsureCanonical(block));
+            }
 
             if (receipts.Length != block.Transactions.Length)
             {
                 if (_logger.IsWarn)
                     _logger.Warn($"Block {block.ToString(Block.Format.FullHashAndNumber)} has {receipts.Length} receipts for {block.Transactions.Length} transactions; leaving its legacy receipt data unchanged.");
-                return false;
+                return MigrationResult.Incomplete;
             }
 
             if (!TryGetCompleteReceipts(receipts, out TxReceipt[]? completeReceipts, out int missingCount))
             {
                 if (_logger.IsWarn)
                     _logger.Warn($"Block {block.ToString(Block.Format.FullHashAndNumber)} is missing {missingCount} of {receipts.Length} receipts; leaving its legacy receipt data unchanged.");
-                return false;
+                return MigrationResult.Incomplete;
             }
 
             if (_recovery.TryRecover(block, completeReceipts, forceRecoverSender: true) == ReceiptsRecoveryResult.Fail)
             {
                 if (_logger.IsWarn)
                     _logger.Warn($"Could not recover receipt metadata for block {block.ToString(Block.Format.FullHashAndNumber)}; leaving its legacy receipt data unchanged.");
-                return false;
+                return MigrationResult.Incomplete;
             }
 
             Hash256[] transactionHashes = new Hash256[completeReceipts.Length];
@@ -340,46 +373,29 @@ namespace Nethermind.Init.Steps.Migrations
                 {
                     if (_logger.IsWarn)
                         _logger.Warn($"Receipt {i} for block {block.ToString(Block.Format.FullHashAndNumber)} has no transaction hash after recovery; leaving its legacy receipt data unchanged.");
-                    return false;
+                    return MigrationResult.Incomplete;
                 }
 
                 transactionHashes[i] = transactionHash;
             }
 
-            _migrationStore.InsertForMigration(block, completeReceipts);
-
-            // It used to be that the tx index is stored in the default column so we are moving it into transactions column
-            {
-                using IWriteBatch writeBatch = _receiptsDb.StartWriteBatch().GetColumnBatch(ReceiptsColumns.Default);
-                for (int i = 0; i < transactionHashes.Length; i++)
-                {
-                    writeBatch[transactionHashes[i].Bytes] = null;
-                }
-            }
+            bool indexed = _migrationStore.InsertForMigration(block, completeReceipts);
+            MigrationResult result = MigrateTransactionIndex(block.Number, transactionHashes, indexed);
 
             // Receipts are now prefixed with block number.
             _receiptsBlockDb.Delete(blockHash);
+            return result;
+        }
 
-            // Guarded: block.Number can transiently exceed head during reorgs.
-            ulong? headNumber = _blockTree.Head?.Number;
-            bool txIndexExpired = _receiptConfig.TxLookupLimit > 0ul
-                                  && headNumber is ulong h
-                                  && h > block.Number
-                                  && h - block.Number > _receiptConfig.TxLookupLimit.Value;
-            bool neverIndexTx = _receiptConfig.TxLookupLimit == ulong.MaxValue;
-            if (neverIndexTx || txIndexExpired)
-            {
-                if (!_migrationStore.TryDeleteTransactionIndexForMigration(transactionHashes))
-                {
-                    using IWriteBatch writeBatch = _txIndexDb.StartWriteBatch();
-                    foreach (Hash256 txHash in transactionHashes)
-                    {
-                        writeBatch[txHash.Bytes] = null;
-                    }
-                }
-            }
+        private MigrationResult MigrateTransactionIndex(ulong blockNumber, Hash256[] transactionHashes, bool indexed)
+        {
+            // Use the storage decision, not a second snapshot of the head. A refusal must be recorded
+            // before dropping the legacy entry, which may be the only way to find this transaction.
+            if (!indexed) _migrationStore.DeleteTransactionIndexForMigration(blockNumber, transactionHashes);
 
-            return true;
+            using IWriteBatch writeBatch = _receiptsDb.StartWriteBatch().GetColumnBatch(ReceiptsColumns.Default);
+            foreach (Hash256 hash in transactionHashes) writeBatch[hash.Bytes] = null;
+            return indexed ? MigrationResult.Indexed : MigrationResult.Skipped;
         }
 
         private static bool TryGetCompleteReceipts(
@@ -416,7 +432,7 @@ namespace Nethermind.Init.Steps.Migrations
 
             if (_migrationStore.MigratedBlockNumber == ulong.MaxValue) return;
             ulong blockNumber = _blockTree.Head?.Number ?? 0UL;
-            while (blockNumber > 0)
+            while ((blockNumber = SkipBlocksNotInDatabase(blockNumber)) > 0)
             {
                 ChainLevelInfo? level = _chainLevelInfoRepository.LoadLevel(blockNumber);
                 BlockInfo? firstBlockInfo = level?.BlockInfos.FirstOrDefault();
@@ -437,6 +453,22 @@ namespace Nethermind.Init.Steps.Migrations
 
                 blockNumber--;
             }
+        }
+
+        /// <summary>The highest block number up to <paramref name="blockNumber"/> that may have receipts in the database.</summary>
+        /// <remarks>Receipts in the flat file store are not migrated, and there can be millions of blocks of them in a row.</remarks>
+        private ulong SkipBlocksNotInDatabase(ulong blockNumber)
+        {
+            if (_receiptsBlockDb is not ISortedKeyValueStore sortedDb) return blockNumber;
+            // Old versions stored receipts under the bare block hash, which does not tell the number. Those keys are the last ones.
+            if (sortedDb.LastKey?.Length == Hash256.Size) return blockNumber;
+
+            Span<byte> from = stackalloc byte[TieredBlockDataStore.KeyLength];
+            Span<byte> to = stackalloc byte[TieredBlockDataStore.KeyLength];
+            KeyValueStoreExtensions.GetBlockNumPrefixedKey(0, default, from);
+            KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumber + 1, default, to);
+            using ISortedView view = sortedDb.GetViewBetween(from, to);
+            return view.StartBefore(to) ? BinaryPrimitives.ReadUInt64BigEndian(view.CurrentKey) : 0;
         }
 
         private bool IsMigrationNeeded(ulong blockNumber, Hash256 blockHash, TxReceipt[] receipts)

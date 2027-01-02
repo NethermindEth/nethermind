@@ -5,7 +5,7 @@ using System.Text.Json;
 
 internal class Program
 {
-    private static void Main(string[] args)
+    private static int Main(string[] args)
     {
         Option<string> firstFileOption = new("--first-file", "-f")
         {
@@ -39,7 +39,7 @@ internal class Program
                 : 2;
         });
 
-        rootCommand.Parse(args).Invoke();
+        return rootCommand.Parse(args).Invoke();
     }
 
     private static bool ParseTests(string firstFile, string secondFile)

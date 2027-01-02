@@ -3,6 +3,9 @@
 
 using System;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
+using System.Runtime.Intrinsics.X86;
 using System.Threading;
 
 namespace Nethermind.Core.Caching;
@@ -204,5 +207,94 @@ internal static class SeqlockHeader
         if (c == a) c = (a + 3) & 0x7;
 
         return (a, b, c);
+    }
+
+    /// <summary>
+    /// Returns an 8-bit mask with bit <c>i</c> set when <c>(setHeaders[i] &amp; tagMask) == expectedTag</c>.
+    /// Caller must verify each matched way with an acquire-ordered seqlock read.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static uint FindMatchingWaysX86(ref long setHeaders, long expectedTag, long tagMask)
+    {
+        if (Avx512F.IsSupported)
+        {
+            Vector512<long> headers = Vector512.LoadUnsafe(ref setHeaders);
+            return (uint)Vector512.Equals(headers & Vector512.Create(tagMask), Vector512.Create(expectedTag))
+                .ExtractMostSignificantBits();
+        }
+
+        Vector256<long> maskVec = Vector256.Create(tagMask);
+        Vector256<long> expectedVec = Vector256.Create(expectedTag);
+        uint lo = Vector256.Equals(Vector256.LoadUnsafe(ref setHeaders) & maskVec, expectedVec)
+            .ExtractMostSignificantBits();
+        uint hi = Vector256.Equals(Vector256.LoadUnsafe(ref setHeaders, 4) & maskVec, expectedVec)
+            .ExtractMostSignificantBits();
+        return lo | (hi << 4);
+    }
+
+    /// <summary>
+    /// Returns a 64-bit byte mask whose byte <c>i</c> is <c>0xFF</c> when <c>(setHeaders[i] &amp; tagMask) == expectedTag</c>
+    /// and <c>0x00</c> otherwise. Caller must verify each matched way with an acquire-ordered seqlock read.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static ulong FindMatchingWaysArm64(ref long setHeaders, long expectedTag, long tagMask)
+    {
+        Vector128<long> maskVec = Vector128.Create(tagMask);
+        Vector128<long> expectedVec = Vector128.Create(expectedTag);
+        Vector128<long> e0 = Vector128.Equals(Vector128.LoadUnsafe(ref setHeaders) & maskVec, expectedVec);
+        Vector128<long> e1 = Vector128.Equals(Vector128.LoadUnsafe(ref setHeaders, 2) & maskVec, expectedVec);
+        Vector128<long> e2 = Vector128.Equals(Vector128.LoadUnsafe(ref setHeaders, 4) & maskVec, expectedVec);
+        Vector128<long> e3 = Vector128.Equals(Vector128.LoadUnsafe(ref setHeaders, 6) & maskVec, expectedVec);
+        return Pack8LaneMasksArm64(e0, e1, e2, e3);
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="ticker"/> is strictly newer than every other ticker in the 8-way set.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool IsNewestInSet(ref long setTickers, int way, long ticker)
+    {
+        if (Avx512F.IsSupported)
+        {
+            uint olderMask = (uint)Vector512.GreaterThan(Vector512.Create(ticker), Vector512.LoadUnsafe(ref setTickers))
+                .ExtractMostSignificantBits();
+            return (olderMask | (1u << way)) == 0xFFu;
+        }
+
+        if (Avx2.IsSupported)
+        {
+            Vector256<long> vTicker = Vector256.Create(ticker);
+            uint lo = Vector256.GreaterThan(vTicker, Vector256.LoadUnsafe(ref setTickers))
+                .ExtractMostSignificantBits();
+            uint hi = Vector256.GreaterThan(vTicker, Vector256.LoadUnsafe(ref setTickers, 4))
+                .ExtractMostSignificantBits();
+            return (lo | (hi << 4) | (1u << way)) == 0xFFu;
+        }
+
+        if (AdvSimd.Arm64.IsSupported)
+        {
+            Vector128<long> vTicker = Vector128.Create(ticker);
+            Vector128<long> c0 = Vector128.GreaterThan(vTicker, Vector128.LoadUnsafe(ref setTickers));
+            Vector128<long> c1 = Vector128.GreaterThan(vTicker, Vector128.LoadUnsafe(ref setTickers, 2));
+            Vector128<long> c2 = Vector128.GreaterThan(vTicker, Vector128.LoadUnsafe(ref setTickers, 4));
+            Vector128<long> c3 = Vector128.GreaterThan(vTicker, Vector128.LoadUnsafe(ref setTickers, 6));
+            return (Pack8LaneMasksArm64(c0, c1, c2, c3) | (0xFFUL << (way << 3))) == ulong.MaxValue;
+        }
+
+        for (int j = 0; j < 8; j++)
+        {
+            if (j != way && Unsafe.Add(ref setTickers, j) >= ticker) return false;
+        }
+
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong Pack8LaneMasksArm64(Vector128<long> v0, Vector128<long> v1, Vector128<long> v2, Vector128<long> v3)
+    {
+        Vector128<uint> p01 = AdvSimd.Arm64.UnzipEven(v0.AsUInt32(), v1.AsUInt32());
+        Vector128<uint> p23 = AdvSimd.Arm64.UnzipEven(v2.AsUInt32(), v3.AsUInt32());
+        Vector128<ushort> all16 = AdvSimd.Arm64.UnzipEven(p01.AsUInt16(), p23.AsUInt16());
+        return AdvSimd.Arm64.UnzipEven(all16.AsByte(), all16.AsByte()).AsUInt64().ToScalar();
     }
 }

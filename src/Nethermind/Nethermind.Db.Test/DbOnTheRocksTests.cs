@@ -1961,6 +1961,36 @@ namespace Nethermind.Db.Test
         }
 
         [Test]
+        public void RemoveRange_HidesTheRangeFromCeilingSeeks([Values] bool flushRows, [Values] bool flushRemoval, [Values] bool seekBeforeRemoval)
+        {
+            // Auto-compaction off, as a removal that is never compacted with the rows it covers must hide them too.
+            IDbConfig config = new DbConfig { AdditionalRocksDbOptions = "disable_auto_compactions=true;" };
+            using DbOnTheRocks db = TestRocksDbFactory.OpenDb(DbPath, GetRocksDbSettings(DbPath, "Blocks"), config, _rocksdbConfigFactory, LimboLogs.Instance);
+
+            db.PutSpan([5], [5], WriteFlags.None);
+            if (flushRows) db.Flush();
+            if (seekBeforeRemoval) Assert.That(TryGetCeiling(out byte before) ? before : -1, Is.EqualTo(5));
+            db.RemoveRange([0], [7]);
+            if (flushRemoval) db.Flush();
+            db.PutSpan([8], [8], WriteFlags.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(GetValue(db, [5]), Is.Null);
+                Assert.That(TryGetCeiling(out byte after) ? after : -1, Is.EqualTo(8), "the seek must skip the removed key");
+            }
+
+            bool TryGetCeiling(out byte found)
+            {
+                Span<byte> key = stackalloc byte[1];
+                Span<byte> value = stackalloc byte[1];
+                bool any = ((ISortedKeyValueStore)db).TryGetCeiling([4], [9], key, out _, value, out _);
+                found = key[0];
+                return any;
+            }
+        }
+
+        [Test]
         public void RemoveRange_OnBlockNumberPrefixedKeys_TakesEveryHashAtEveryHeightInRange()
         {
             IDbConfig config = new DbConfig();
@@ -2481,6 +2511,23 @@ namespace Nethermind.Db.Test
         }
 
         [Test]
+        public void CompactReclaimingBlobFiles_RunsOneRewriteAtATime()
+        {
+            using RocksDbInstance instance = OpenBlocksInstance(new DbConfig(), out IRocksDbConfig tableConfig);
+            using SecondRewriteDbOnTheRocks db = new(instance, tableConfig, LimboLogs.Instance);
+            db.Tune(ITunableDb.TuneType.EnableBlobFiles);
+            SeedBlobValues(db, 100);
+
+            bool completed = db.CompactReclaimingBlobFiles();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(completed, Is.True);
+                Assert.That(db.SecondRewrite!.Result, Is.True);
+                Assert.That(db.Overlapped, Is.False, "the first rewrite to end would restore the options under the other one");
+            }
+        }
+
+        [Test]
         public void CompactReclaimingBlobFiles_WithholdsAnyBlobOptionUntilTheRewriteEnds()
         {
             using RocksDbInstance instance = OpenBlocksInstance(new DbConfig(), out IRocksDbConfig tableConfig);
@@ -2609,7 +2656,7 @@ namespace Nethermind.Db.Test
 
             TestSpecProvider specProvider = new(Byzantium.Instance);
             ReceiptsRecovery recovery = new(new EthereumEcdsa(specProvider.ChainId), specProvider);
-            PersistentReceiptStorage Open(IColumnsDb<ReceiptsColumns> db) => new(db, specProvider, recovery, Substitute.For<IBlockTree>(), Substitute.For<IBlockStore>(), new ReceiptConfig(), logManager: LimboLogs.Instance);
+            PersistentReceiptStorage Open(IColumnsDb<ReceiptsColumns> db) => new(db, TestTieredBlockDataStore.DatabaseOnly(db.GetColumnDb(ReceiptsColumns.Blocks)), specProvider, recovery, Substitute.For<IBlockTree>(), Substitute.For<IBlockStore>(), new ReceiptConfig(), logManager: LimboLogs.Instance);
 
             Block retained = Build.A.Block.WithNumber(200).WithTransactions(Build.A.Transaction.SignedAndResolved().TestObject).WithReceiptsRoot(TestItem.KeccakA).TestObject;
             Open(receiptsDb).Insert(retained, [Build.A.Receipt.WithCalculatedBloom().TestObject], ensureCanonical: false);
@@ -3841,6 +3888,31 @@ namespace Nethermind.Db.Test
 
             _failed = true;
             throw new RocksDbException("simulated failure to persist the options");
+        }
+    }
+
+    // Starts a second rewrite in the middle of the first one.
+    class SecondRewriteDbOnTheRocks(RocksDbInstance instance, IRocksDbConfig config, ILogManager logManager) : DbOnTheRocks(instance, null, "Blocks", config, logManager)
+    {
+        private int _running;
+        private bool _started;
+
+        public Task<bool>? SecondRewrite { get; private set; }
+        public bool Overlapped { get; private set; }
+
+        internal override void CompactOpenRange(IColumnFamilyHandle? cf, bool forceBottommost)
+        {
+            if (Interlocked.Increment(ref _running) > 1) Overlapped = true;
+            if (!_started)
+            {
+                _started = true;
+                SecondRewrite = Task.Run(CompactReclaimingBlobFiles);
+                // It has started long before this ends, and must still be waiting.
+                SecondRewrite.Wait(TimeSpan.FromMilliseconds(300));
+            }
+
+            base.CompactOpenRange(cf, forceBottommost);
+            Interlocked.Decrement(ref _running);
         }
     }
 

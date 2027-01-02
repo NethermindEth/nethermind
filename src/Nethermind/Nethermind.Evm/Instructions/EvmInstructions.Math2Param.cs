@@ -2,11 +2,14 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
+using System.Runtime.Intrinsics.X86;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Evm.GasPolicy;
 using static System.Runtime.CompilerServices.Unsafe;
-using static Nethermind.Evm.VirtualMachineStatics;
 
 namespace Nethermind.Evm;
 
@@ -57,6 +60,35 @@ public static partial class EvmInstructions
         if (!TGasPolicy.UpdateGas<TOpMath>(ref gas)) return EvmExceptionType.OutOfGas;
 
         return Math2ParamCore<TOpMath, TTracingInst, OnFlag>(ref stack);
+    }
+
+    /// <summary>Executes MUL and adds the product directly to the accumulator of a following ADD.</summary>
+    /// <remarks>
+    /// Dispatch must charge MUL and check for two operands. If a following ADD has no
+    /// accumulator or not enough gas, the product is stored and ordinary dispatch executes ADD.
+    /// </remarks>
+    [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void MultiplyAndAdd(ref EvmStack stack, ref ulong gas, ref nint pc, ref nint opCodeCount)
+    {
+        ref byte slot = ref stack.Pop1Peek32BytesUnchecked();
+        ref UInt256 factor = ref As<byte, UInt256>(ref slot);
+        ref UInt256 source = ref Add(ref factor, 1);
+        UInt256.Multiply(in source, in factor, out UInt256 product);
+        if ((Instruction)Add(ref stack.Code, pc) == Instruction.ADD && stack.Head >= 2 && gas >= GasCost<OpAdd>())
+        {
+            ref UInt256 accumulator = ref As<byte, UInt256>(ref stack.Pop1Peek32BytesUnchecked());
+            UInt256.Add(in accumulator, in product, out accumulator);
+            gas -= GasCost<OpAdd>();
+            pc++;
+            opCodeCount++;
+        }
+        else
+        {
+            EvmStack.WriteUInt256ToSlot(ref slot, in product);
+        }
+
+        static ulong GasCost<TOp>() where TOp : struct, IGasCost => TOp.GasCost;
     }
 
     /// <summary>Gas-free body of <see cref="InstructionMath2Param{TGasPolicy, TOpMath, TTracingInst}"/>.</summary>
@@ -132,13 +164,13 @@ public static partial class EvmInstructions
             difference = minuendPart - Add(ref subtrahend, 1);
             ulong withoutBorrow = difference;
             difference -= borrow;
-            borrow = (withoutBorrow > minuendPart ? 1UL : 0UL) | (difference > withoutBorrow ? 1UL : 0UL);
+            borrow = (withoutBorrow > minuendPart ? 1U : 0U) | (difference > withoutBorrow ? 1U : 0U);
             Add(ref subtrahend, 1) = difference;
             minuendPart = Add(ref minuend, 2);
             difference = minuendPart - Add(ref subtrahend, 2);
             withoutBorrow = difference;
             difference -= borrow;
-            borrow = (withoutBorrow > minuendPart ? 1UL : 0UL) | (difference > withoutBorrow ? 1UL : 0UL);
+            borrow = (withoutBorrow > minuendPart ? 1U : 0U) | (difference > withoutBorrow ? 1U : 0U);
             Add(ref subtrahend, 2) = difference;
             Add(ref subtrahend, 3) = Add(ref minuend, 3) - Add(ref subtrahend, 3) - borrow;
             if (TTracingInst.IsActive) stack.ReportPushWord(ref subtractTopRef);
@@ -154,9 +186,9 @@ public static partial class EvmInstructions
             ref byte rawTopRef = ref stack.Pop1Peek32BytesUnchecked();
 
             ref ulong resultParts = ref As<byte, ulong>(ref rawTopRef);
-            bool comparison = CompareScalar<TOpMath>(
+            bool comparison = CompareWords<TOpMath>(
                 ref Add(ref resultParts, EvmStack.WordSize / sizeof(ulong)), ref resultParts);
-            WriteSmallWordToSlot(ref rawTopRef, comparison ? 1UL : 0UL);
+            EvmStack.WriteSmallWordToSlot(ref rawTopRef, comparison ? 1UL : 0UL);
 
             if (TTracingInst.IsActive) stack.ReportPushWord(ref rawTopRef);
             return EvmExceptionType.None;
@@ -182,15 +214,55 @@ public static partial class EvmInstructions
     }
 
     /// <remarks>
-    /// Limbs lie in host order, most significant last; the comparison starts from that end and
-    /// stops at the first pair that differs.
+    /// Limbs lie in host order, most significant last. The highest differing limb decides the result.
+    /// In the vector masks, its bit outweighs all lower bits combined.
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool CompareScalar<TOpMath>(ref ulong a, ref ulong b)
+    internal static bool CompareWords<TOpMath>(ref ulong a, ref ulong b)
         where TOpMath : struct, IOpMath2Param
     {
         bool signed = typeof(TOpMath) == typeof(OpSLt) || typeof(TOpMath) == typeof(OpSGt);
         bool lessThan = typeof(TOpMath) == typeof(OpLt) || typeof(TOpMath) == typeof(OpSLt);
+
+        if (Avx2.IsSupported)
+        {
+            Vector256<ulong> left = As<ulong, Vector256<ulong>>(ref a);
+            Vector256<ulong> right = As<ulong, Vector256<ulong>>(ref b);
+            uint lt, gt;
+            if (signed)
+            {
+                // Compare all lanes as signed, biasing the three unsigned limbs.
+                Vector256<long> bias = Vector256.Create(long.MinValue, long.MinValue, long.MinValue, 0L);
+                Vector256<long> x = left.AsInt64() ^ bias;
+                Vector256<long> y = right.AsInt64() ^ bias;
+                lt = Vector256.LessThan(x, y).ExtractMostSignificantBits();
+                gt = Vector256.GreaterThan(x, y).ExtractMostSignificantBits();
+            }
+            else
+            {
+                lt = Vector256.LessThan(left, right).ExtractMostSignificantBits();
+                gt = Vector256.GreaterThan(left, right).ExtractMostSignificantBits();
+            }
+            return lessThan ? lt > gt : gt > lt;
+        }
+
+        if (ArmBase.Arm64.IsSupported)
+        {
+            ulong x0 = a, y0 = b;
+            ulong x1 = Add(ref a, 1), y1 = Add(ref b, 1);
+            ulong x2 = Add(ref a, 2), y2 = Add(ref b, 2);
+            ulong bias = signed ? 1UL << 63 : 0;
+            ulong x3 = Add(ref a, 3) ^ bias, y3 = Add(ref b, 3) ^ bias;
+
+            // Select the highest differing limb. Keeping each side together lets the JIT use CSEL throughout.
+            ulong x = x1 == y1 ? x0 : x1;
+            x = x2 == y2 ? x : x2;
+            x = x3 == y3 ? x : x3;
+            ulong y = x1 == y1 ? y0 : y1;
+            y = x2 == y2 ? y : y2;
+            y = x3 == y3 ? y : y3;
+            return CompareLimb(x, y, lessThan);
+        }
 
         // Limb layout: limb 3 is the most significant and the only one that carries the sign; the
         // rest always compare unsigned.
@@ -275,6 +347,7 @@ public static partial class EvmInstructions
     public struct OpSDiv : IOpMath2Param
     {
         static ulong IGasCost.GasCost => GasCostOf.Low;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void Operation(in UInt256 a, in UInt256 b, out UInt256 result)
         {
             if (b.IsZero)
@@ -282,10 +355,10 @@ public static partial class EvmInstructions
                 // Division by zero: result is zero.
                 result = default;
             }
-            else if (As<UInt256, Int256>(ref AsRef(in b)) == Int256.MinusOne && a == P255)
+            else if (b == UInt256.MaxValue && (a.u0 | a.u1 | a.u2 | (a.u3 ^ (1UL << 63))) == 0)
             {
-                // Special overflow case: when a equals P255 (a specific constant) and divisor is -1.
-                result = P255;
+                // The signed overflow case -2^255 / -1 wraps to the dividend.
+                result = a;
             }
             else
             {
@@ -430,13 +503,53 @@ public static partial class EvmInstructions
 
         if (TTracingInst.IsActive) vm.TraceOperationReady(ExpCost<Eip160>(expSize));
 
-        if (a.IsZero)
+        if (a.IsUint64)
         {
-            return WriteSmallExpResult<TGasPolicy, TTracingInst>(ref topRef, 0UL, in stack, vm);
-        }
-        if (a.IsOne)
-        {
-            return WriteSmallExpResult<TGasPolicy, TTracingInst>(ref topRef, 1UL, in stack, vm);
+            ulong baseVal = a.u0;
+            if (baseVal <= 1)
+            {
+                return WriteSmallExpResult<TGasPolicy, TTracingInst>(ref topRef, baseVal, in stack, vm);
+            }
+
+            if ((baseVal & (baseVal - 1)) == 0)
+            {
+                // The base is greater than one. An exponent of 256 or more always shifts its bit out.
+                if (expSize > 1)
+                {
+                    EvmStack.WriteSmallWordToSlot(ref topRef, 0);
+                    if (TTracingInst.IsActive) stack.ReportPushWord(ref topRef);
+                    return EvmExceptionType.None;
+                }
+
+                uint bit = (uint)(ulong.TrailingZeroCount(baseVal) * exponent.u0);
+                if (Avx2.IsSupported)
+                {
+                    // Subtract each limb start. VPSLLVQ clears lanes with counts of 64 or more,
+                    // including unsigned underflow, so only the containing limb can be nonzero.
+                    Vector256<ulong> counts = Vector256.Create((ulong)bit) - Vector256.Create(0UL, 64UL, 128UL, 192UL);
+                    Avx2.ShiftLeftLogicalVariable(Vector256.Create(1UL), counts).AsByte().StoreUnsafe(ref topRef);
+                }
+                else
+                {
+                    // The stack stores the low limb first. An out-of-range bit leaves the word zero.
+                    EvmStack.WriteSmallWordToSlot(ref topRef, 0);
+                    if (bit < 256)
+                    {
+                        Add(ref As<byte, ulong>(ref topRef), (int)(bit >> 6)) = 1UL << (int)bit;
+                    }
+                }
+
+                if (TTracingInst.IsActive) stack.ReportPushWord(ref topRef);
+                return EvmExceptionType.None;
+            }
+
+            if (baseVal == 10UL && expSize == 1 && exponent.u0 <= 19UL)
+            {
+                ulong power = Add(ref MemoryMarshal.GetArrayDataReference(DecimalPowers.Table), (nuint)exponent.u0);
+                EvmStack.WriteSmallWordToSlot(ref topRef, power);
+                if (TTracingInst.IsActive) stack.ReportPushWord(ref topRef);
+                return EvmExceptionType.None;
+            }
         }
 
         // The result goes to a local first: the exponent it overwrites is still an input.
@@ -447,6 +560,33 @@ public static partial class EvmInstructions
         // Jump forward to be unpredicted by the branch predictor.
     StackUnderflow:
         return EvmExceptionType.StackUnderflow;
+    }
+
+    private static class DecimalPowers
+    {
+        internal static readonly ulong[] Table =
+        [
+            1UL,
+            10UL,
+            100UL,
+            1_000UL,
+            10_000UL,
+            100_000UL,
+            1_000_000UL,
+            10_000_000UL,
+            100_000_000UL,
+            1_000_000_000UL,
+            10_000_000_000UL,
+            100_000_000_000UL,
+            1_000_000_000_000UL,
+            10_000_000_000_000UL,
+            100_000_000_000_000UL,
+            1_000_000_000_000_000UL,
+            10_000_000_000_000_000UL,
+            100_000_000_000_000_000UL,
+            1_000_000_000_000_000_000UL,
+            10_000_000_000_000_000_000UL,
+        ];
     }
 
     private static ulong ExpCost<Eip160>(ulong expSize) where Eip160 : struct, IFlag =>
@@ -478,7 +618,7 @@ public static partial class EvmInstructions
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
         where TTracingInst : struct, IFlag
     {
-        WriteSmallWordToSlot(ref slot, value);
+        EvmStack.WriteSmallWordToSlot(ref slot, value);
         if (TTracingInst.IsActive && stack.TracesPushes) vm.TxTracer.ReportStackPush(value == 0 ? Bytes.ZeroByteSpan : Bytes.OneByteSpan);
         return EvmExceptionType.None;
     }

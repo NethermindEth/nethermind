@@ -220,7 +220,7 @@ public class WireTests
     }
 
     [Test]
-    public async Task InvalidHandshake_ShouldNotConsumeChallenge()
+    public async Task SpoofedInvalidHandshake_ShouldNotPreventHonestHandshake([Values] bool corruptSignature)
     {
         await using TestPeer initiator = CreatePeer(TestItem.PrivateKeyA, IPEndPoint.Parse("127.0.0.1:10000"));
         await using TestPeer recipient = CreatePeer(TestItem.PrivateKeyB, IPEndPoint.Parse("127.0.0.1:10001"));
@@ -229,13 +229,84 @@ public class WireTests
         byte[] handshake = EncodeHandshake(initiator, request, challenge, out Session session);
         using (session)
         {
-            byte[] invalidHandshake = (byte[])handshake.Clone();
-            invalidHandshake[^1] ^= 1;
-            await DeliverPacket(recipient, initiator.Endpoint, invalidHandshake);
+            // The spoofed packet carries the initiator's node id and endpoint but fails verification.
+            byte[] spoofed = CorruptHandshake(handshake, corruptSignature ? HandshakeIdSignatureOffset : handshake.Length - 1);
+            await DeliverPacket(recipient, initiator.Endpoint, spoofed);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(recipient.Outbound.Sent, Is.Empty);
+                Assert.That(recipient.Adapter.RetainedChallengeCount, Is.EqualTo(1));
+            }
+
+            await DeliverPacket(recipient, initiator.Endpoint, handshake);
+            AssertTalkResponse(initiator, recipient, session, request.RequestId);
+        }
+    }
+
+    [Test]
+    public async Task SpoofedHandshakes_ShouldNotBlockHonestHandshakeWhileBudgetIsUnspent()
+    {
+        // The production per-source burst, over a window that the test cannot outlast.
+        AddressBurstLimiter sourceLimiter = new(KademliaAdapter.HandshakeRateLimitBurstPerIp, 8_192, TimeSpan.FromMinutes(1));
+        await using TestPeer initiator = CreatePeer(TestItem.PrivateKeyA, IPEndPoint.Parse("127.0.0.1:10000"));
+        await using TestPeer recipient = CreatePeer(TestItem.PrivateKeyB, IPEndPoint.Parse("127.0.0.1:10001"), handshakeSourceLimiter: sourceLimiter);
+        using TalkReqMsg request = new(new RequestId(1, 1), ReadOnlyMemory<byte>.Empty, ReadOnlyMemory<byte>.Empty);
+        byte[] challenge = await RequestChallenge(initiator, recipient, request, 1);
+        byte[] handshake = EncodeHandshake(initiator, request, challenge, out Session session);
+        using (session)
+        {
+            // Forged from the initiator's endpoint, enough to use up its per-source burst.
+            byte[] spoofed = CorruptHandshake(handshake, HandshakeIdSignatureOffset);
+            for (int attempt = 0; attempt < KademliaAdapter.HandshakeRateLimitBurstPerIp; attempt++)
+                await DeliverPacket(recipient, initiator.Endpoint, spoofed);
             Assert.That(recipient.Outbound.Sent, Is.Empty);
 
             await DeliverPacket(recipient, initiator.Endpoint, handshake);
             AssertTalkResponse(initiator, recipient, session, request.RequestId);
+        }
+    }
+
+    [TestCase("2001:4860:1:2::1", true)]
+    [TestCase("::1", false)]
+    [TestCase("fe80::1", false)]
+    [TestCase("fd00:1:2::1", false)]
+    [TestCase("::ffff:8.8.8.8", false)]
+    [TestCase("8.8.8.8", false)]
+    public void HandshakePrefixLimit_ShouldApplyOnlyToPublicIpv6Sources(string address, bool expected)
+        => Assert.That(KademliaAdapter.UsesHandshakePrefixLimit(IPAddress.Parse(address)), Is.EqualTo(expected));
+
+    [Test]
+    public async Task InvalidHandshakes_ShouldNotExhaustHandshakeBudget()
+    {
+        const int handshakeBudget = 256;
+        const int sources = 8;
+        DiscoveryV5Transport transport = new(LimboLogs.Instance)
+        {
+            ChallengeLimiter = new(int.MaxValue, TimeSpan.FromMinutes(1)),
+            HandshakeLimiter = new(handshakeBudget, TimeSpan.FromMinutes(1))
+        };
+        // The production per-source burst, over a window that the test cannot outlast.
+        AddressBurstLimiter sourceLimiter = new(KademliaAdapter.HandshakeRateLimitBurstPerIp, 8_192, TimeSpan.FromMinutes(1));
+        await using TestPeer recipient = CreatePeer(TestItem.PrivateKeyB, IPEndPoint.Parse("127.0.0.1:10001"),
+            inboundTransport: transport, handshakeSourceLimiter: sourceLimiter);
+        using TalkReqMsg request = new(new RequestId(1, 1), ReadOnlyMemory<byte>.Empty, ReadOnlyMemory<byte>.Empty);
+        for (int source = 0; source < sources; source++)
+        {
+            await using TestPeer attacker = CreatePeer(TestItem.PrivateKeys[source], new IPEndPoint(new IPAddress(new byte[] { 198, 51, 100, (byte)(source + 1) }), 30303));
+            byte[] challenge = await RequestChallenge(attacker, recipient, request, 1);
+            byte[] invalidHandshake = CorruptHandshake(EncodeHandshake(attacker, request, challenge, out Session attackerSession), HandshakeIdSignatureOffset);
+            attackerSession.Dispose();
+            for (int attempt = 0; attempt < handshakeBudget / sources; attempt++)
+                await DeliverPacket(recipient, attacker.Endpoint, invalidHandshake);
+        }
+
+        await using TestPeer honest = CreatePeer(TestItem.PrivateKeyA, IPEndPoint.Parse("127.0.0.1:10000"));
+        byte[] honestChallenge = await RequestChallenge(honest, recipient, request, 1);
+        byte[] honestHandshake = EncodeHandshake(honest, request, honestChallenge, out Session session);
+        using (session)
+        {
+            await DeliverPacket(recipient, honest.Endpoint, honestHandshake);
+            AssertTalkResponse(honest, recipient, session, request.RequestId);
         }
     }
 
@@ -405,6 +476,16 @@ public class WireTests
         {
             return initiator.PacketCodec.EncodeHandshake(TestItem.PublicKeyB, challenge, request, initiator.NodeRecordProvider.Current, out session);
         }
+    }
+
+    // Masking IV (16), static header (23), source node id (32) and the two size bytes precede the id signature.
+    private const int HandshakeIdSignatureOffset = 16 + 23 + 32 + 2;
+
+    private static byte[] CorruptHandshake(byte[] handshake, int offset)
+    {
+        byte[] corrupted = (byte[])handshake.Clone();
+        corrupted[offset] ^= 1;
+        return corrupted;
     }
 
     private static async Task DeliverPacket(TestPeer recipient, IPEndPoint sender, byte[] data, CancellationToken token = default)
@@ -940,8 +1021,6 @@ public class WireTests
             eviction.TrySetResult(node);
         };
         TaskCompletionSource<Node> refreshed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        // Holds the incumbent's answer until every confirmation of B has reached the table. A confirmation
-        // that lands after the eviction admits B to the freed slot, which is a different valid outcome.
         TaskCompletionSource answerIncumbent = new(TaskCreationOptions.RunContinuationsAsynchronously);
         IKademliaMessageSender<PublicKey, Node> sender = Substitute.For<IKademliaMessageSender<PublicKey, Node>>();
         sender.Ping(Arg.Any<Node>(), Arg.Any<CancellationToken>()).Returns(async call =>
@@ -952,14 +1031,18 @@ public class WireTests
         });
         await using NodeHealthTracker<PublicKey, Node, ValueHash256> health = new(config, routing,
             new FromKeyNodeHashProvider<PublicKey, Node, ValueHash256>(new PublicKeyKeyOperator()), sender);
-        ValueHash256 nodeBHash = leaves[0][4].PublicKey.Hash.ValueHash256;
-        int nodeBConfirmations = 0;
+        // A confirmation of B that lands after the eviction admits B to the freed slot, which is a different valid
+        // outcome. The adapter confirms B from packet workers and continuations that cannot be awaited from here,
+        // and how many there are depends on their order, so the table stops taking them before the incumbent answers.
+        Lock confirmationGate = new();
+        bool incumbentAnswered = false;
         IKademlia<PublicKey, Node> table = Substitute.For<IKademlia<PublicKey, Node>>();
         table.When(t => t.AddOrRefresh(Arg.Any<Node>())).Do(call =>
         {
-            Node confirmed = call.Arg<Node>();
-            health.OnEndpointConfirmed(confirmed);
-            if (confirmed.Id.Hash.ValueHash256 == nodeBHash) Interlocked.Increment(ref nodeBConfirmations);
+            lock (confirmationGate)
+            {
+                if (!incumbentAnswered) health.OnEndpointConfirmed(call.Arg<Node>());
+            }
         });
         table.GetAllAtDistance(Arg.Any<int>()).Returns(call => routing.GetAllAtDistance(call.Arg<int>()));
         table.When(t => t.Remove(Arg.Any<Node>())).Do(call => routing.Remove(call.Arg<Node>().Id.Hash.ValueHash256));
@@ -979,9 +1062,11 @@ public class WireTests
                 Assert.That(await ping, Is.True);
                 Assert.That(removed, Is.Zero);
             }
-            // B is confirmed by its PONG, by the completed ping, and by A answering B's endpoint check.
-            await PumpUntil(() => Volatile.Read(ref nodeBConfirmations) >= 3, peerA, peerB, cancellationSource.Token);
             Node refreshedNode = await refreshed.Task.WaitAsync(cancellationSource.Token);
+            lock (confirmationGate)
+            {
+                incumbentAnswered = true;
+            }
             answerIncumbent.SetResult();
             Assert.That(refreshedNode.Id, Is.EqualTo(incumbents[0].Id));
             if (!incumbentResponds)
@@ -1031,7 +1116,8 @@ public class WireTests
         DiscoveryV5Transport? inboundTransport = null,
         TimeProvider? requestTimeProvider = null,
         bool realRouting = false,
-        ILogManager? logManager = null)
+        ILogManager? logManager = null,
+        AddressBurstLimiter? handshakeSourceLimiter = null)
     {
         IKademlia<PublicKey, Node> table = kademlia ?? Substitute.For<IKademlia<PublicKey, Node>>();
         IRoutingTable<Node, ValueHash256> routingTable = routing ?? Substitute.For<IRoutingTable<Node, ValueHash256>>();
@@ -1099,6 +1185,7 @@ public class WireTests
             ChallengeTimeProvider = timeProvider ?? TimeProvider.System,
             RequestTimeProvider = requestTimeProvider ?? TimeProvider.System,
             ChallengeLimiter = challengeLimiter,
+            HandshakeSourceLimiter = handshakeSourceLimiter,
             RecordSigner = recordSigner ?? new NodeRecordSigner(new Ecdsa())
         };
 

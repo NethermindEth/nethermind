@@ -783,7 +783,11 @@ public partial class EngineModuleTests
         getPayloadResult.BlockHash = block!.Header.CalculateHash();
 
         ResultWrapper<PayloadStatusV1> executePayloadResult = await rpc.engine_newPayloadV1(getPayloadResult);
-        Assert.That(executePayloadResult.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(executePayloadResult.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
+            Assert.That(chain.Container.Resolve<IBadBlockStore>().GetAll().Select(static badBlock => badBlock.Hash), Is.EqualTo(new[] { getPayloadResult.BlockHash }));
+        }
     }
 
     [Test]
@@ -2471,9 +2475,9 @@ public partial class EngineModuleTests
             return false;
         }
 
-        public ValueTask WaitUntilRemovedAsync(Hash256 blockHash, bool executedOnly = false)
+        public ValueTask WaitUntilRemovedAsync(Hash256 blockHash)
         {
-            ValueTask wait = inner.WaitUntilRemovedAsync(blockHash, executedOnly);
+            ValueTask wait = inner.WaitUntilRemovedAsync(blockHash);
             if (IsCalledFromHandler()) probe.OnRemovalWait(blockHash, !wait.IsCompleted);
             return wait;
         }
@@ -2484,9 +2488,13 @@ public partial class EngineModuleTests
 
         public bool IsProcessingBlocks(ulong? maxProcessingInterval) => inner.IsProcessingBlocks(maxProcessingInterval);
 
+        public DateTime? FirstFailureSinceLastProcessedBlock => inner.FirstFailureSinceLastProcessedBlock;
+
         public ValueTask Enqueue(Block block, ProcessingOptions processingOptions) => inner.Enqueue(block, processingOptions);
 
         public Task<BlockVerdict> EnqueueAndWaitForVerdictAsync(Block block, ProcessingOptions processingOptions) => inner.EnqueueAndWaitForVerdictAsync(block, processingOptions);
+
+        public bool TryGetPendingVerdict(Block block, [NotNullWhen(true)] out Task<BlockVerdict>? verdict) => inner.TryGetPendingVerdict(block, out verdict);
 
         public int Count => inner.Count;
 
