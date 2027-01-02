@@ -332,6 +332,62 @@ public class BalFootprintTransactionProcessorTests
         if (nonce != 0) effect.Nonce = nonce;
         return effect;
     }
+
+    [Test]
+    public void Parallel_verify_rejects_undeclared_storage_read_after_pre_block_storage_wipe()
+    {
+        IWorldState parent = TestWorldStateFactory.CreateForTest();
+        Hash256 stateRoot;
+        using (parent.BeginScope(IWorldState.PreGenesis))
+        {
+            // Amsterdam spec-valid pre-block account: non-zero balance (not EIP-161 pruned), nonce == 0, empty code, HasStorage == true.
+            parent.CreateAccount(Contract, 1, 0ul);
+            parent.Set(Slot, 5u);
+            parent.Set(ReadOnlySlot, 9u);
+            parent.Commit(Spec, isGenesis: true);
+            parent.CommitTree(0);
+            stateRoot = parent.StateRoot;
+        }
+
+        BlockHeader baseBlock = Build.A.BlockHeader.WithStateRoot(stateRoot).WithNumber(0).TestObject;
+        // Suggested BAL declares ReadOnlySlot only; UndeclaredSlot is omitted.
+        ReadOnlyAccountChanges contractChanges = new(Contract, [], [ReadOnlySlot.Index], [], [], []);
+        ReadOnlyBlockAccessList blockAccessList = new([contractChanges], 1);
+        Block block = Build.A.Block
+            .WithHeader(Build.A.BlockHeader.WithParent(baseBlock).WithGasLimit(30_000_000).WithBeneficiary(Coinbase).TestObject)
+            .WithBlockAccessList(blockAccessList)
+            .TestObject;
+
+        using IDisposable scope = parent.BeginScope(baseBlock);
+        using BalReadStoragePlan plan = new(blockAccessList);
+        BalReadCoverage coverage = plan.CreateCoverage();
+        coverage.StartSlice();
+
+        BlockAccessListBasedWorldState balState = new(parent, LimboLogs.Instance);
+        balState.SetBlockAccessIndex(1);
+        balState.Setup(block, coverage);
+        balState.SetParentReader(parent);
+
+        TracedAccessWorldState traced = new(balState, parallel: true) { ReadCoverage = coverage };
+        BlockAccessListAtIndex slice = new() { Index = 1 };
+        traced.SetGeneratingBlockAccessList(slice);
+
+        // CREATE/CREATE2 onto the pre-block account marks PreBlockStorageWipe.Created.
+        traced.ClearStorage(Contract);
+
+        // Declared slot still reads wiped zero value cleanly; omitted slot must throw on both Get and GetOriginal.
+        traced.Get(ReadOnlySlot, out UInt256 declaredValue);
+        traced.GetOriginal(ReadOnlySlot, out UInt256 declaredOriginal);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(declaredValue, Is.EqualTo(UInt256.Zero));
+            Assert.That(declaredOriginal, Is.EqualTo(UInt256.Zero));
+            Assert.Throws<BlockAccessListBasedWorldState.InvalidBlockLevelAccessListException>(
+                () => traced.Get(UndeclaredSlot, out _));
+            Assert.Throws<BlockAccessListBasedWorldState.InvalidBlockLevelAccessListException>(
+                () => traced.GetOriginal(UndeclaredSlot, out _));
+        }
+    }
 }
 
 file sealed class CountingProcessor(ITransactionProcessor inner, bool intercept = false) : ITransactionProcessor
