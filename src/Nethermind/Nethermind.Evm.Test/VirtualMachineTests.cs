@@ -67,6 +67,8 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         new TestCaseData("7f", 21003UL, 1).SetName("Push32_without_immediate"),
         new TestCaseData("7f01", 21003UL, 1).SetName("Push32_truncated"),
         new TestCaseData("61ff", 21003UL, 1).SetName("Push2_truncated"),
+        new TestCaseData("60", 21003UL, 1).SetName("Push1_truncated"),
+        new TestCaseData("600060010100", 21009UL, 4).SetName("Push1_Add"),
         new TestCaseData("6000600001", 21009UL, 3).SetName("Add_at_end"),
         new TestCaseData("600060000100", 21009UL, 4).SetName("Explicit_stop_at_end"),
         new TestCaseData("60003b", 21703UL, 2).SetName("ExtCodeSize_at_end"),
@@ -1446,6 +1448,47 @@ public class VirtualMachineTests : VirtualMachineTestsBase
             Assert.That(receipt.Error, Is.EqualTo(expectedError), "error");
             Assert.That(receipt.GasSpent, Is.EqualTo(gasLimit), "gas");
             Assert.That(Machine.OpCodeCount, Is.EqualTo(expectedOpCodeCount), "opcode count");
+        }
+    }
+
+    [TestCase("60010100", GasCostOf.Transaction + 100, nameof(EvmExceptionType.StackUnderflow), 2)]
+    [TestCase("600060010100", GasCostOf.Transaction + 6, nameof(EvmExceptionType.OutOfGas), 3)]
+    public void Untraced_push1_add_falls_back_at_failure_boundaries(string bytecode, ulong gasLimit, string expectedError, int expectedOpcodeCount)
+    {
+        TestAllTracerWithOutput receipt = ExecuteUntraced(gasLimit, Bytes.FromHexString(bytecode));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(receipt.StatusCode, Is.EqualTo(StatusCode.Failure), "status");
+            Assert.That(receipt.Error, Is.EqualTo(expectedError), "error");
+            Assert.That(receipt.GasSpent, Is.EqualTo(gasLimit), "gas");
+            Assert.That(Machine.OpCodeCount, Is.EqualTo(expectedOpcodeCount), "opcode count");
+        }
+    }
+
+    [Test]
+    public void Untraced_push1_add_falls_back_on_full_stack()
+    {
+        List<byte> code = [];
+        for (int i = 0; i < EvmStack.MaxStackSize - 1; i++)
+        {
+            code.Add((byte)Instruction.PUSH1);
+            code.Add(0);
+        }
+        code.Add((byte)Instruction.PUSH1);
+        code.Add(1);
+        code.Add((byte)Instruction.ADD);
+        code.Add((byte)Instruction.STOP);
+
+        ulong gasLimit = GasCostOf.Transaction + (ulong)(EvmStack.MaxStackSize + 1) * GasCostOf.VeryLow;
+        TestAllTracerWithOutput receipt = ExecuteUntraced(gasLimit, code.ToArray());
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(receipt.StatusCode, Is.EqualTo(StatusCode.Failure), "status");
+            Assert.That(receipt.Error, Is.EqualTo(nameof(EvmExceptionType.StackOverflow)), "error");
+            Assert.That(receipt.GasSpent, Is.EqualTo(gasLimit), "gas");
+            Assert.That(Machine.OpCodeCount, Is.EqualTo(EvmStack.MaxStackSize), "opcode count");
         }
     }
 
