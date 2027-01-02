@@ -70,7 +70,9 @@ public sealed class RegeneratingReceiptFinder(
             if (got && !iterator.IsEmpty) return true;
 
             Block? found = FindBlock(blockHash);
-            if (!TryRegenerate(found, out regenerated))
+            // The storage also answers false when it has the receipts but cannot iterate them.
+            regenerated = got || found is null ? [] : inner.Get(found);
+            if (regenerated.Length == 0 && !TryRegenerate(found, out regenerated))
             {
                 ThrowIfUnanswerable(found);
                 // No transactions, or an unknown block: the stored answer stands.

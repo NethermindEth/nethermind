@@ -435,6 +435,35 @@ public class ReceiptsRegenerationTests
         }
     }
 
+    // Below the migration pointer the storage has the receipts but no iterator for them.
+    [Test]
+    public async Task Iterator_serves_stored_receipts_that_the_storage_cannot_iterate()
+    {
+        Block block = await AddBlock(BuildTransactions(Scenario.ContractCreationWithLog));
+        using TestMemColumnsDb<ReceiptsColumns> columns = new();
+        PersistentReceiptStorage storage = new(columns, TestTieredBlockDataStore.DatabaseOnly(columns.GetColumnDb(ReceiptsColumns.Blocks)), _chain.SpecProvider,
+            _chain.Container.Resolve<IReceiptsRecovery>(), _chain.BlockTree, _chain.Container.Resolve<IBlockStore>(), new ReceiptConfig { DeferredPersistence = false });
+        storage.Insert(block, _chain.ReceiptStorage.Get(block));
+        storage.ClearCache();
+        storage.MigratedBlockNumber = block.Number + 1;
+        IShareableOverridableEnvSource<ReceiptsRegenerationEnv> envSource = Substitute.For<IShareableOverridableEnvSource<ReceiptsRegenerationEnv>>();
+        ReceiptsRegenerator refusing = new(envSource, new TestSpecProvider(Frontier.Instance), ReceiptsRootCalculator.Instance, Substitute.For<IEthereumEcdsa>(), NoPoS.Instance, LimboLogs.Instance);
+        RegeneratingReceiptFinder finder = new(storage, _chain.BlockFinder, refusing);
+
+        bool got = finder.TryGetReceiptsIterator(block.Number, block.Hash!, out ReceiptsIterator iterator);
+        int iterated = 0;
+        using (iterator)
+        {
+            while (iterator.TryGetNext(out _)) iterated++;
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(got, Is.True);
+            Assert.That(iterated, Is.EqualTo(block.Transactions.Length));
+        }
+    }
+
     private sealed class ProbeCountingDb : TestMemDb, IDb
     {
         public int Probes { get; private set; }
