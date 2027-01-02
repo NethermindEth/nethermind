@@ -112,13 +112,18 @@ internal sealed class BeaconEndpoints(BeaconChainSpec spec, BeaconChainStore sto
             return HeadersByParent(parentRootRaw, slotRaw);
         }
 
+        // beacon-APIs getBlockHeaders: slot is a Uint64, not a block_id.
+        if (slotRaw is not null && !ulong.TryParse(slotRaw, out _))
+        {
+            return ApiResults.Error(StatusCodes.Status400BadRequest, $"Invalid slot '{slotRaw}'.");
+        }
+
         string id = slotRaw ?? "head";
 
         if (!TryResolveHeader(id, out Hash256? root, out SignedBeaconBlockHeader? header, out int errorStatus, out string? errorMessage))
         {
-            // A slot with no canonical block is an empty list, not an error - but an outright bad
-            // id (or head/finalized genuinely unset) still is.
-            if (errorStatus == StatusCodes.Status404NotFound && id != "head" && id != "finalized" && id != "genesis")
+            // A slot with no canonical block is an empty list, not an error; a head block this node does not retain still is.
+            if (errorStatus == StatusCodes.Status404NotFound && slotRaw is not null)
             {
                 return ApiResults.Envelope(Array.Empty<HeaderEntryDto>(), false, false);
             }
