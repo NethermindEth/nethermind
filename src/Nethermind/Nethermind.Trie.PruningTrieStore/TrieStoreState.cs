@@ -7,4 +7,6 @@ public record TrieStoreState(
     long PersistedCacheMemory,
     long DirtyCacheMemory,
     ulong LatestCommittedBlock,
-    ulong LastPersistedBlock);
+    ulong LastPersistedBlock,
+    // Queued commit sets at or below the pruning boundary: what the next snapshot can persist.
+    ulong PersistableCommitSetCount);

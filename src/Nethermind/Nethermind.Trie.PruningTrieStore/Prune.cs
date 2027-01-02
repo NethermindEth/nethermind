@@ -14,11 +14,11 @@ namespace Nethermind.Trie.PruningTrieStore
         public static IPruningStrategy DontDeleteObsoleteNode(this IPruningStrategy baseStrategy)
             => new DontDeleteObsoleteNodeStrategy(baseStrategy);
 
-        public static IPruningStrategy WhenLastPersistedBlockIsTooOld(this IPruningStrategy baseStrategy, ulong maxBlockInCache, ulong pruningBoundary)
-            => new MaxBlockInCachePruneStrategy(baseStrategy, maxBlockInCache, pruningBoundary);
+        public static IPruningStrategy WhenLastPersistedBlockIsTooOld(this IPruningStrategy baseStrategy, ulong maxBlockInCache)
+            => new MaxBlockInCachePruneStrategy(baseStrategy, maxBlockInCache);
 
-        public static IPruningStrategy UnlessLastPersistedBlockIsTooNew(this IPruningStrategy baseStrategy, ulong minBlockInCache, ulong pruningBoundary)
-            => new MinBlockInCachePruneStrategy(baseStrategy, minBlockInCache, pruningBoundary);
+        public static IPruningStrategy UnlessLastPersistedBlockIsTooNew(this IPruningStrategy baseStrategy, ulong minBlockInCache)
+            => new MinBlockInCachePruneStrategy(baseStrategy, minBlockInCache);
 
     }
 }
