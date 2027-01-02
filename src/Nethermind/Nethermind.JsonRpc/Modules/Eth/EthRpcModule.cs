@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Facade.Filters;
+using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
@@ -11,6 +12,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Evm;
+using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Facade;
 using Nethermind.Facade.Eth;
 using Nethermind.Facade.Eth.RpcTransaction;
@@ -629,6 +631,24 @@ public partial class EthRpcModule(
 
         if (legacyTx.ChainId is { } requestedChainId && requestedChainId != chainId)
             return ResultWrapper<FillTransactionResult>.Fail(RpcTransactionErrors.InvalidChainId(chainId, requestedChainId), ErrorCodes.InvalidInput);
+
+        if (rpcTx is FrameTransactionForRpc { Nonce: null, NonceKeys: { Length: > 0 } keys })
+        {
+            if (!spec.IsEip8250Enabled)
+                return ResultWrapper<FillTransactionResult>.Fail(FrameTxValidation.KeyedNoncesNotEnabled, ErrorCodes.InvalidInput);
+            if (!KeyedNonceManager.AreNonceKeysWellFormed(keys))
+                return ResultWrapper<FillTransactionResult>.Fail(FrameTxValidation.MalformedNonceKeySet, ErrorCodes.InvalidInput);
+            if (!_blockchainBridge.HasStateForBlock(head))
+                return GetStateFailureResult<FillTransactionResult>(head);
+
+            SpecificBlockReadOnlyStateProvider state = new(_stateReader, head);
+            ulong sequence = KeyedNonceManager.CurrentNonceSeq(state, from, keys[0]);
+            if (sequence == Eip8250Constants.MaxNonceSeq
+                || (keys.Length > 1 && !KeyedNonceManager.IsNonceSetValid(state, from, keys.AsSpan(1), sequence)))
+                return ResultWrapper<FillTransactionResult>.Fail(TxPoolErrorMessages.KeyedNonceUnmet, ErrorCodes.InvalidInput);
+
+            legacyTx.Nonce = sequence;
+        }
 
         legacyTx.Nonce ??= _txPool.GetLatestPendingNonce(from);
 

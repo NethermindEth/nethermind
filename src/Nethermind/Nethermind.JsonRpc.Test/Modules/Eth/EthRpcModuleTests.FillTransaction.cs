@@ -6,10 +6,15 @@ using System.Threading.Tasks;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Container;
 using Nethermind.Crypto;
+using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Int256;
 using Nethermind.JsonRpc.Client;
+using Nethermind.Specs;
+using Nethermind.Specs.Forks;
+using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 
 namespace Nethermind.JsonRpc.Test.Modules.Eth;
@@ -57,6 +62,55 @@ public partial class EthRpcModuleTests
         {
             Assert.That(filled.GasPrice, Is.Not.Null, "a legacy tx must have its gasPrice filled from the oracle");
         }
+    }
+
+    private static FrameTransactionForRpc KeyedFrameRequest(UInt256[] keys)
+    {
+        FrameTransactionForRpc tx = UnsignedFrameRequest();
+        tx.MaxFeePerGas = 1_000_000_000;
+        tx.NonceKeys = keys;
+        tx.Gas = 500_000;
+        foreach (FrameForRpc frame in tx.Frames ?? []) frame.StateGas = 0;
+        return tx;
+    }
+
+    [TestCase(0UL, 0UL, null, "0x0")]
+    [TestCase(128UL, 128UL, null, "0x80")]
+    [TestCase(128UL, 0UL, null, null)]
+    [TestCase(ulong.MaxValue, ulong.MaxValue, null, null)]
+    [TestCase(0UL, 0UL, ulong.MaxValue, "0xffffffffffffffff")]
+    public async Task FillTransaction_WithNonceKeys_UsesSharedSequence(ulong first, ulong second, ulong? supplied, string? expected)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Eip8250Prototype.Instance), configurer: builder => builder
+            .WithGenesisPostProcessor((_, state) =>
+            {
+                state.CreateAccount(Eip8250Constants.NonceManagerAddress, UInt256.Zero, 1);
+                state.Set(KeyedNonceManager.StorageSlot(TestItem.AddressC, 7), (UInt256)first);
+                state.Set(KeyedNonceManager.StorageSlot(TestItem.AddressC, 9), (UInt256)second);
+            }));
+        FrameTransactionForRpc tx = KeyedFrameRequest([7, 9]);
+        tx.Nonce = supplied;
+
+        string response = await ctx.Test.TestEthRpc("eth_fillTransaction", tx);
+        JToken parsed = JToken.Parse(response);
+
+        if (expected is null)
+            Assert.That(parsed["error"]?["code"]?.Value<int>(), Is.EqualTo(ErrorCodes.InvalidInput), response);
+        else
+            Assert.That(parsed["result"]?["tx"]?["nonce"]?.Value<string>(), Is.EqualTo(expected), response);
+    }
+
+    [Test]
+    public async Task FillTransaction_RejectsUnavailableNonceKeys([Values] bool enabled)
+    {
+        TestSpecProvider spec = new(enabled ? Eip8250Prototype.Instance : Eip8141Prototype.Instance);
+        using Context ctx = await Context.Create(spec);
+        FrameTransactionForRpc tx = KeyedFrameRequest(enabled ? [7, 7] : [7]);
+
+        string response = await ctx.Test.TestEthRpc("eth_fillTransaction", tx);
+
+        Assert.That(JToken.Parse(response)["error"]?["message"]?.Value<string>(),
+            Does.Contain(enabled ? FrameTxValidation.MalformedNonceKeySet : FrameTxValidation.KeyedNoncesNotEnabled), response);
     }
 
     [Test]
