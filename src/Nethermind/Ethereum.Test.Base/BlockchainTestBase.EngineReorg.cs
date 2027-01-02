@@ -382,17 +382,30 @@ public abstract partial class BlockchainTestBase
             Hash256 target = Hash(label, where);
             Stopwatch stopwatch = Stopwatch.StartNew();
             TimeSpan nextAnnouncement = TimeSpan.FromMilliseconds(500);
-            while (await BlockHashAt("\"latest\"") != target)
+            TimeSpan deadline = TimeSpan.FromSeconds(60);
+            string timeout = $"{where}: did not sync {label} ({target}) within {deadline.TotalSeconds}s";
+            while (true)
             {
-                Assert.That(stopwatch.Elapsed, Is.LessThan(TimeSpan.FromSeconds(60)), $"{where}: did not sync {label} ({target})");
+                Hash256? head = await BlockHashAt("\"latest\"");
+                Assert.That(stopwatch.Elapsed, Is.LessThan(deadline), timeout);
+                if (head == target) return;
                 if (stopwatch.Elapsed >= nextAnnouncement)
                 {
                     if (_peer.IsDisconnected) _peer.Connect(_syncPeers.Value);
-                    await Announce(label, forkchoice, where);
+                    try
+                    {
+                        await Announce(label, forkchoice, where).WaitAsync(TimeSpan.FromTicks(Math.Max(0, (deadline - stopwatch.Elapsed).Ticks)));
+                    }
+                    catch (TimeoutException)
+                    {
+                        Assert.Fail(timeout);
+                    }
+
                     nextAnnouncement = stopwatch.Elapsed + TimeSpan.FromSeconds(3);
                 }
 
-                await Task.Delay(TimeSpan.FromMilliseconds(250));
+                TimeSpan remaining = TimeSpan.FromTicks(Math.Max(0, (deadline - stopwatch.Elapsed).Ticks));
+                await Task.Delay(remaining < TimeSpan.FromMilliseconds(250) ? remaining : TimeSpan.FromMilliseconds(250));
             }
         }
 
