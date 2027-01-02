@@ -71,11 +71,17 @@ public sealed class AggregatingBlockProcessor(
         Transaction[] transactions = block.Transactions;
         List<AggregatedDependency> dependencies = AggregatedDependencyProof.Strippable(transactions, out List<ReadOnlyMemory<byte>> witnesses);
         // Only a transaction known from a proof wrapper arrives stripped: an aggregate covers it instead of a proof.
-        List<AggregatedDependency> unwitnessed = AggregatedDependencyProof.StrippedDependencies(transactions);
-        if (unwitnessed.Count != 0) unwitnessed.RemoveAll(new HashSet<AggregatedDependency>(dependencies).Contains);
-        if (dependencies.Count == 0 && unwitnessed.Count == 0) return;
+        List<AggregatedDependency> mandatory = AggregatedDependencyProof.StrippedDependencies(transactions);
+        bool mustAggregate = mandatory.Count != 0;
+        if (dependencies.Count == 0 && !mustAggregate) return;
 
-        bool mustAggregate = unwitnessed.Count != 0;
+        List<AggregatedDependency> unwitnessed = mandatory;
+        if (mustAggregate && dependencies.Count != 0)
+        {
+            HashSet<AggregatedDependency> witnessed = [.. dependencies];
+            unwitnessed = mandatory.FindAll(dependency => !witnessed.Contains(dependency));
+        }
+
         List<AggregatedDependency> canonical = Eip8288Dependencies.Canonicalize([.. dependencies, .. unwitnessed]);
         ValueHash256 depsHash = Eip8288Dependencies.ComputeDepsHash(canonical);
         // Null when the proof covers every strippable claim.
@@ -89,7 +95,7 @@ public sealed class AggregatingBlockProcessor(
                 // Under steady load each build's statement is new, so the block strips what an earlier proven one covers,
                 // which must include every claim that arrived stripped.
                 if (proofCache.LargestWithin(new HashSet<AggregatedDependency>(canonical)) is not { } statement
-                    || !unwitnessed.TrueForAll(statement.DepsSet.Contains))
+                    || !mandatory.TrueForAll(statement.DepsSet.Contains))
                 {
                     Interlocked.Increment(ref Metrics.LeanRawFallbacks);
                     if (mustAggregate) NotReady(block, input is null ? null : depsHash);
