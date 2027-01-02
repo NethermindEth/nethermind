@@ -286,7 +286,13 @@ public partial class BlockTree
         BestSuggestedBody = body ?? BestSuggestedBody;
     }
 
-    private BlockHeader? FindHeaderAtLevel(ulong blockNumber, BlockTreeLookupOptions options, bool findBeacon)
+    private BlockHeader? FindHeaderAtLevel(ulong blockNumber, BlockTreeLookupOptions options, bool findBeacon) =>
+        FindAtLevel(blockNumber, findBeacon, BlockMetadata.BeaconHeader, hash => FindHeader(hash, options, blockNumber: blockNumber));
+
+    private Block? FindBlockAtLevel(ulong blockNumber, BlockTreeLookupOptions options, bool findBeacon) =>
+        FindAtLevel(blockNumber, findBeacon, BlockMetadata.BeaconBody, hash => FindBlock(hash, options, blockNumber: blockNumber));
+
+    private T? FindAtLevel<T>(ulong blockNumber, bool findBeacon, BlockMetadata beaconMetadata, Func<Hash256, T?> find) where T : class
     {
         ChainLevelInfo? level = LoadLevel(blockNumber);
         if (level is null)
@@ -294,16 +300,16 @@ public partial class BlockTree
             return null;
         }
 
-        BlockHeader? found = null;
+        T? found = null;
         foreach (BlockInfo blockInfo in level.BlockInfos)
         {
-            if (findBeacon ? !blockInfo.IsBeaconHeader : blockInfo.IsBeaconInfo)
+            if (findBeacon ? (blockInfo.Metadata & beaconMetadata) == 0 : blockInfo.IsBeaconInfo)
             {
                 continue;
             }
 
-            BlockHeader? header = FindHeader(blockInfo.BlockHash, options, blockNumber: blockNumber);
-            if (header is null)
+            T? candidate = find(blockInfo.BlockHash);
+            if (candidate is null)
             {
                 continue;
             }
@@ -313,53 +319,14 @@ public partial class BlockTree
                 // mirrors ChainLevelInfo.BeaconMainChainBlock
                 if (blockInfo.IsBeaconMainChain)
                 {
-                    return header;
+                    return candidate;
                 }
-                found ??= header;
+                found ??= candidate;
             }
             else
             {
                 // last entry: at equal height the latest suggestion wins
-                found = header;
-            }
-        }
-
-        return found;
-    }
-
-    private Block? FindBlockAtLevel(ulong blockNumber, BlockTreeLookupOptions options, bool findBeacon)
-    {
-        ChainLevelInfo? level = LoadLevel(blockNumber);
-        if (level is null)
-        {
-            return null;
-        }
-
-        Block? found = null;
-        foreach (BlockInfo blockInfo in level.BlockInfos)
-        {
-            if (findBeacon ? !blockInfo.IsBeaconBody : blockInfo.IsBeaconInfo)
-            {
-                continue;
-            }
-
-            Block? block = FindBlock(blockInfo.BlockHash, options, blockNumber: blockNumber);
-            if (block is null)
-            {
-                continue;
-            }
-
-            if (findBeacon)
-            {
-                if (blockInfo.IsBeaconMainChain)
-                {
-                    return block;
-                }
-                found ??= block;
-            }
-            else
-            {
-                found = block;
+                found = candidate;
             }
         }
 
