@@ -46,10 +46,19 @@ namespace Nethermind.Blockchain
             BlockHeader? start = FindHeader(startHash, BlockTreeLookupOptions.None);
             if (start is null) return;
 
-            using BatchWrite batch = _chainLevelInfoRepository.StartBatch();
+            CanonicalMutationState mutatedCanonical = default;
+            long repairedAbove, repairedBelow;
+            try
+            {
+                using BatchWrite batch = _chainLevelInfoRepository.StartBatch();
 
-            long repairedAbove = ClearStaleMarkersAbove(start.Number, batch, out _, bypassHighWaterMark: true);
-            long repairedBelow = RepairMarkersBelow(start, maxBlockDepth, batch);
+                repairedAbove = ClearStaleMarkersAbove(start.Number, batch, out _, ref mutatedCanonical, bypassHighWaterMark: true);
+                repairedBelow = RepairMarkersBelow(start, maxBlockDepth, batch, ref mutatedCanonical);
+            }
+            finally
+            {
+                if (mutatedCanonical.Active) EndCanonicalMutation(in mutatedCanonical);
+            }
 
             if (Logger.IsInfo) Logger.Info($"Canonical chain heal complete: {repairedAbove + repairedBelow} level(s) repaired ({repairedAbove} stale above head cleared, {repairedBelow} incorrect markers fixed).");
         }
@@ -89,6 +98,7 @@ namespace Nethermind.Blockchain
             ulong fromExclusive,
             BatchWrite batch,
             out bool completedSweep,
+            ref CanonicalMutationState mutatedCanonical,
             (ulong Start, ulong End)? deletedRange = null,
             ulong? scanThrough = null,
             ulong? clampTo = null,
@@ -161,6 +171,7 @@ namespace Nethermind.Blockchain
 
                         if (level.HasBlockOnMainChain)
                         {
+                            BeginCanonicalMutation(ref mutatedCanonical, currentNumber);
                             level.HasBlockOnMainChain = false;
                             _chainLevelInfoRepository.PersistLevel(currentNumber, level, batch);
                             cleared++;
@@ -195,7 +206,7 @@ namespace Nethermind.Blockchain
             return cleared;
         }
 
-        private long RepairMarkersBelow(BlockHeader start, long maxBlockDepth, BatchWrite batch)
+        private long RepairMarkersBelow(BlockHeader start, long maxBlockDepth, BatchWrite batch, ref CanonicalMutationState mutatedCanonical)
         {
             long repairedCount = 0L;
             long blocksWalked = 0L;
@@ -215,6 +226,11 @@ namespace Nethermind.Blockchain
                     }
 
                     bool needsRepair = index.Value != 0 || !level.HasBlockOnMainChain;
+
+                    if (index.Value != 0 && level.HasBlockOnMainChain)
+                    {
+                        BeginCanonicalMutation(ref mutatedCanonical, current.Number);
+                    }
 
                     if (index.Value != 0)
                         level.SwapToMain(index.Value);

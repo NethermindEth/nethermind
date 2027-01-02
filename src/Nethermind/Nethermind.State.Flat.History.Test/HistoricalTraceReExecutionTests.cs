@@ -246,8 +246,38 @@ public class HistoricalTraceReExecutionTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(manager.HasStateForBlock(new StateId(historicalHeader)), Is.True);
+            Assert.That(manager.HasFullStateForBlock(new StateId(historicalHeader)), Is.True);
             Assert.That(scopeProvider.TryBeginScope(historicalHeader, new LocalMetrics(), out IWorldStateScopeProvider.IScope? scope), Is.False);
             Assert.That(scope, Is.Null);
+        }
+    }
+
+    [Test]
+    public async Task RestrictedSliceHistoricalState_HasStateForBlock_ButHasFullStateForBlockIsFalse()
+    {
+        HistoryColumnsWriter.MarkBlock(_historyColumns, HistoricalBlock, TestItem.KeccakB);
+        HistoryColumnsWriter.SetWatermark(_historyColumns, HistoricalBlock + 2);
+        HistoryColumnsWriter.SetGlobalFloor(_historyColumns, HistoricalBlock + 1);
+        FlatDbConfig slicedConfig = new() { HistoryRetention = HistoryRetentionMode.Rolling, HistoryRetentionBlocks = 2 };
+        (HistoryAvailability availability, HistoryRowFormat rowFormat) = HistoryColumnsWriter.CreateSharedFormat(_historyColumns, slicedConfig);
+        availability.PublishScope(HistoryColumnsWriter.ScopeKeyOf(TestItem.AddressA), 0);
+        HistoryReader reader = new(_historyDb, _historyColumns, availability, rowFormat, LimboLogs.Instance);
+
+        await using FlatDbManager inner = CreateManager();
+        HistoricalFlatDbManager manager = new(
+            inner,
+            _persistenceManager,
+            reader,
+            _resourcePool,
+            enableDetailedMetrics: false,
+            new HistoryScopeGate(),
+            LimboLogs.Instance);
+
+        StateId restricted = new(Build.A.BlockHeader.WithNumber(HistoricalBlock).WithStateRoot(TestItem.KeccakB).TestObject);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(manager.HasStateForBlock(restricted), Is.True);
+            Assert.That(manager.HasFullStateForBlock(restricted), Is.False);
         }
     }
 

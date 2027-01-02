@@ -344,6 +344,7 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
                     candidates.Enqueue(numbers.Current);
                 }
             }
+            ct.ThrowIfCancellationRequested();
             int[] result = candidates.ToArray();
             if (backwards && reverse is null) Array.Reverse(result);
             byte[]? first = ReadIdentity(checkpoint.From);
@@ -356,6 +357,7 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
                 if (identity is null) return null;
                 hashes[i] = new Hash256(identity.AsSpan(0, Hash256.Size));
             }
+            ct.ThrowIfCancellationRequested();
             return new(checkpoint, result, hashes, new Hash256(first.AsSpan(Hash256.Size)));
         }
         finally { ExitRead(); }

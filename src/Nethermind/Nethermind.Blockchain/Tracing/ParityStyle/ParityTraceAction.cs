@@ -31,6 +31,13 @@ public class ParityTraceAction
     public string? RewardType { get; set; }
     public string? Error { get; set; }
 
+    // Internal TraceStore/query metadata (populated only when CapturePrecompiles is enabled).
+    [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal ulong? ExecutionGasUsed { get; set; }
+
+    [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    internal bool CodeDepositSkipped { get; set; }
+
     public void Reset()
     {
         TraceAddress = default;
@@ -59,5 +66,7 @@ public class ParityTraceAction
         Author = null;
         RewardType = null;
         Error = null;
+        ExecutionGasUsed = null;
+        CodeDepositSkipped = false;
     }
 }

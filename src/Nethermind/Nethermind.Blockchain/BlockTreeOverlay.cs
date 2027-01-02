@@ -337,6 +337,16 @@ public class BlockTreeOverlay(IReadOnlyBlockTree baseTree, IBlockTree overlayTre
     public bool IsMainChain(Hash256 blockHash, bool throwOnMissingHash = true) =>
         _baseTree.IsMainChain(blockHash, false) || _overlayTree.IsMainChain(blockHash, throwOnMissingHash);
 
+    public long CanonicalChainVersion
+    {
+        get
+        {
+            long baseVersion = _baseTree.CanonicalChainVersion;
+            long overlayVersion = _overlayTree.CanonicalChainVersion;
+            return baseVersion < 0 || overlayVersion < 0 ? -1 : baseVersion + overlayVersion;
+        }
+    }
+
     public BlockHeader? FindBestSuggestedHeader() =>
         _overlayTree.FindBestSuggestedHeader() ?? _baseTree.FindBestSuggestedHeader();
 

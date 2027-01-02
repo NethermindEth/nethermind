@@ -6,6 +6,9 @@ using System.IO;
 using Autofac;
 using Nethermind.Api;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Find;
+using Nethermind.Blockchain.Receipts;
+using Nethermind.Blockchain.Synchronization;
 using Nethermind.Facade.Filters;
 using Nethermind.Config;
 using Nethermind.Consensus.Processing;
@@ -14,6 +17,7 @@ using Nethermind.Consensus.Tracing;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Timers;
+using Nethermind.Crypto;
 using Nethermind.Db;
 using Nethermind.Facade;
 using Nethermind.Facade.Eth;
@@ -25,6 +29,7 @@ using Nethermind.JsonRpc.Modules.Admin;
 using Nethermind.JsonRpc.Modules.DebugModule;
 using Nethermind.JsonRpc.Modules.Eth;
 using Nethermind.JsonRpc.Modules.Eth.FeeHistory;
+using Nethermind.JsonRpc.Modules.Eth.Query;
 using Nethermind.JsonRpc.Modules.Evm;
 using Nethermind.JsonRpc.Modules.LogIndex;
 using Nethermind.JsonRpc.Modules.Net;
@@ -44,6 +49,7 @@ using Nethermind.Sockets;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.Evm.Tracing;
 using Nethermind.State;
+using Nethermind.Synchronization.ParallelSync;
 using Nethermind.TxPool;
 
 namespace Nethermind.Init.Modules;
@@ -103,6 +109,9 @@ public class RpcModules(IJsonRpcConfig jsonRpcConfig) : Module
             .AddSingleton<IBlockTimestampMsProvider>(NullBlockTimestampMsProvider.Instance)
             .AddSingleton<HashesOnlyBlockReader>()
             .AddSingleton<IBatchConcurrencyStrategy, EthCallBatchConcurrency>()
+            .AddSingleton<QueryReceiptCoverageCache>()
+            .RegisterBoundedJsonRpcModule<IQueryRpcModule, AutoRpcModuleFactory<IQueryRpcModule>>(jsonRpcConfig.EthModuleConcurrentInstances ?? Environment.ProcessorCount, jsonRpcConfig.Timeout)
+                .AddScoped<IQueryRpcModule, QueryRpcModule>()
             .RegisterBoundedJsonRpcModule<IEthRpcModule, EthModuleFactory>(jsonRpcConfig.EthModuleConcurrentInstances ?? Environment.ProcessorCount, jsonRpcConfig.Timeout)
                 .AddSingleton<IBlockchainBridgeFactory, ISimulateReadOnlyBlocksProcessingEnvFactory, IOverridableEnvFactory, ILifetimeScope>(
                     (simEnvFactory, overridableEnvFactory, lifetimeScope) =>
@@ -133,6 +142,8 @@ public class RpcModules(IJsonRpcConfig jsonRpcConfig) : Module
             // created on demand up to the capacity, or all at startup with JsonRpc.PreloadRpcModules.
             .RegisterBoundedJsonRpcModule<ITraceRpcModule, TraceModuleFactory>(jsonRpcConfig.GetTraceModuleConcurrentInstances(), jsonRpcConfig.Timeout)
                 .AddScoped<ITraceRpcModule, TraceRpcModule>()
+                .AddScoped<IQueryTraceReplayer, TraceRpcModule>()
+                .AddSingleton<IQueryTraceReplayerFactory>(ctx => ctx.Resolve<TraceModuleFactory>())
 
             // Debug
             .AddSingleton<IBatchConcurrencyStrategy, DebugTraceBatchConcurrency>()
@@ -143,6 +154,26 @@ public class RpcModules(IJsonRpcConfig jsonRpcConfig) : Module
                 .AddScoped<IGethStyleTracer, GethStyleTracer>()
 
             ;
+
+        string? mip16Dir = Environment.GetEnvironmentVariable("NETHERMIND_MIP16_DIR");
+        if (!string.IsNullOrEmpty(mip16Dir))
+        {
+            string resolvedMip16Dir = Path.GetFullPath(mip16Dir);
+            builder.AddSingleton<Mip16IndexService>(ctx => new Mip16IndexService(
+                resolvedMip16Dir,
+                ctx.Resolve<IBlockFinder>(),
+                ctx.Resolve<IEthereumEcdsa>(),
+                ctx.ResolveKeyed<IReceiptFinder>(IReceiptFinder.RegenerableKey),
+                ctx.Resolve<ISpecProvider>(),
+                ctx.ResolveOptional<IStoredTraceSource>(),
+                ctx.ResolveOptional<IEthCapabilitiesProvider>(),
+                startBackground: true,
+                logManager: ctx.ResolveOptional<ILogManager>(),
+                syncProgressResolver: ctx.ResolveOptional<ISyncProgressResolver>(),
+                syncConfig: ctx.ResolveOptional<ISyncConfig>(),
+                stateReader: ctx.ResolveOptional<IStateReader>(),
+                receiptStorage: ctx.ResolveOptional<IReceiptStorage>()));
+        }
     }
 
     /// <summary>The one budget every parallel block trace on this node draws on, whichever seed the block takes. The

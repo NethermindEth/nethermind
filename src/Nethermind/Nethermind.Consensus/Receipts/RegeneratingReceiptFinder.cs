@@ -74,6 +74,13 @@ public sealed class RegeneratingReceiptFinder(
             regenerated = got || found is null ? [] : inner.Get(found);
             if (regenerated.Length == 0 && !TryRegenerate(found, out regenerated))
             {
+                if (found is null
+                    && blockFinder.FindHeader(blockHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded, blockNumber) is { } hdr
+                    && hdr.ReceiptsRoot != Keccak.EmptyTreeHash)
+                {
+                    throw new ResourceNotFoundException(
+                        $"Receipts for block {blockNumber} ({blockHash}) are neither stored nor reproducible because the block body is not available.");
+                }
                 ThrowIfUnanswerable(found);
                 // No transactions, or an unknown block: the stored answer stands.
                 return got;

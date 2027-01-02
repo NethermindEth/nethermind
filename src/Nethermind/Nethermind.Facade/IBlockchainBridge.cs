@@ -85,5 +85,8 @@ namespace Nethermind.Facade
 
         ReadOnlyBlockAccessList? GetBlockAccessList(ulong blockNumber, Hash256 blockHash);
         MemoryManager<byte>? GetBlockAccessListRlp(ulong blockNumber, Hash256 blockHash);
+
+        /// <summary>Checks whether unrestricted whole-block state is available at <paramref name="baseBlock"/> (excluding slice-only historical views).</summary>
+        bool HasFullStateForBlock(BlockHeader? baseBlock) => HasStateForBlock(baseBlock);
     }
 }

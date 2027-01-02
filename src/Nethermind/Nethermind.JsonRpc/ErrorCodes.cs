@@ -90,6 +90,12 @@ namespace Nethermind.JsonRpc
         public const int LimitExceeded = -32005;
 
         /// <summary>
+        /// Method is implemented but this node is configured not to serve it
+        /// </summary>
+        /// <remarks>See <see href="https://eips.ethereum.org/EIPS/eip-1474">EIP-1474</see>.</remarks>
+        public const int MethodNotSupported = -32004;
+
+        /// <summary>
         /// Request exceeds defined timeout limit
         /// </summary>
         public const int Timeout = -32016;

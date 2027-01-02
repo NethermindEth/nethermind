@@ -46,6 +46,13 @@ public class TraceStoreModuleTests
     }
 
     [Test]
+    public void Capture_precompiles_defaults_to_false_and_is_opt_in()
+    {
+        TraceStoreConfig defaults = new();
+        Assert.That(defaults.CapturePrecompiles, Is.False);
+    }
+
+    [Test]
     public void Decorates_trace_module_to_serve_from_db([Values] bool addressIndexEnabled)
     {
         TraceStoreConfig config = new() { Enabled = true, BlocksToKeep = 0, AddressIndexEnabled = addressIndexEnabled };
