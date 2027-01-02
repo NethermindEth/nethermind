@@ -19,11 +19,13 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Evm;
 using Nethermind.Facade.Eth;
+using Nethermind.HealthChecks;
 using Nethermind.Int256;
 using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Test;
 using Nethermind.Merge.Plugin.BlockProduction;
 using Nethermind.Merge.Plugin.Data;
+using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
 using Nethermind.Synchronization.ParallelSync;
@@ -57,7 +59,18 @@ public partial class EngineModuleTests
             _ => (await rpc.engine_getPayloadV8(id)).ErrorCode
         };
 
-        Assert.That(errorCode, Is.EqualTo(supported ? 0 : MergeErrorCodes.UnsupportedFork));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errorCode, Is.EqualTo(supported ? 0 : MergeErrorCodes.UnsupportedFork));
+            if (version == EngineApiVersions.GetPayload.V8)
+            {
+                TestSingleReleaseSpecProvider provider = new(spec);
+                EngineRpcCapabilitiesProvider capabilities = new(provider);
+                Assert.That(capabilities.GetJsonRpcCapabilities()[nameof(IEngineRpcModule.engine_getPayloadV8)].IsEnabled(), Is.EqualTo(supported));
+                Assert.That(capabilities.GetJsonRpcCapabilities()[nameof(IEngineRpcModule.engine_newPayloadV7)].IsEnabled(), Is.EqualTo(supported));
+                Assert.That(new ExecutionPayloadV5().ValidateForkOnNewPayload(provider, EngineApiVersions.NewPayload.V7), Is.EqualTo(supported));
+            }
+        }
     }
 
     private static IEnumerable<TestCaseData> GetPayloadForkCases()
@@ -71,6 +84,7 @@ public partial class EngineModuleTests
             (Amsterdam.Instance, [6]),
             // Only getPayloadV8 carries the EIP-8141 dependency proof, and its payload extends Amsterdam's, so a frame fork
             // without Amsterdam has no getPayload version rather than one whose payload cannot be imported back.
+            (new OverridableReleaseSpec(Amsterdam.Instance) { IsDependencyProofEnabled = true, IsEip7805Enabled = true }, []),
             (new OverridableReleaseSpec(Osaka.Instance) { IsDependencyProofEnabled = true }, []),
             (new OverridableReleaseSpec(Amsterdam.Instance) { IsDependencyProofEnabled = true }, [8])
         ];
