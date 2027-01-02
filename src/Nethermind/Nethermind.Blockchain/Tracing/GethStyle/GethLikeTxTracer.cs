@@ -5,6 +5,7 @@ using System;
 using System.Text.Json;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Specs;
 using Nethermind.Evm;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
@@ -43,6 +44,11 @@ public abstract class GethLikeTxTracer : TxTracer, ITraceImplicitStop, ITraceOpe
     public sealed override bool IsTracingStack { get; protected set; }
     protected bool IsTracingFullMemory { get; }
     protected long CurrentRefund => _refundTracker?.Refund ?? 0;
+
+    // The processor measures frame calldata during execution. Only then does the budget include
+    // the full intrinsic cost, which the sum of the individual frame limits leaves out.
+    private protected static ulong GetFrameGasBudget(Transaction tx, IReleaseSpec spec) =>
+        FrameTxValidation.TryCalculateGasBudget(tx, spec, out _, out _, out ulong maxGas) ? maxGas : tx.GasLimit;
 
     private static readonly JsonEncodedText PrevRandaoJsonName = JsonEncodedText.Encode(nameof(Instruction.PREVRANDAO));
 

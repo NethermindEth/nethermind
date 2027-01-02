@@ -13,6 +13,7 @@ using Nethermind.Core;
 using Nethermind.Int256;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Specs;
 using Nethermind.Evm;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
@@ -60,11 +61,11 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
     private Stack<(Log.Contract Contract, bool IsCreate)>? _contracts;
     private int _depth = -1;
 
-    // Context is updated only of first ReportAction call.
     private readonly Context _ctx;
     private readonly TracerFunctions _functions;
 
-    internal bool IsFrameTransaction { get; init; }
+    internal Transaction? Transaction { get; init; }
+    internal IReleaseSpec? FrameTxSpec { get; init; }
 
     /// <summary>Whether the fork of the traced block enables EIP-8565, which decides how <c>log.op</c> names 0xa5.</summary>
     internal bool IsEip8565Enabled { get; init; }
@@ -183,6 +184,8 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
         CheckDeadline();
         GethLikeTxTrace result = base.BuildResult();
 
+        // Simulation resolves omitted gas after tracing starts, before result(ctx, db) runs.
+        if (Transaction is { } tx) _ctx.gas = FrameTxSpec is null ? tx.GasLimit : GetFrameGasBudget(tx, FrameTxSpec);
         result.TxHash = _ctx.TxHash;
         if (!_captureErrors)
         {
@@ -476,7 +479,7 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
     public override void ReportActionRevert(ulong gasLeft, ReadOnlyMemory<byte> output)
     {
         base.ReportActionRevert(gasLeft, output);
-        if (_depth == 0 && !IsFrameTransaction) _rootReverted = true;
+        if (_depth == 0 && FrameTxSpec is null) _rootReverted = true;
         InvokeExit(gasLeft, output, EvmExceptionType.Revert.GetEvmExceptionDescription());
     }
 

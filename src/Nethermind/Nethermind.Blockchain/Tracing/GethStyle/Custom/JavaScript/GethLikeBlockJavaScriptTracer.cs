@@ -18,7 +18,8 @@ namespace Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;
 
 public class GethLikeBlockJavaScriptTracer : BlockTracerBase<GethLikeTxTrace, GethLikeJavaScriptTxTracer>, IDisposable
 {
-    private readonly IReleaseSpec _spec;
+    private readonly ISpecProvider? _specProvider;
+    private IReleaseSpec _spec;
     private readonly GethTraceOptions _options;
     private readonly Func<CancellationToken, JavaScriptTracerWorker>? _startWorker;
     private readonly Context _ctx = new();
@@ -32,6 +33,9 @@ public class GethLikeBlockJavaScriptTracer : BlockTracerBase<GethLikeTxTrace, Ge
     private Hash256? _blockHash;
     private Address? _coinbase;
     private UInt256 _baseFee;
+
+    internal GethLikeBlockJavaScriptTracer(IWorldState worldState, ISpecProvider specProvider, GethTraceOptions options)
+        : this(worldState, specProvider.GenesisSpec, options) => _specProvider = specProvider;
 
     public GethLikeBlockJavaScriptTracer(IWorldState worldState, IReleaseSpec spec, GethTraceOptions options)
         : this(worldState, spec, options, JavaScriptTracerWorker.IsRunnerProcess ? JavaScriptTracerWorker.Start : (Func<CancellationToken, JavaScriptTracerWorker>?)null)
@@ -108,6 +112,8 @@ public class GethLikeBlockJavaScriptTracer : BlockTracerBase<GethLikeTxTrace, Ge
 
     public override void StartNewBlockTrace(Block block)
     {
+        // Simulation creates one tracer at the parent, but each child has its own gas schedule.
+        if (_specProvider is not null) _spec = _specProvider.GetSpec(block.Header);
         _ctx.block = block.Number;
         _coinbase = block.Header.GasBeneficiary ?? Address.Zero;
         // result(ctx, db) must run against this transaction's state, before the simulated header is final.
@@ -132,7 +138,7 @@ public class GethLikeBlockJavaScriptTracer : BlockTracerBase<GethLikeTxTrace, Ge
     {
         ArgumentNullException.ThrowIfNull(tx);
         SetTransactionCtx(tx);
-        bool isFrameTransaction = tx.SupportsFrames;
+        IReleaseSpec? frameTxSpec = tx.SupportsFrames ? _spec : null;
         if (_worker is { } worker)
         {
             if (!worker.CanReuse)
@@ -142,7 +148,8 @@ public class GethLikeBlockJavaScriptTracer : BlockTracerBase<GethLikeTxTrace, Ge
             }
             return _currentTxTracer = new GethLikeJavaScriptTxTracer(_worker, _db, _ctx, _options, _spec.IsPrecompile)
             {
-                IsFrameTransaction = isFrameTransaction,
+                Transaction = tx,
+                FrameTxSpec = frameTxSpec,
                 IsEip8565Enabled = _spec.IsEip8565Enabled
             };
         }
@@ -152,7 +159,8 @@ public class GethLikeBlockJavaScriptTracer : BlockTracerBase<GethLikeTxTrace, Ge
         {
             return _currentTxTracer = new GethLikeJavaScriptTxTracer(engine, _db, _ctx, _options)
             {
-                IsFrameTransaction = isFrameTransaction,
+                Transaction = tx,
+                FrameTxSpec = frameTxSpec,
                 IsEip8565Enabled = _spec.IsEip8565Enabled
             };
         }
@@ -177,7 +185,6 @@ public class GethLikeBlockJavaScriptTracer : BlockTracerBase<GethLikeTxTrace, Ge
         // A seeded synthetic call can share a hash with an earlier transaction that was skipped.
         if (_options.TxIndex is { } index && ReferenceEquals(tx, _indexedCall)) _index = (int)index;
         _ctx.txIndex = tx.Hash is not null ? _index++ : null;
-        _ctx.gas = tx.GasLimit;
         _ctx.type = "CALL";
         _ctx.From = tx.SenderAddress;
         _ctx.To = tx.To;
