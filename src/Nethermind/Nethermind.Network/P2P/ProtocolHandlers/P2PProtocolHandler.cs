@@ -361,7 +361,7 @@ public class P2PProtocolHandler(
         // * If the packet is received by a node with higher version,
         //   it can enable backwards-compatibility logic or drop the connection.
 
-        _protocolVersion = hello.P2PVersion;
+        _protocolVersion = Math.Min(ProtocolVersion, hello.P2PVersion);
 
         IOwnedReadOnlyList<Capability>? capabilities = hello.Capabilities;
         ReadOnlySpan<Capability> capabilitiesSpan = capabilities.AsSpan();
