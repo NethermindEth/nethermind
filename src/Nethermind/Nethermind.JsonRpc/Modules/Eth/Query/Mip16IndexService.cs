@@ -343,21 +343,21 @@ public sealed class Mip16IndexService : IStoppableService, IDisposable
 
             ulong retainedFloor = Math.Max(
                 _blockFinder.GetLowestBlock(),
-                Math.Max(caps?.Blocks.OldestBlock ?? 0UL, caps?.Receipts.OldestBlock ?? 0UL));
+                Math.Max(caps?.Blocks.OldestBlock ?? 0UL, caps?.Logs.OldestBlock ?? 0UL));
 
             // Only wait on fast-sync ancient feeds when synchronization can actually run; with SynchronizationEnabled=false,
             // BodiesSyncFeed/ReceiptsSyncFeed never initialize their barriers and report IsFinished=false forever.
             bool syncCanRun = _syncConfig?.SynchronizationEnabled ?? true;
             bool ancientHistoryPending = syncCanRun && (_syncProgressResolver is not null
                 ? !_syncProgressResolver.IsFastBlocksBodiesFinished() || !_syncProgressResolver.IsFastBlocksReceiptsFinished()
-                : caps is not null && (caps.Blocks.Disabled || caps.Receipts.Disabled));
+                : caps is not null && (caps.Blocks.Disabled || caps.Logs.Disabled));
 
             // When an ancient feed was intentionally skipped (e.g. FastSync with DownloadReceiptsInFastSync=false),
             // SyncProgressResolver.SyncPivot may later advance with finalized state beyond the original fast-sync pivot.
             // Treat pivot + 1 as an upper bound on skipped history (never skipping a transiently missing first post-pivot
             // block), while discovering the actual receipt boundary from retainedFloor / nextNum upward.
             bool hasSkippedAncientFeed = !ancientHistoryPending &&
-                ((caps is not null && (caps.Blocks.Disabled || caps.Receipts.Disabled)) ||
+                ((caps is not null && (caps.Blocks.Disabled || caps.Logs.Disabled)) ||
                  (_syncConfig is { FastSync: true } && (!_syncConfig.DownloadBodiesInFastSync || !_syncConfig.DownloadReceiptsInFastSync)));
             ulong skippedPivot = _syncProgressResolver?.SyncPivot.BlockNumber is > 0 and var sp
                 ? sp
@@ -525,9 +525,9 @@ public sealed class Mip16IndexService : IStoppableService, IDisposable
                 headNum >= curRngForBackfill.hi &&
                 caps is not null &&
                 !caps.Blocks.Disabled &&
-                !caps.Receipts.Disabled)
+                !caps.Logs.Disabled)
             {
-                ulong availFloor = Math.Max(1UL, Math.Max(caps.Blocks.OldestBlock ?? 1UL, caps.Receipts.OldestBlock ?? 1UL));
+                ulong availFloor = Math.Max(1UL, Math.Max(caps.Blocks.OldestBlock ?? 1UL, caps.Logs.OldestBlock ?? 1UL));
                 if (availFloor < curRngForBackfill.lo && CanBackfillRange(availFloor, curRngForBackfill.hi))
                 {
                     eng.ResetToStart(availFloor);

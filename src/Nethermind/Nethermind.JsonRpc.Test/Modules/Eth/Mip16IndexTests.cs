@@ -3127,4 +3127,109 @@ public class Mip16IndexTests
             if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
         }
     }
+
+    [Test]
+    public async Task Mip16IndexService_UsesCapsLogsNotTxLookupLimitedCapsReceiptsForRetentionAndBackfill()
+    {
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build();
+        for (int i = 0; i < 3; i++)
+        {
+            Transaction tx = Build.A.Transaction
+                .WithTo(TestItem.AddressC)
+                .WithValue(1)
+                .WithNonce((ulong)i)
+                .WithGasLimit(21_000)
+                .WithGasPrice(1)
+                .SignedAndResolved(TestItem.PrivateKeyA)
+                .TestObject;
+            await chain.AddBlock(tx);
+        }
+        ulong initialHead = chain.BlockTree.Head!.Number;
+        string dir = Path.Combine(Path.GetTempPath(), $"mip16-caps-logs-{Guid.NewGuid():N}");
+        try
+        {
+            IReceiptFinder fullReceipts = chain.Container.ResolveKeyed<IReceiptFinder>(IReceiptFinder.RegenerableKey);
+
+            // Seed [1..initialHead] on disk before mining the remaining blocks.
+            using (Mip16IndexService seed = new(dir, chain.BlockFinder, chain.Bridge, fullReceipts, chain.SpecProvider, null, startTimer: false))
+            {
+                seed.SyncToHead();
+                Assert.That(seed.Engine.IndexedRange(), Is.EqualTo((1UL, initialHead)));
+            }
+
+            for (int i = 3; i < 8; i++)
+            {
+                Transaction tx = Build.A.Transaction
+                    .WithTo(TestItem.AddressC)
+                    .WithValue(1)
+                    .WithNonce((ulong)i)
+                    .WithGasLimit(21_000)
+                    .WithGasPrice(1)
+                    .SignedAndResolved(TestItem.PrivateKeyA)
+                    .TestObject;
+                await chain.AddBlock(tx);
+            }
+            ulong head = chain.BlockTree.Head!.Number;
+            Assert.That(head, Is.GreaterThanOrEqualTo(initialHead + 5));
+
+            // Simulate finite TxLookupLimit: caps.Receipts floor is near head while caps.Logs (block receipts) covers 1..head.
+            bool transientMiss = true;
+            IReceiptStorage flakyStorage = Substitute.For<IReceiptStorage>();
+            flakyStorage.HasBlock(Arg.Any<ulong>(), Arg.Any<Hash256>()).Returns(ci =>
+                (!transientMiss || ci.ArgAt<ulong>(0) != initialHead + 1) &&
+                chain.ReceiptStorage.HasBlock(ci.ArgAt<ulong>(0), ci.ArgAt<Hash256>(1)));
+            flakyStorage.Get(Arg.Any<Block>(), Arg.Any<bool>(), Arg.Any<bool>()).Returns(ci =>
+                transientMiss && (ulong)ci.Arg<Block>().Number == initialHead + 1 ? [] : fullReceipts.Get(ci.Arg<Block>()));
+
+            IEthCapabilitiesProvider caps = Substitute.For<IEthCapabilitiesProvider>();
+            caps.GetCapabilities().Returns(new EthCapabilities(
+                new ChainHead(head, chain.BlockTree.Head!.Hash!),
+                new ResourceAvailability(false, 0UL),
+                new ResourceAvailability(false, head - 1),
+                new ResourceAvailability(false, 1UL),
+                new ResourceAvailability(false, 0UL))
+            { Logs = new ResourceAvailability(false, 1UL) });
+
+            using Mip16IndexService reopened = new(
+                dir, chain.BlockFinder, chain.Bridge, flakyStorage, chain.SpecProvider, null,
+                startTimer: false, capabilitiesProvider: caps, receiptStorage: flakyStorage);
+
+            // Case 1: Transient miss at initialHead + 1 with finite TxLookupLimit must NOT reset index to head - 1.
+            reopened.SyncToHead();
+            Assert.That(reopened.Engine.IndexedRange(), Is.EqualTo((1UL, initialHead)));
+
+            // Once the transient receipt returns, indexing continues cleanly to [1..head].
+            transientMiss = false;
+            reopened.SyncToHead();
+            Assert.That(reopened.Engine.IndexedRange(), Is.EqualTo((1UL, head)));
+
+            // Case 2: Backfill from a suffix [head - 1..head] must succeed using caps.Logs even when caps.Receipts is disabled (TxLookupLimit=MaxValue).
+            string dirBackfill = Path.Combine(dir, "backfill");
+            using (Mip16IndexService seedSuffix = new(dirBackfill, chain.BlockFinder, chain.Bridge, fullReceipts, chain.SpecProvider, null, startTimer: false))
+            {
+                seedSuffix.Engine.SetStartBlockIfEmpty(head - 1);
+                seedSuffix.SyncToHead();
+                Assert.That(seedSuffix.Engine.IndexedRange(), Is.EqualTo((head - 1, head)));
+            }
+
+            IEthCapabilitiesProvider disabledTxIndexCaps = Substitute.For<IEthCapabilitiesProvider>();
+            disabledTxIndexCaps.GetCapabilities().Returns(new EthCapabilities(
+                new ChainHead(head, chain.BlockTree.Head!.Hash!),
+                new ResourceAvailability(false, 0UL),
+                new ResourceAvailability(true),
+                new ResourceAvailability(false, 1UL),
+                new ResourceAvailability(false, 0UL))
+            { Logs = new ResourceAvailability(false, 1UL) });
+
+            using Mip16IndexService backfillSvc = new(
+                dirBackfill, chain.BlockFinder, chain.Bridge, fullReceipts, chain.SpecProvider, null,
+                startTimer: false, capabilitiesProvider: disabledTxIndexCaps, receiptStorage: chain.ReceiptStorage);
+            backfillSvc.SyncToHead();
+            Assert.That(backfillSvc.Engine.IndexedRange(), Is.EqualTo((1UL, head)));
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
 }
