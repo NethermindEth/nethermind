@@ -26,7 +26,7 @@ public class GuestSubstitutionsTests
 
     private static IEnumerable<TestCaseData> SubstitutedMethods()
     {
-        foreach (string guest in new[] { "Guest", "ZiskGuest", "Sp1Guest", "OpenVMGuest" })
+        foreach (string guest in new[] { "Guest", "ZiskGuest", "Sp1Guest", "OpenVMGuest", "OpenVM32Guest" })
         {
             XDocument document = XDocument.Load(Path.Combine(TestContext.CurrentContext.TestDirectory, $"{guest}.substitutions.xml"));
             foreach (XElement assembly in document.Root!.Elements("assembly"))
