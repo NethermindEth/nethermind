@@ -11,6 +11,13 @@ namespace Nethermind.Network.Discovery.Kademlia;
 internal static class DiscoveryKademliaConfigFactory
 {
     public static KademliaConfig<Node> Create(Node currentNode, IReadOnlyList<Node> bootNodes, IDiscoveryConfig discoveryConfig)
+        => Create(currentNode, bootNodes, discoveryConfig, NullDiscoveryNodeExemptions.Instance);
+
+    public static KademliaConfig<Node> Create(
+        Node currentNode,
+        IReadOnlyList<Node> bootNodes,
+        IDiscoveryConfig discoveryConfig,
+        IDiscoveryNodeExemptions exemptions)
         => new()
         {
             CurrentNodeId = currentNode,
@@ -27,8 +34,8 @@ internal static class DiscoveryKademliaConfigFactory
             BootNodes = bootNodes,
             AreSameEndpoint = static (first, second) => first.DiscoveryAddress.Equals(second.DiscoveryAddress),
             RequireReplacementValidation = true,
-            GetSubnet = node => node.Id.Equals(currentNode.Id) ? null : GetSubnet(node)?.Prefix,
-            GetScopedSubnet = node => node.Id.Equals(currentNode.Id) ? null : GetSubnet(node),
+            GetSubnet = node => node.Id.Equals(currentNode.Id) ? null : GetSubnet(node, exemptions)?.Prefix,
+            GetScopedSubnet = node => node.Id.Equals(currentNode.Id) ? null : GetSubnet(node, exemptions),
             IsVerified = static node => node.ValidatedProtocol is not null,
             MergeOnRefresh = static (incoming, existing) =>
             {
@@ -60,10 +67,14 @@ internal static class DiscoveryKademliaConfigFactory
             }
         };
 
-    private static (UInt128 Prefix, long ScopeId)? GetSubnet(Node node)
+    private static (UInt128 Prefix, long ScopeId)? GetSubnet(Node node, IDiscoveryNodeExemptions exemptions)
     {
         IPAddress address = node.DiscoveryAddress.Address;
-        if (node.IsStatic || node.IsBootnode) return null;
+        // Static and bootnode exemptions stay flag-based so they keep applying to contacts already stored
+        // in the table; trusted membership is looked up live so its revocation can be rechecked.
+        // Trusted exemption matches by node ID only: a record reusing a trusted ID from another endpoint
+        // still skips the quota, but the identity-keyed table holds at most one entry for that ID.
+        if (node.IsStatic || node.IsBootnode || exemptions.IsExempt(node.Id)) return null;
         bool local = address.IsLoopbackOrPrivateOrLinkLocal;
         Span<byte> bytes = stackalloc byte[16];
         address.TryWriteBytes(bytes, out int length);

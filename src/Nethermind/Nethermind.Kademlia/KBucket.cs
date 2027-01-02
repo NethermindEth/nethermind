@@ -111,8 +111,15 @@ public class KBucket<TNode, TKadKey>(int k)
         return true;
     }
 
-    internal int CountMatches(Func<TNode, bool> predicate) =>
-        _items.CountMatches(predicate) + _replacement.CountMatches(predicate, static (entry, match) => match(entry.Node));
+    internal int CountMatches(Func<TNode, bool> predicate) => CountMatches(predicate, int.MaxValue);
+
+    internal int CountMatches(Func<TNode, bool> predicate, int limit)
+    {
+        int count = _items.CountMatches(predicate, limit);
+        return count >= limit
+            ? count
+            : count + _replacement.CountMatches(predicate, static (entry, match) => match(entry.Node), limit - count);
+    }
 
     public void Clear()
     {

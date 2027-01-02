@@ -32,12 +32,25 @@ public abstract class DiscoveryKademliaModuleBase(Node currentNode, IReadOnlyLis
             .AddSingleton<ILoggerFactory, ILogManager>(static logManager => new NethermindLoggerFactory(logManager))
             .AddSingleton<IKademliaDistance<ValueHash256>>(ValueHash256KademliaDistance.Instance)
             .AddSingleton<IKeyOperator<PublicKey, Node, ValueHash256>, PublicKeyKeyOperator>()
-            .AddSingleton<KademliaConfig<Node>, IDiscoveryConfig>(discoveryConfig =>
+            .AddSingleton<KademliaConfig<Node>>(ctx =>
             {
-                KademliaConfig<Node> config = DiscoveryKademliaConfigFactory.Create(currentNode, bootNodes, discoveryConfig);
+                KademliaConfig<Node> config = DiscoveryKademliaConfigFactory.Create(
+                    currentNode,
+                    bootNodes,
+                    ctx.Resolve<IDiscoveryConfig>(),
+                    ctx.ResolveOptional<IDiscoveryNodeExemptions>() ?? NullDiscoveryNodeExemptions.Instance);
                 config.PublishQueriedNodesOnly = publishQueriedNodesOnly;
                 return config;
-            });
+            })
+            .AddSingleton<DiscoveryExemptionRevocation>();
+
+        builder.RegisterBuildCallback(scope =>
+        {
+            if (scope.ResolveOptional<IDiscoveryNodeExemptions>() is not null)
+            {
+                scope.Resolve<DiscoveryExemptionRevocation>();
+            }
+        });
 
         builder.RegisterType<DiscoveryPersistenceManager>()
             .UsingConstructor(typeof(INetworkStorage), typeof(INodeStatsManager), typeof(IKademliaMessageSender<PublicKey, Node>),

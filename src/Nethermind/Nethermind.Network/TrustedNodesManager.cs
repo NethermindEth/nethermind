@@ -56,5 +56,7 @@ public class TrustedNodesManager(string trustedNodesPath, ILogManager logManager
         return await UnpersistAsync(removed, networkNode, updateFile, cancellationToken);
     }
 
-    public bool IsTrusted(Enode enode) => _nodes.ContainsKey(enode.PublicKey);
+    public bool IsTrusted(Enode enode) => IsTrusted(enode.PublicKey);
+
+    public bool IsTrusted(PublicKey nodeId) => _nodes.ContainsKey(nodeId);
 }

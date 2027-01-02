@@ -167,6 +167,7 @@ public class KBucketTree<TNode, TKadKey> : IHealthRoutingTable<TNode, TKadKey>
         // As in, what would be the depth of the node assuming all branch on the traversal is populated.
         int logDistance = _distance.MaxDistance - _distance.CalculateLogDistance(_currentNodeHash, nodeHash);
         int depth = 0;
+        (UInt128 Prefix, long ScopeId)? incomingSubnet = _getSubnet?.Invoke(node);
         while (true)
         {
             if (current.IsLeaf)
@@ -177,14 +178,22 @@ public class KBucketTree<TNode, TKadKey> : IHealthRoutingTable<TNode, TKadKey>
                     SplitBucket(depth, current);
                     continue;
                 }
-                if (_getSubnet?.Invoke(node) is { } subnet)
+                if (incomingSubnet is { } subnet)
                 {
                     bool replacing = current.Bucket.TryGetStored(nodeHash, out TNode? previous);
                     if (!replacing) replacing = current.Bucket.TryGetReplacementToEvict(out previous);
-                    if (!replacing || _getSubnet(previous!) != subnet)
+                    if (!replacing || (!ReferenceEquals(previous, node) && _getSubnet!(previous!) != subnet))
                     {
-                        Func<TNode, bool> matches = item => (!replacing || !EqualityComparer<TNode>.Default.Equals(item, previous)) && _getSubnet(item) == subnet;
-                        if (current.Bucket.CountMatches(matches) >= _bucketSubnetLimit || CountSubnet(_root, matches, _tableSubnetLimit) >= _tableSubnetLimit)
+                        Func<TNode, bool> matches = item => (!replacing || !EqualityComparer<TNode>.Default.Equals(item, previous)) && _getSubnet!(item) == subnet;
+                        int bucketMatches = current.Bucket.CountMatches(matches, Math.Min(_bucketSubnetLimit, _tableSubnetLimit));
+                        if (bucketMatches >= _bucketSubnetLimit || bucketMatches >= _tableSubnetLimit)
+                        {
+                            toRefresh = default;
+                            fireAdded = false;
+                            return BucketAddResult.Full;
+                        }
+                        int remaining = _tableSubnetLimit - bucketMatches;
+                        if (CountSubnet(_root, current, matches, remaining) >= remaining)
                         {
                             toRefresh = default;
                             fireAdded = false;
@@ -219,11 +228,22 @@ public class KBucketTree<TNode, TKadKey> : IHealthRoutingTable<TNode, TKadKey>
         }
     }
 
-    private static int CountSubnet(TreeNode node, Func<TNode, bool> matches, int remaining)
+    private bool FitsSubnet(TreeNode leaf, TNode node, (UInt128 Prefix, long ScopeId) subnet)
     {
-        if (node.IsLeaf) return node.Bucket.CountMatches(matches);
-        int left = CountSubnet(node.Left!, matches, remaining);
-        return left >= remaining ? left : left + CountSubnet(node.Right!, matches, remaining - left);
+        Func<TNode, bool> matches = item =>
+            !EqualityComparer<TNode>.Default.Equals(item, node) && _getSubnet!(item) == subnet;
+        int bucketMatches = leaf.Bucket.CountMatches(matches, Math.Min(_bucketSubnetLimit, _tableSubnetLimit));
+        if (bucketMatches >= _bucketSubnetLimit || bucketMatches >= _tableSubnetLimit) return false;
+        int remaining = _tableSubnetLimit - bucketMatches;
+        return CountSubnet(_root, leaf, matches, remaining) < remaining;
+    }
+
+    private static int CountSubnet(TreeNode node, TreeNode skip, Func<TNode, bool> matches, int remaining)
+    {
+        if (remaining <= 0 || ReferenceEquals(node, skip)) return 0;
+        if (node.IsLeaf) return node.Bucket.CountMatches(matches, remaining);
+        int left = CountSubnet(node.Left!, skip, matches, remaining);
+        return left >= remaining ? left : left + CountSubnet(node.Right!, skip, matches, remaining - left);
     }
 
     public bool TryGet(in TKadKey hash, [MaybeNullWhen(false)] out TNode node)
@@ -234,7 +254,9 @@ public class KBucketTree<TNode, TKadKey> : IHealthRoutingTable<TNode, TKadKey>
         }
     }
 
-    private KBucket<TNode, TKadKey> GetBucketForHash(TKadKey nodeHash)
+    private KBucket<TNode, TKadKey> GetBucketForHash(TKadKey nodeHash) => GetLeafForHash(nodeHash).Bucket;
+
+    private TreeNode GetLeafForHash(TKadKey nodeHash)
     {
         TreeNode current = _root;
         int depth = 0;
@@ -243,7 +265,7 @@ public class KBucketTree<TNode, TKadKey> : IHealthRoutingTable<TNode, TKadKey>
             if (current.IsLeaf)
             {
                 if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Reached leaf node at depth {depth}");
-                return current.Bucket;
+                return current;
             }
 
             bool goRight = _distance.GetBit(nodeHash, depth);
@@ -307,22 +329,64 @@ public class KBucketTree<TNode, TKadKey> : IHealthRoutingTable<TNode, TKadKey>
             if (revision is not null && (!_activeRevisions.TryGetValue(nodeHash, out object? currentRevision)
                 || !ReferenceEquals(currentRevision, revision))) return false;
             if (activeOnly && !wasActive) return false;
-            bucket.TryGetStored(nodeHash, out removedNode);
+            bucket.TryGetStored(nodeHash, out TNode? storedNode);
             if (conditional && (typeof(TNode).IsValueType
-                ? !EqualityComparer<TNode>.Default.Equals(removedNode, expected)
-                : !ReferenceEquals(removedNode, expected))) return false;
-            removed = bucket.Remove(nodeHash, !_requireReplacementValidation, out promoted, out didPromote);
-            if (removed) _activeRevisions.Remove(nodeHash);
-            if (didPromote)
-            {
-                foreach ((TKadKey hash, TNode _) in bucket.GetAllWithHash())
-                {
-                    if (!_activeRevisions.ContainsKey(hash)) _activeRevisions[hash] = new object();
-                }
-            }
+                ? !EqualityComparer<TNode>.Default.Equals(storedNode, expected)
+                : !ReferenceEquals(storedNode, expected))) return false;
+            removed = RemoveFromBucketLocked(bucket, nodeHash, out wasActive, out removedNode, out didPromote, out promoted);
         }
 
         notifications = new(didPromote, promoted, removed && wasActive, removedNode);
+        return removed;
+    }
+
+    public bool Recheck(in TKadKey nodeHash)
+    {
+        bool removed = false;
+        bool wasActive = false;
+        TNode? removedNode;
+        bool didPromote = false;
+        TNode? promoted = default;
+        lock (_lock)
+        {
+            ThrowIfMergeReentered();
+            if (_getSubnet is null) return false;
+
+            TreeNode leaf = GetLeafForHash(nodeHash);
+            if (!leaf.Bucket.TryGetStored(nodeHash, out TNode? stored)) return false;
+
+            (UInt128 Prefix, long ScopeId)? subnet = _getSubnet(stored);
+            if (subnet is null || FitsSubnet(leaf, stored, subnet.Value)) return false;
+
+            removed = RemoveFromBucketLocked(leaf.Bucket, nodeHash, out wasActive, out removedNode, out didPromote, out promoted);
+        }
+
+        if (removed) Publish(new(didPromote, promoted, wasActive, removedNode));
+        return removed;
+    }
+
+    private bool RemoveFromBucketLocked(
+        KBucket<TNode, TKadKey> bucket,
+        in TKadKey nodeHash,
+        out bool wasActive,
+        out TNode? removedNode,
+        out bool didPromote,
+        out TNode? promoted)
+    {
+        wasActive = bucket.ContainsNode(nodeHash);
+        bucket.TryGetStored(nodeHash, out removedNode);
+        bool removed = bucket.Remove(nodeHash, !_requireReplacementValidation, out promoted, out didPromote);
+        if (removed)
+        {
+            _activeRevisions.Remove(nodeHash);
+        }
+        if (didPromote)
+        {
+            foreach ((TKadKey hash, TNode _) in bucket.GetAllWithHash())
+            {
+                if (!_activeRevisions.ContainsKey(hash)) _activeRevisions[hash] = new object();
+            }
+        }
         return removed;
     }
 

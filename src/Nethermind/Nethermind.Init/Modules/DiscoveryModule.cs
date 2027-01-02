@@ -63,6 +63,7 @@ public class DiscoveryModule(IInitConfig initConfig, INetworkConfig networkConfi
             // This load from file.
             .AddSingleton<ITrustedNodesManager, ILogManager>((logManager) =>
                 new TrustedNodesManager(initConfig.TrustedNodesPath.GetApplicationResourcePath(initConfig.DataDir), logManager))
+            .AddSingleton<IDiscoveryNodeExemptions, TrustedNodeExemptions>()
 
             .Bind<INodeSource, IStaticNodesManager>()
             .Bind<INodeSource, ITrustedNodesManager>()
