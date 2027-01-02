@@ -39,6 +39,95 @@ public sealed partial class KeccakHash
     internal static void KeccakF1600ArmSha3(ref ulong state) =>
         PermuteArmSha3<OffFlag, OffFlag>(ref state, ref state, 0, ref Unsafe.NullRef<ulong>());
 
+    /// <summary><see cref="PermuteInterleaved"/> with ARM SHA3, one pair of adjacent states per pass.</summary>
+    internal static void PermuteInterleavedPairsArmSha3(ref ulong states, int count)
+    {
+        int k = 0;
+        for (; k + 1 < count; k += 2) PermuteInterleavedPairArmSha3<OnFlag>(ref Unsafe.Add(ref states, k));
+        if (k < count) PermuteInterleavedPairArmSha3<OffFlag>(ref Unsafe.Add(ref states, k));
+    }
+
+    /// <summary>Permutes the two interleaved states at <paramref name="pair"/>; the second is left unchanged unless <typeparamref name="TBoth"/> is on.</summary>
+    [SkipLocalsInit]
+    private static void PermuteInterleavedPairArmSha3<TBoth>(ref ulong pair) where TBoth : struct, IFlag
+    {
+        Debug.Assert(Sha3.IsSupported);
+        ref ulong constants = ref MemoryMarshal.GetReference(RoundConstantsSpan);
+
+        Vector128<ulong> a0 = Vector128.LoadUnsafe(ref pair, 0 * InterleavedStates);
+        Vector128<ulong> a1 = Vector128.LoadUnsafe(ref pair, 1 * InterleavedStates);
+        Vector128<ulong> a2 = Vector128.LoadUnsafe(ref pair, 2 * InterleavedStates);
+        Vector128<ulong> a3 = Vector128.LoadUnsafe(ref pair, 3 * InterleavedStates);
+        Vector128<ulong> a4 = Vector128.LoadUnsafe(ref pair, 4 * InterleavedStates);
+        Vector128<ulong> a5 = Vector128.LoadUnsafe(ref pair, 5 * InterleavedStates);
+        Vector128<ulong> a6 = Vector128.LoadUnsafe(ref pair, 6 * InterleavedStates);
+        Vector128<ulong> a7 = Vector128.LoadUnsafe(ref pair, 7 * InterleavedStates);
+        Vector128<ulong> a8 = Vector128.LoadUnsafe(ref pair, 8 * InterleavedStates);
+        Vector128<ulong> a9 = Vector128.LoadUnsafe(ref pair, 9 * InterleavedStates);
+        Vector128<ulong> a10 = Vector128.LoadUnsafe(ref pair, 10 * InterleavedStates);
+        Vector128<ulong> a11 = Vector128.LoadUnsafe(ref pair, 11 * InterleavedStates);
+        Vector128<ulong> a12 = Vector128.LoadUnsafe(ref pair, 12 * InterleavedStates);
+        Vector128<ulong> a13 = Vector128.LoadUnsafe(ref pair, 13 * InterleavedStates);
+        Vector128<ulong> a14 = Vector128.LoadUnsafe(ref pair, 14 * InterleavedStates);
+        Vector128<ulong> a15 = Vector128.LoadUnsafe(ref pair, 15 * InterleavedStates);
+        Vector128<ulong> a16 = Vector128.LoadUnsafe(ref pair, 16 * InterleavedStates);
+        Vector128<ulong> a17 = Vector128.LoadUnsafe(ref pair, 17 * InterleavedStates);
+        Vector128<ulong> a18 = Vector128.LoadUnsafe(ref pair, 18 * InterleavedStates);
+        Vector128<ulong> a19 = Vector128.LoadUnsafe(ref pair, 19 * InterleavedStates);
+        Vector128<ulong> a20 = Vector128.LoadUnsafe(ref pair, 20 * InterleavedStates);
+        Vector128<ulong> a21 = Vector128.LoadUnsafe(ref pair, 21 * InterleavedStates);
+        Vector128<ulong> a22 = Vector128.LoadUnsafe(ref pair, 22 * InterleavedStates);
+        Vector128<ulong> a23 = Vector128.LoadUnsafe(ref pair, 23 * InterleavedStates);
+        Vector128<ulong> a24 = Vector128.LoadUnsafe(ref pair, 24 * InterleavedStates);
+
+        for (nuint round = 0; round < ROUNDS; round++)
+        {
+            RoundArmSha3(
+                ref a0, ref a1, ref a2, ref a3, ref a4,
+                ref a5, ref a6, ref a7, ref a8, ref a9,
+                ref a10, ref a11, ref a12, ref a13, ref a14,
+                ref a15, ref a16, ref a17, ref a18, ref a19,
+                ref a20, ref a21, ref a22, ref a23, ref a24,
+                Vector128<ulong>.Zero);
+            // Applying iota after the round, rather than passing the constant in, keeps it out of a register for
+            // the whole round; otherwise a theta parity spills.
+            a0 ^= Vector128.Create(Unsafe.Add(ref constants, round));
+        }
+
+        StoreInterleavedPair<TBoth>(a0, ref pair, 0 * InterleavedStates);
+        StoreInterleavedPair<TBoth>(a1, ref pair, 1 * InterleavedStates);
+        StoreInterleavedPair<TBoth>(a2, ref pair, 2 * InterleavedStates);
+        StoreInterleavedPair<TBoth>(a3, ref pair, 3 * InterleavedStates);
+        StoreInterleavedPair<TBoth>(a4, ref pair, 4 * InterleavedStates);
+        StoreInterleavedPair<TBoth>(a5, ref pair, 5 * InterleavedStates);
+        StoreInterleavedPair<TBoth>(a6, ref pair, 6 * InterleavedStates);
+        StoreInterleavedPair<TBoth>(a7, ref pair, 7 * InterleavedStates);
+        StoreInterleavedPair<TBoth>(a8, ref pair, 8 * InterleavedStates);
+        StoreInterleavedPair<TBoth>(a9, ref pair, 9 * InterleavedStates);
+        StoreInterleavedPair<TBoth>(a10, ref pair, 10 * InterleavedStates);
+        StoreInterleavedPair<TBoth>(a11, ref pair, 11 * InterleavedStates);
+        StoreInterleavedPair<TBoth>(a12, ref pair, 12 * InterleavedStates);
+        StoreInterleavedPair<TBoth>(a13, ref pair, 13 * InterleavedStates);
+        StoreInterleavedPair<TBoth>(a14, ref pair, 14 * InterleavedStates);
+        StoreInterleavedPair<TBoth>(a15, ref pair, 15 * InterleavedStates);
+        StoreInterleavedPair<TBoth>(a16, ref pair, 16 * InterleavedStates);
+        StoreInterleavedPair<TBoth>(a17, ref pair, 17 * InterleavedStates);
+        StoreInterleavedPair<TBoth>(a18, ref pair, 18 * InterleavedStates);
+        StoreInterleavedPair<TBoth>(a19, ref pair, 19 * InterleavedStates);
+        StoreInterleavedPair<TBoth>(a20, ref pair, 20 * InterleavedStates);
+        StoreInterleavedPair<TBoth>(a21, ref pair, 21 * InterleavedStates);
+        StoreInterleavedPair<TBoth>(a22, ref pair, 22 * InterleavedStates);
+        StoreInterleavedPair<TBoth>(a23, ref pair, 23 * InterleavedStates);
+        StoreInterleavedPair<TBoth>(a24, ref pair, 24 * InterleavedStates);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void StoreInterleavedPair<TBoth>(Vector128<ulong> lane, ref ulong pair, nuint offset) where TBoth : struct, IFlag
+    {
+        if (TBoth.IsActive) lane.StoreUnsafe(ref pair, offset);
+        else lane.GetLower().StoreUnsafe(ref pair, offset);
+    }
+
     private static void ComputePaddedPairArmSha3(ref byte inputs, int paddedLength, ref byte output)
     {
         ref ulong state = ref Unsafe.As<byte, ulong>(ref inputs);
