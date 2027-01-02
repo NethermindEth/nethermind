@@ -70,6 +70,7 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
     private SyncStatusList _syncStatusList;
     private bool _feedInitialized;
     private bool _barrierFallbackLogged;
+    private bool _delayNextRequest;
     private ulong _unavailableCutoff;
 
     protected override bool ShouldFinish => !_syncConfig.DownloadBlockAccessListsInFastSync || !_blockAccessListsEverEnabled || AllDownloaded;
@@ -224,6 +225,8 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
         // There is nothing to download until the sync pivot passes the EIP-7928 activation, which can be long after state sync.
         while (PivotHasNoBlockAccessLists) await Task.Delay(_syncConfig.MultiSyncModeSelectorLoopTimerMs, token);
         if (!_feedInitialized) InitializeFeed();
+        // The peer is not put to sleep for a header missing locally, so the delay is what slows down the retries.
+        if (Interlocked.Exchange(ref _delayNextRequest, false)) await Task.Delay(_syncConfig.MultiSyncModeSelectorLoopTimerMs, token);
 
         BlockAccessListsSyncBatch? batch = null;
         int requestSize =
@@ -272,8 +275,12 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
                 return SyncResponseHandlingResult.InternalError;
             }
 
-            int added = InsertBlockAccessLists(batch);
-            return added == 0 ? SyncResponseHandlingResult.NoProgress : SyncResponseHandlingResult.OK;
+            int added = InsertBlockAccessLists(batch, out bool onlyHeadersMissing);
+            if (added != 0) return SyncResponseHandlingResult.OK;
+            if (!onlyHeadersMissing) return SyncResponseHandlingResult.NoProgress;
+
+            Volatile.Write(ref _delayNextRequest, true);
+            return SyncResponseHandlingResult.Emptish;
         }
         catch (Exception ex) when (batch is not null && ex is not OperationCanceledException)
         {
@@ -292,30 +299,17 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
         }
     }
 
-    private bool IsValidAccessList(BlockInfo blockInfo, ReadOnlySpan<byte> accessListRlp, out string? errorMessage)
-    {
-        BlockHeader? header = _blockTree.FindHeader(blockInfo.BlockHash, blockNumber: blockInfo.BlockNumber);
-        bool isValid;
-        if (header is null)
-        {
-            errorMessage = "missing header";
-            isValid = false;
-        }
-        else
-        {
-            isValid = BlockAccessListHashValidator.Validate(header, accessListRlp, out errorMessage);
-        }
-
-        return isValid;
-    }
-
-    private int InsertBlockAccessLists(BlockAccessListsSyncBatch batch)
+    private int InsertBlockAccessLists(BlockAccessListsSyncBatch batch, out bool onlyHeadersMissing)
     {
         bool hasBreachedProtocol = false;
+        bool reportedUnavailable = false;
         int validResponsesCount = 0;
         int gaps = 0;
         ulong lowestGap = ulong.MaxValue;
         ulong highestGap = 0;
+        int missingHeaders = 0;
+        ulong lowestMissingHeader = ulong.MaxValue;
+        ulong highestMissingHeader = 0;
         RemoveSkippedUnavailable();
 
         BlockInfo?[] blockInfos = batch.Infos;
@@ -341,8 +335,19 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
                     break;
                 }
 
+                BlockHeader? header = _blockTree.FindHeader(blockInfo.BlockHash, blockNumber: blockInfo.BlockNumber);
+                if (header is null)
+                {
+                    // The list cannot be checked without the header, which is a local gap and not the peer's fault.
+                    missingHeaders++;
+                    lowestMissingHeader = ulong.Min(lowestMissingHeader, blockInfo.BlockNumber);
+                    highestMissingHeader = ulong.Max(highestMissingHeader, blockInfo.BlockNumber);
+                    _syncStatusList.MarkPending(blockInfo);
+                    continue;
+                }
+
                 string? errorMessage = null;
-                bool isValid = !hasBreachedProtocol && IsValidAccessList(blockInfo, accessListRlp, out errorMessage);
+                bool isValid = !hasBreachedProtocol && BlockAccessListHashValidator.Validate(header, accessListRlp, out errorMessage);
                 if (isValid)
                 {
                     // Share the store's range-deletion lock so deletion cannot pass between the cutoff check and write.
@@ -380,6 +385,8 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
             }
             else if (blockInfo is not null)
             {
+                // A reply cut short does not count, since only an explicit null says that the peer lacks the list.
+                reportedUnavailable |= hasAccessListResponse;
                 if (hasAccessListResponse && IsUnavailableEverywhere(blockInfo.BlockNumber, batch.ResponseSourcePeer?.SyncPeer))
                 {
                     MarkInserted(blockInfo.BlockNumber);
@@ -397,8 +404,12 @@ public class BlockAccessListsSyncFeed : BarrierSyncFeed<BlockAccessListsSyncBatc
         if (gaps > 0 && _logger.IsWarn)
             _logger.Warn($"Leaving out {gaps} block access lists between {lowestGap} and {highestGap}: unavailable from {MaxUnavailableResponses} peers.");
 
+        if (missingHeaders > 0 && _logger.IsWarn)
+            _logger.Warn($"Could not find headers of {missingHeaders} blocks between {lowestMissingHeader} and {highestMissingHeader} to check their block access lists.");
+
         UpdateSyncReport();
         LogPostProcessingBatchInfo(batch, validResponsesCount);
+        onlyHeadersMissing = missingHeaders > 0 && validResponsesCount == 0 && !hasBreachedProtocol && !reportedUnavailable;
         return validResponsesCount;
     }
 
