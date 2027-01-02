@@ -68,6 +68,15 @@ public class TraceTests
     public void Traces_start_after_the_operand_of_an_EIP8024_instruction(byte opcode, byte operand, int[] starts) =>
         Assert.That(Segments.TraceStarts([opcode, operand, 0x19, 0x19, 0x00]), Is.EqualTo(starts));
 
+    [TestCase("610fff5a10600957195b1919", new[] { 8, 10 }, Description = "PUSH2 GAS LT PUSH1 JUMPI")]
+    [TestCase("610fff5a11600957195b1919", new[] { 4, 8, 10 }, Description = "GT in place of LT is not fused")]
+    [TestCase("541c901919", new[] { 3 }, Description = "SLOAD, then SHR SWAP1")]
+    [TestCase("541c821919", new[] { 3 }, Description = "SLOAD, then SHR DUP3")]
+    [TestCase("541c811919", new[] { 2 }, Description = "SHR DUP2 is not fused")]
+    [TestCase("60011c901919", new[] { 0 }, Description = "A shift after a push is part of the run")]
+    public void Traces_do_not_start_inside_what_the_interpreter_runs_fused(string code, int[] starts) =>
+        Assert.That(Segments.TraceStarts(Convert.FromHexString(code)), Is.EqualTo(starts));
+
     // PUSH1 3, JUMP, JUMPDEST, STOP
     [TestCase(new byte[] { 0x60, 0x03, 0x56, 0x5b, 0x00 }, 2, true, new[] { 2 }, Description = "After a jump")]
     // CALLDATASIZE, PUSH1 5, JUMPI, STOP, JUMPDEST, STOP

@@ -87,7 +87,7 @@ internal static class Opcodes
     public const byte Add = 0x01, Sub = 0x03, Lt = 0x10, Gt = 0x11, Slt = 0x12, Sgt = 0x13, Eq = 0x14, IsZero = 0x15,
         And = 0x16, Or = 0x17, Xor = 0x18, Not = 0x19, Shl = 0x1b, Shr = 0x1c, CallDataLoad = 0x35, CallDataSize = 0x36,
         Pop = 0x50, MLoad = 0x51, MStore = 0x52, Jump = 0x56, JumpI = 0x57, Gas = 0x5a, JumpDest = 0x5b, Push0 = 0x5f,
-        Push1 = 0x60, Push2 = 0x61, Push32 = 0x7f, Dup1 = 0x80, Dup16 = 0x8f, Swap1 = 0x90, Swap16 = 0x9f,
+        Push1 = 0x60, Push2 = 0x61, Push32 = 0x7f, Dup1 = 0x80, Dup3 = 0x82, Dup16 = 0x8f, Swap1 = 0x90, Swap16 = 0x9f,
         DupN = 0xe6, SwapN = 0xe7, Exchange = 0xe8;
 
     /// <summary>The static gas of every opcode a segment can hold. The memory and calldata opcodes run compiled only
@@ -294,6 +294,21 @@ internal static class Segments
         }
     }
 
+    /// <summary>How many instructions after the one at <paramref name="index"/>, which no segment holds there, the guest's
+    /// interpreter runs in its handler: it never dispatches them, so no trace can start at one.</summary>
+    /// <remarks>The fused handlers of <c>VirtualMachine.FusedPairs.zkevm.cs</c> that start with such an instruction. The others
+    /// start with one a segment holds, and a trace starts there instead.</remarks>
+    private static int FusedAfter(Op[] ops, int index)
+    {
+        byte After(int n) => index + n < ops.Length ? ops[index + n].Opcode : (byte)0;
+        return ops[index].Opcode switch
+        {
+            Opcodes.Push2 when (After(1), After(2), After(3), After(4)) is (Opcodes.Gas, Opcodes.Lt, Opcodes.Push1, Opcodes.JumpI) => 4,
+            Opcodes.Shr when After(1) is Opcodes.Swap1 or Opcodes.Dup3 => 1,
+            _ => 0
+        };
+    }
+
     /// <summary>Splits <paramref name="code"/> into maximal runs of the opcodes a segment holds.</summary>
     public static List<Segment> Split(byte[] code)
     {
@@ -308,8 +323,9 @@ internal static class Segments
             current.Clear();
         }
 
-        foreach (Op op in ops)
+        for (int i = 0; i < ops.Length; i++)
         {
+            Op op = ops[i];
             Op? previous = current.Count > 0 ? current[^1] : null;
             if (op.Opcode == Opcodes.JumpDest && current.Count > 0) Close(op.Pc, SegmentEnd.Fall);
             if (current.Count >= MaxOps)
@@ -322,6 +338,7 @@ internal static class Segments
             if (op.Opcode == Opcodes.Push2 && op.Pc + 3 < code.Length && code[op.Pc + 3] == Opcodes.Gas)
             {
                 Close(op.Pc, SegmentEnd.Fall);
+                i += FusedAfter(ops, i);
                 continue;
             }
 
@@ -346,6 +363,7 @@ internal static class Segments
             else
             {
                 Close(op.Pc, SegmentEnd.Fall);
+                i += FusedAfter(ops, i);
             }
         }
 
