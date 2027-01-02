@@ -161,6 +161,7 @@ public class SnapshotBundleWarmerTests
         using SnapshotBundle bundle = new(FlatTestHelpers.MakeBundle(_pool, reader), _buffer, _pool, usage);
 
         bundle.WarmUp(address, root, ValueKeccak.Zero, forDelete: false);
+        Assert.That(reader.LastFlags, Is.EqualTo(storage ? ReadFlags.HintCacheMiss : ReadFlags.None));
         if (warmUp) bundle.WarmUp(address, root, ValueKeccak.Zero, forDelete: false);
         else Assert.That(FlatTestHelpers.LoadRlp((action, nodes) => bundle.TryLoadTrieNodeRecord(address, TreePath.Empty, root.Hash, action, nodes)), Is.EqualTo(persisted[TreePath.Empty]));
 
@@ -651,21 +652,32 @@ public class SnapshotBundleWarmerTests
         private int _reads;
 
         public int Reads => Volatile.Read(ref _reads);
+        private int _lastFlags = -1;
+
+        public ReadFlags? LastFlags
+        {
+            get
+            {
+                int flags = Volatile.Read(ref _lastFlags);
+                return flags < 0 ? null : (ReadFlags)flags;
+            }
+        }
 
         bool IPersistence.IPersistenceReader.TryLoadStateRlp<TArg>(in TreePath path, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) =>
-            Load(path, action, arg);
+            Load(path, flags, action, arg);
 
         bool IPersistence.IPersistenceReader.TryLoadStorageRlp<TArg>(Hash256 address, in TreePath path, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) =>
-            Load(path, action, arg);
+            Load(path, flags, action, arg);
 
         bool IPersistence.IPersistenceReader.TryLoadStateRlp<TArg>(in TreePath path, in ValueHash256 hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) =>
-            Load(path, action, arg);
+            Load(path, flags, action, arg);
 
         bool IPersistence.IPersistenceReader.TryLoadStorageRlp<TArg>(in ValueHash256 address, in TreePath path, in ValueHash256 hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) =>
-            Load(path, action, arg);
+            Load(path, flags, action, arg);
 
-        private bool Load<TArg>(in TreePath path, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
+        private bool Load<TArg>(in TreePath path, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
         {
+            Volatile.Write(ref _lastFlags, (int)flags);
             byte[]? rlp = Load(path);
             if (rlp is null) return false;
             Span<byte> buffer = stackalloc byte[rlp.Length];
