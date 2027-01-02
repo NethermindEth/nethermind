@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Reflection;
 using System.Text;
@@ -6329,19 +6330,35 @@ namespace Nethermind.TxPool.Test
         // EIP-8298: a prefix relying on code that can change by delegating is admitted, but only up to the cap
         // per account, so one code change can invalidate a bounded number of pending transactions.
         [Test]
-        public void Frame_transactions_relying_on_the_same_delegating_code_are_capped()
+        public async Task Shared_code_dependencies_are_revalidated_and_only_capped_uses_take_slots([Values] bool capped)
         {
-            IFrameTxPrefixSimulator simulator = Substitute.For<IFrameTxPrefixSimulator>();
-            SimulatesAs(simulator, FrameTxSimulationResult.Accept(TestItem.AddressD, DelegatingCodeDependency));
-            _txPool = CreatePool(new TxPoolConfig { FrameTxMaxVerifyGas = 0, FrameTxMaxPendingPerDelegatingCode = 2 },
-                new TestSpecProvider(Eip8141Prototype.Instance), frameTxPrefixSimulator: simulator);
+            byte[] code = [(byte)Instruction.STOP];
+            _stateProvider.InsertCode(code, TestItem.AddressE);
+            FrameTxCodeDependency dependency = new(TestItem.AddressE, ValueKeccak.Compute(code), CountsTowardAccountLimit: capped);
+            IFrameTxPrefixSimulator simulator = CreatePoolWithSimulator(FrameTxSimulationResult.Accept(TestItem.AddressD, [dependency]),
+                config: new TxPoolConfig { FrameTxMaxVerifyGas = 0, FrameTxMaxPendingPerDelegatingCode = 2 });
             EnsureSenderBalance(TestItem.AddressD, UInt256.MaxValue);
             PrivateKey[] senders = [TestItem.PrivateKeyA, TestItem.PrivateKeyB, TestItem.PrivateKeyC];
             foreach (PrivateKey sender in senders) EnsureSenderBalance(sender.Address, UInt256.MaxValue);
 
             AcceptTxResult[] results = Array.ConvertAll(senders, sender => _txPool.SubmitTx(SponsoredFrameTx(sender, TestItem.PrivateKeyD), TxHandlingOptions.None));
 
-            Assert.That(results, Is.EqualTo(new[] { AcceptTxResult.Accepted, AcceptTxResult.Accepted, AcceptTxResult.FrameTxCodeDependencyLimitReached }));
+            Assert.That(results, Is.EqualTo(new[] { AcceptTxResult.Accepted, AcceptTxResult.Accepted, capped ? AcceptTxResult.FrameTxCodeDependencyLimitReached : AcceptTxResult.Accepted }));
+
+            Block parent = Build.A.Block.WithNumber(1).TestObject;
+            await RaiseBlockAddedToMainAndWaitForNewHead(parent);
+            _stateProvider.InsertCode([(byte)Instruction.INVALID], TestItem.AddressE);
+            SimulatesAs(simulator, FrameTxSimulationResult.Reject("callee code changed"));
+            simulator.ClearReceivedCalls();
+            Block changed = Build.A.Block.WithNumber(2).WithParent(parent).TestObject;
+            changed.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { TestItem.AddressE };
+            await RaiseBlockAddedToMainAndWaitForNewHead(changed);
+
+            using (Assert.EnterMultipleScope())
+            {
+                simulator.ReceivedWithAnyArgs(capped ? 2 : 3).Simulate(Arg.Any<Transaction>());
+                Assert.That(_txPool.GetPendingTransactionsCount(), Is.Zero);
+            }
         }
 
         // SETCODEFROM rewrites only the account it runs as, so proxies sharing bytecode do not share a budget.
@@ -7484,30 +7501,199 @@ namespace Nethermind.TxPool.Test
         }
 
         [Test]
-        public async Task Revalidation_tracks_a_delegation_installed_after_admission()
+        public async Task Revalidation_tracks_a_delegation_installed_after_admission([Values] bool redelegatedBeforeTimeout)
         {
             // The delegate is a head-state snapshot, so a sender that delegates after admission must be
             // re-indexed or the account whose code its prefix runs stops being watched.
-            IFrameTxPrefixSimulator simulator = CreatePoolWithSimulator(FrameTxSimulationResult.Accept(TestItem.AddressD));
+            FrameTxCodeDependency? previous = redelegatedBeforeTimeout ? new(TestItem.AddressB, TestItem.KeccakA) : null;
+            IFrameTxPrefixSimulator simulator = CreatePoolWithSimulator(FrameTxSimulationResult.Accept(TestItem.AddressD, senderDelegate: previous));
             EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
             EnsureSenderBalance(TestItem.AddressD, UInt256.MaxValue);
 
-            _txPool!.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None);
+            if (redelegatedBeforeTimeout) _stateProvider.InsertCode([.. Eip7702Constants.DelegationHeader, .. TestItem.AddressB.Bytes], TestItem.AddressA);
+            Assert.That(_txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            if (redelegatedBeforeTimeout) SimulatesAs(simulator, FrameTxSimulationResult.RejectTimedOut("timed out"));
+            simulator.ClearReceivedCalls();
 
             byte[] delegation = [.. Eip7702Constants.DelegationHeader, .. TestItem.AddressC.Bytes];
             _stateProvider.InsertCode(TestItem.PrivateKeyA.Address, delegation, Eip8141Prototype.Instance);
             Block delegating = Build.A.Block.WithNumber(1).TestObject;
             delegating.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { TestItem.PrivateKeyA.Address };
             await RaiseBlockAddedToMainAndWaitForNewHead(delegating);
-            simulator.ClearReceivedCalls();
+            simulator.ReceivedWithAnyArgs(1).Simulate(Arg.Any<Transaction>());
+            Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo(1));
 
             // Only the delegate moves now: without the re-index the transaction would not be revalidated.
+            _stateProvider.InsertCode([(byte)Instruction.STOP], TestItem.AddressC);
             SimulatesAs(simulator, FrameTxSimulationResult.Reject("delegate code changed"));
             Block delegateChanged = Build.A.Block.WithNumber(2).WithParent(delegating).TestObject;
             delegateChanged.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { TestItem.AddressC };
             await RaiseBlockAddedToMainAndWaitForNewHead(delegateChanged);
 
             Assert.That(_txPool.GetPendingTransactionsCount(), Is.Zero);
+        }
+
+        [Test]
+        public async Task Keystore_change_revalidates_only_senders_on_the_default_code([Values] bool onDefaultCode)
+        {
+            IFrameTxPrefixSimulator simulator = CreatePoolWithSimulator(FrameTxSimulationResult.Accept(TestItem.AddressD));
+            EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
+            EnsureSenderBalance(TestItem.AddressD, UInt256.MaxValue);
+            if (onDefaultCode)
+            {
+                _stateProvider.InsertCode(TestItem.PrivateKeyA.Address, Eip7851Constants.CreateEcdsaDisabledDelegation(Eip8141Constants.DefaultAccountAddress), Eip8141Prototype.Instance);
+            }
+
+            Assert.That(_txPool!.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+
+            Block parent = Build.A.Block.WithNumber(1).TestObject;
+            parent.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { TestItem.AddressF };
+            await RaiseBlockAddedToMainAndWaitForNewHead(parent);
+
+            SimulatesAs(simulator, FrameTxSimulationResult.Reject("keystore row cleared"));
+            Block keyCleared = Build.A.Block.WithNumber(2).WithParent(parent).TestObject;
+            keyCleared.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { Eip8141Constants.KeystoreAddress };
+            await RaiseBlockAddedToMainAndWaitForNewHead(keyCleared);
+
+            Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo(onDefaultCode ? 0 : 1));
+        }
+
+        [Test]
+        public async Task Keystore_change_revalidates_a_sender_that_became_keyed_after_admission()
+        {
+            IFrameTxPrefixSimulator simulator = CreatePoolWithSimulator(FrameTxSimulationResult.Accept(TestItem.AddressD));
+            EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
+            EnsureSenderBalance(TestItem.AddressD, UInt256.MaxValue);
+
+            Assert.That(_txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+
+            _stateProvider.InsertCode(TestItem.PrivateKeyA.Address, Eip7851Constants.CreateEcdsaDisabledDelegation(Eip8141Constants.DefaultAccountAddress), Eip8141Prototype.Instance);
+            Block migrating = Build.A.Block.WithNumber(1).TestObject;
+            migrating.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { TestItem.PrivateKeyA.Address };
+            await RaiseBlockAddedToMainAndWaitForNewHead(migrating);
+
+            SimulatesAs(simulator, FrameTxSimulationResult.Reject("keystore row removed"));
+            Block keyRemoved = Build.A.Block.WithNumber(2).WithParent(migrating).TestObject;
+            keyRemoved.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { Eip8141Constants.KeystoreAddress };
+            await RaiseBlockAddedToMainAndWaitForNewHead(keyRemoved);
+
+            Assert.That(_txPool.GetPendingTransactionsCount(), Is.Zero);
+        }
+
+        [TestCase(true, true, true)]
+        [TestCase(false, true, true)]
+        [TestCase(true, false, false)]
+        [TestCase(false, false, false)]
+        public async Task Keystore_change_revalidates_a_transaction_whose_last_simulation_made_a_keystore_call(bool atAdmission, bool afterResimulation, bool evicted)
+        {
+            IFrameTxPrefixSimulator simulator = CreatePoolWithSimulator(FrameTxSimulationResult.Accept(TestItem.AddressD, madeKeystoreCall: atAdmission));
+            EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
+            EnsureSenderBalance(TestItem.AddressD, UInt256.MaxValue);
+            Assert.That(_txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+
+            SimulatesAs(simulator, FrameTxSimulationResult.Accept(TestItem.AddressD, madeKeystoreCall: afterResimulation));
+            Block senderChanged = Build.A.Block.WithNumber(1).TestObject;
+            senderChanged.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { TestItem.PrivateKeyA.Address };
+            await RaiseBlockAddedToMainAndWaitForNewHead(senderChanged);
+
+            SimulatesAs(simulator, FrameTxSimulationResult.Reject("keystore row removed"));
+            Block rowRemoved = Build.A.Block.WithNumber(2).WithParent(senderChanged).TestObject;
+            rowRemoved.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { Eip8141Constants.KeystoreAddress };
+            await RaiseBlockAddedToMainAndWaitForNewHead(rowRemoved);
+
+            Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo(evicted ? 0 : 1));
+            if (!evicted) return;
+
+            simulator.ClearReceivedCalls();
+            Block nextRowRemoved = Build.A.Block.WithNumber(3).WithParent(rowRemoved).TestObject;
+            nextRowRemoved.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { Eip8141Constants.KeystoreAddress };
+            await RaiseBlockAddedToMainAndWaitForNewHead(nextRowRemoved);
+
+            simulator.DidNotReceiveWithAnyArgs().Simulate(Arg.Any<Transaction>());
+        }
+
+        [TestCase(true, false)]
+        [TestCase(false, false)]
+        [TestCase(true, true)]
+        public async Task Keystore_change_revalidates_a_deploy_frame_transaction_whose_initcode_called_the_keystore(bool madeKeystoreCall, bool timeOut)
+        {
+            byte[] initCode = [(byte)Instruction.STOP];
+            Address deployed = ContractAddress.From(Eip8141Constants.Eip7997FactoryAddress, new byte[32], initCode);
+            IFrameTxPrefixSimulator simulator = CreatePoolWithSimulator(FrameTxSimulationResult.Accept(deployed, madeKeystoreCall: madeKeystoreCall));
+            EnsureSenderBalance(deployed, UInt256.MaxValue);
+            Transaction tx = new()
+            {
+                Type = TxType.FrameTx,
+                ChainId = _specProvider.ChainId,
+                Nonce = 0,
+                SenderAddress = deployed,
+                Frames =
+                [
+                    new TxFrame(FrameMode.Default, FrameFlags.None, Eip8141Constants.Eip7997FactoryAddress, executionGasLimit: 100_000, stateGasLimit: 100_000, UInt256.Zero, (byte[])[.. new byte[32], .. initCode]),
+                    new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 100_000, UInt256.Zero, Array.Empty<byte>()),
+                ],
+                GasLimit = 1_000_000,
+                GasPrice = 1.GWei,
+                DecodedMaxFeePerGas = 1.GWei,
+                MaxFee = (UInt256)1_000_000 * 1.GWei,
+            };
+            tx.Hash = tx.CalculateHash();
+            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+
+            Block parent = Build.A.Block.WithNumber(1).TestObject;
+            parent.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { TestItem.AddressF };
+            await RaiseBlockAddedToMainAndWaitForNewHead(parent);
+
+            if (timeOut)
+            {
+                parent = await TimeOutOnSenderChange(simulator, deployed, parent);
+                Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo(1));
+            }
+            await RejectOnKeystoreChange(simulator, parent);
+
+            Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo(madeKeystoreCall ? 0 : 1));
+        }
+
+        [Test]
+        public async Task Blob_frame_transaction_keeps_its_last_accepted_keystore_dependency_after_a_timeout(
+            [Values(BlobsSupportMode.InMemory, BlobsSupportMode.StorageWithReorgs)] BlobsSupportMode mode)
+        {
+            IFrameTxPrefixSimulator simulator = CreatePoolWithSimulator(FrameTxSimulationResult.Accept(TestItem.AddressF),
+                config: new TxPoolConfig { BlobsSupport = mode, FrameTxMaxVerifyGas = 200_000 });
+            EnsureSenderBalance(TestItem.AddressF, UInt256.MaxValue);
+            MempoolTransaction tx = SponsoredBlobFrameTx(TestItem.PrivateKeyA);
+            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+
+            SimulatesAs(simulator, FrameTxSimulationResult.Accept(TestItem.AddressF, madeKeystoreCall: true));
+            Block parent = Build.A.Block.WithNumber(1).TestObject;
+            parent.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { TestItem.AddressA };
+            await RaiseBlockAddedToMainAndWaitForNewHead(parent);
+            if (mode.IsPersistentStorage()) DropCachedBlobTransactions();
+
+            Block timedOut = await TimeOutOnSenderChange(simulator, TestItem.AddressA, parent);
+            Assert.That(_txPool.GetPendingBlobTransactionsCount(), Is.EqualTo(1));
+            await RejectOnKeystoreChange(simulator, timedOut);
+
+            Assert.That(_txPool.GetPendingBlobTransactionsCount(), Is.Zero);
+        }
+
+        private async Task<Block> TimeOutOnSenderChange(IFrameTxPrefixSimulator simulator, Address sender, Block parent)
+        {
+            SimulatesAs(simulator, FrameTxSimulationResult.RejectTimedOut("timed out"));
+            simulator.ClearReceivedCalls();
+            Block changed = Build.A.Block.WithNumber(parent.Number + 1).WithParent(parent).TestObject;
+            changed.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { sender };
+            await RaiseBlockAddedToMainAndWaitForNewHead(changed);
+            simulator.ReceivedWithAnyArgs(1).Simulate(Arg.Any<Transaction>());
+            return changed;
+        }
+
+        private async Task RejectOnKeystoreChange(IFrameTxPrefixSimulator simulator, Block parent)
+        {
+            SimulatesAs(simulator, FrameTxSimulationResult.Reject("keystore row changed"));
+            Block keystoreChanged = Build.A.Block.WithNumber(parent.Number + 1).WithParent(parent).TestObject;
+            keystoreChanged.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { Eip8141Constants.KeystoreAddress };
+            await RaiseBlockAddedToMainAndWaitForNewHead(keystoreChanged);
         }
 
         [Test]
@@ -9410,6 +9596,7 @@ namespace Nethermind.TxPool.Test
         /// <summary>Recreates the pool over a stubbed prefix simulator answering with <paramref name="result"/>.</summary>
         /// <remarks>The verify-gas bound is out of scope for these tests, so it is disabled and whatever
         /// filter the test is about is what binds.</remarks>
+        [MemberNotNull(nameof(_txPool))]
         private IFrameTxPrefixSimulator CreatePoolWithSimulator(FrameTxSimulationResult result, ISpecProvider? specProvider = null, TxPoolConfig? config = null)
         {
             IFrameTxPrefixSimulator simulator = Substitute.For<IFrameTxPrefixSimulator>();
@@ -10120,6 +10307,35 @@ namespace Nethermind.TxPool.Test
                 .WithMaxPriorityFeePerGas(1.GWei)
                 .WithNonce(0UL)
                 .SignedAndResolved(_ethereumEcdsa, sender).TestObject;
+    }
+
+    public class PendingCodeDependencyCacheTests
+    {
+        [Test]
+        public void Uncapped_dependencies_free_no_slot_on_replacement_or_update()
+        {
+            PendingCodeDependencyCache cache = new();
+            FrameTxCodeDependency capped = new(TestItem.AddressE, TestItem.KeccakA);
+            FrameTxCodeDependency uncapped = capped with { CountsTowardAccountLimit = false };
+            ValueHash256 holder = TestItem.KeccakA;
+            ValueHash256 other = TestItem.KeccakB;
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(cache.TryReserve(holder, [capped], null, 1, out _), Is.True);
+                Assert.That(cache.TryReserve(other, [uncapped], null, 1, out _), Is.True);
+                Assert.That(cache.GetPendingCount(capped.Account), Is.EqualTo(1));
+                Assert.That(cache.TryReserve(TestItem.KeccakC, [capped], other, 1, out _), Is.False);
+                Assert.That(cache.TryUpdate(other, [capped], 1, out _), Is.False);
+                Assert.That(cache.TryUpdate(holder, [uncapped], 1, out _), Is.True);
+                Assert.That(cache.GetPendingCount(capped.Account), Is.Zero);
+                Assert.That(cache.TryUpdate(other, [capped], 1, out _), Is.True);
+                cache.Release(holder);
+                Assert.That(cache.GetPendingCount(capped.Account), Is.EqualTo(1));
+                cache.Release(other);
+                Assert.That(cache.GetPendingCount(capped.Account), Is.Zero);
+            }
+        }
     }
 
     [TestFixture, NonParallelizable]

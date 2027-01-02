@@ -22,6 +22,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Crypto;
+using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.Precompiles;
 using Nethermind.Evm.State;
@@ -40,7 +41,8 @@ namespace Nethermind.Evm.Test;
 /// <summary>
 /// EIP-8151: ecRecover returns the recovered address only when its raw code is empty or an EIP-7702 delegation
 /// designator, and otherwise returns empty output as for a failed recovery. A recovered address is charged an account
-/// access plus a warm code read, whatever its code.
+/// access plus a warm code read, whatever its code. An EIP-8565 vouch input, <c>hash, 27, 0, account</c>, is answered
+/// from the vouch storage for the base cost alone, without reading the account.
 /// </summary>
 /// <remarks>
 /// Runs through a <see cref="PrecompileCachedCodeInfoRepository"/>, as block processing does. Each measurement stores
@@ -154,23 +156,94 @@ public partial class Eip8151Tests : VirtualMachineTestsBase
         }
     }
 
-    private static byte[] CreateInputOfLength(int length)
+    [Test]
+    public void Transient_storage_at_the_old_vouch_slot_does_not_authorize_recovery()
     {
-        byte[] input = new byte[length];
-        ValidInput.AsSpan(0, Math.Min(length, ValidInput.Length)).CopyTo(input);
-        if (length > ValidInput.Length) input.AsSpan(ValidInput.Length).Fill(0xAA);
+        DeploySigner(Prepare.EvmCode.PushData(UInt256.One).PushData(RemovedTransientVouchSlot(ValidInput)).Op(Instruction.TSTORE).Op(Instruction.STOP).Done);
+        Prepare code = Prepare.EvmCode.Call(Signer, 100_000).Op(Instruction.POP);
+
+        Run(MeasureEcRecover(code, 0, Instruction.STATICCALL, PrecompileGasLimit, ValidInput).Done);
+
+        Measurement call = Read(0);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(call.Result, Is.EqualTo(UInt256.One));
+            Assert.That(call.Output, Is.EqualTo(SentinelWord));
+            Assert.That(call.ReturnDataSize, Is.EqualTo(UInt256.Zero));
+        }
+    }
+
+    [Test]
+    public void Vouch_input_reads_no_account_and_charges_the_base_cost_only(
+        [ValueSource(nameof(VouchInputAccounts))] byte[]? accountCode,
+        [Values(Instruction.CALL, Instruction.STATICCALL)] Instruction callOpcode,
+        [Values] bool enoughGas,
+        [Values] bool readBalanceAfter)
+    {
+        _spec.IsEip8565Enabled = true;
+        DeploySigner(accountCode);
+        long gasLimit = (long)EcRecoverBaseCost - (enoughGas ? 0 : 1);
+        Prepare code = MeasureEcRecover(Prepare.EvmCode, 0, callOpcode, gasLimit, VouchInput(ValidInput.AsSpan(0, 32), Signer));
+
+        Run((readBalanceAfter ? MeasureBalance(code, 1, Signer) : code).Done);
+
+        Measurement call = Read(0);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(call.Result, Is.EqualTo(enoughGas ? UInt256.One : UInt256.Zero), "success");
+            Assert.That(call.ReturnDataSize, Is.EqualTo(UInt256.Zero), "return data size");
+            Assert.That(call.Output, Is.EqualTo(SentinelWord), "output");
+            Assert.That(PrecompileCost(call, callOpcode), Is.EqualTo((ulong)gasLimit), "gas");
+            if (readBalanceAfter) Assert.That(BalanceCost(Read(1)), Is.EqualTo(ColdAccountAccess), "the account stays cold");
+            else Assert.That(_tracedState.GetGeneratingBlockAccessList()!.GetAccountChanges(Signer), Is.Null, "EIP-7928 entry");
+        }
+    }
+
+    [Test]
+    public void Vouch_input_is_answered_for_a_contract_account_without_a_key_only_while_it_vouches([Values] bool vouched)
+    {
+        _spec.IsEip8565Enabled = true;
+        Address account = new("0xabababababababababababababababababababab");
+        byte[] hash = ValidInput[..32];
+        TestState.CreateAccount(account, UInt256.Zero);
+        TestState.InsertCode(account, ContractCode, _spec);
+        byte[] code = Prepare.EvmCode.StoreDataInMemory(0, VouchInput(hash, account))
+            .CALL(PrecompileGasLimit, ECRecoverPrecompile.Address, 0, 0, Eip8151Constants.InputLength, Eip8151Constants.InputLength, 32)
+            .Op(Instruction.POP).RETURN(Eip8151Constants.InputLength, 32).Done;
+        using ExecutionEnvironment env = ExecutionEnvironment.Rent(new CodeInfo(code), Helper, Signer, Helper, 0, UInt256.Zero, ReadOnlyMemory<byte>.Empty);
+        using StackAccessTracker accessTracker = new();
+        if (vouched) accessTracker.Vouch(account, new UInt256(hash, isBigEndian: true), true);
+        Snapshot snapshot = TestState.TakeSnapshot();
+        using VmState<EthereumGasPolicy> vmState = VmState<EthereumGasPolicy>.RentTopLevel(
+            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, in accessTracker, in snapshot);
+        Machine.SetBlockExecutionContext(new BlockExecutionContext(Build.A.Block.TestObject.Header, _spec));
+        Machine.SetTxExecutionContext(new TxExecutionContext(Signer, CodeInfoRepository, null, UInt256.Zero));
+
+        TransactionSubstate substate = Machine.ExecuteTransaction<OffFlag>(vmState, TestState, NullTxTracer.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(substate.IsError, Is.False);
+            Assert.That(substate.Output.ToArray(), Is.EqualTo(vouched ? AsWord(account).ToBigEndian() : new byte[32]));
+        }
+    }
+
+    private static IEnumerable<byte[]?> VouchInputAccounts() =>
+    [
+        null,
+        [],
+        ContractCode,
+        Bytes.FromHexString("0xef0101" + new string('4', 40)),
+    ];
+
+    internal static byte[] VouchInput(ReadOnlySpan<byte> hash, Address account)
+    {
+        byte[] input = new byte[Eip8151Constants.InputLength];
+        hash.CopyTo(input);
+        input[63] = 27;
+        account.Bytes.CopyTo(input.AsSpan(input.Length - Address.Size));
         return input;
     }
-
-    private static byte[] CreatePaddedInput(byte[] input)
-    {
-        byte[] padded = new byte[ValidInput.Length];
-        input.AsSpan(0, Math.Min(input.Length, padded.Length)).CopyTo(padded);
-        return padded;
-    }
-
-    private static Address RecoveredAddress(byte[] paddedInput) =>
-        new Ecdsa().RecoverPublicKey(new Signature(paddedInput.AsSpan(64), paddedInput[63] - 27), new ValueHash256(paddedInput.AsSpan(0, 32)))!.Address;
 
     [Test]
     public void Failed_recovery_reads_no_account_and_charges_the_base_cost_only(

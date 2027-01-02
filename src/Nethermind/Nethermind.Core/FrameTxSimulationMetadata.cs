@@ -16,4 +16,5 @@ namespace Nethermind.Core;
 /// Whether <see cref="MempoolTransaction.PayerAddress"/> approved as a sponsor without code when the last simulation accepted the validation prefix.
 /// </param>
 /// <param name="ReadsPrecompileCodeHash">Whether the last accepted prefix read a precompile account's EXTCODEHASH.</param>
-public sealed record FrameTxSimulationMetadata((Address Account, ValueHash256 CodeHash)? SenderDelegate, bool PayerIsCodelessSponsor, bool ReadsPrecompileCodeHash);
+/// <param name="MadeKeystoreCall">Whether the prefix relied on Keystore storage.</param>
+public sealed record FrameTxSimulationMetadata((Address Account, ValueHash256 CodeHash)? SenderDelegate, bool PayerIsCodelessSponsor, bool ReadsPrecompileCodeHash, bool MadeKeystoreCall = false);

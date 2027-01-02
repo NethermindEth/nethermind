@@ -768,8 +768,8 @@ namespace Nethermind.TxPool
         /// through <c>CALL*</c>, so a code change at one does not trigger revalidation; and block context it
         /// reads (<c>TIMESTAMP</c>, <c>NUMBER</c>), which no change list can describe. The exception is a helper
         /// whose code can change under EIP-8298 by delegating, an account EIP-8151 ecRecover returned, or the EIP-7702
-        /// delegate of a paymaster, which admission records and this indexes; a record restored without simulation
-        /// carries none.
+        /// delegate of a paymaster. Admission also records Keystore callees for revalidation. A record restored
+        /// without simulation carries none of these dependencies.
         /// A sender's delegate and these recorded accounts matter only through their code: the prefix may read no storage
         /// but the sender's and no balance. They are indexed with the code hash the last verdict used, and a head
         /// that leaves it in place does not trigger revalidation. A sponsor without code is indexed the same way: it approves by
@@ -798,14 +798,17 @@ namespace Nethermind.TxPool
             bool compareCode = codeJudged && !widthMayBeCharged && metadata?.ReadsPrecompileCodeHash != true;
             // A delegated sender runs the delegate's code, so that account is a dependency too; the sender's
             // own code hash only pins the designation.
-            Address? delegated = metadata?.SenderDelegate?.Account ?? (resolveDelegation ? DelegationTargetOf(tx.SenderAddress!) : null);
+            bool readsKeystore = metadata?.MadeKeystoreCall == true || (resolveDelegation && UsesKeystore(tx.SenderAddress!));
+            Address? delegated = metadata?.SenderDelegate?.Account;
+            if (resolveDelegation && (!codeJudged || delegated is null)) delegated = DelegationTargetOf(tx.SenderAddress!) ?? delegated;
             FrameTxCodeDependency[] codeDependencies = _codeDependencies.Get(tx.Hash!.ValueHash256);
-            FrameTxDependency[] dependencies = new FrameTxDependency[1 + (hasDistinctPayer ? 1 : 0) + (hasDistinctPaymaster ? 1 : 0) + (delegated is not null ? 1 : 0) + codeDependencies.Length];
+            FrameTxDependency[] dependencies = new FrameTxDependency[1 + (hasDistinctPayer ? 1 : 0) + (hasDistinctPaymaster ? 1 : 0) + (delegated is not null ? 1 : 0) + (readsKeystore ? 1 : 0) + codeDependencies.Length];
             int next = 0;
             dependencies[next++] = new(tx.SenderAddress!);
             if (hasDistinctPayer) dependencies[next++] = new(payer!, compareCode && tx.PayerAddress is not null && metadata?.PayerIsCodelessSponsor == true ? ValueKeccak.OfAnEmptyString : null);
             if (hasDistinctPaymaster) dependencies[next++] = new(paymaster!);
             if (delegated is not null) dependencies[next++] = new(delegated, compareCode ? metadata?.SenderDelegate?.CodeHash : null);
+            if (readsKeystore) dependencies[next++] = new(Eip8141Constants.KeystoreAddress);
             foreach (FrameTxCodeDependency dependency in codeDependencies) dependencies[next++] = new(dependency.Account, compareCode ? dependency.CodeHash : null);
 
             if (onlyIfTracked) _frameDependencies.Update(tx.Hash!.ValueHash256, dependencies);
@@ -929,6 +932,12 @@ namespace Nethermind.TxPool
                 ? new Address(code[Eip7702Constants.DelegationHeaderLength..])
                 : null;
         }
+
+        /// <summary>Whether <paramref name="address"/> holds <c>0xef0101 || DEFAULT_ACCOUNT</c>, so its keys are
+        /// <c>KEYSTORE</c> rows a head can change without touching the account (EIP-8141 "Replacement and Eviction").</summary>
+        private bool UsesKeystore(Address address) =>
+            _accounts.TryGetAccount(address, out AccountStruct account) && account.HasCode
+            && Eip8141Constants.IsDelegatedToDefaultAccount(_headInfo.ReadOnlyStateProvider.GetCodeSpan(address));
 
         private void OnHeadChange(object? sender, BlockReplacementEventArgs e)
         {
@@ -1748,16 +1757,16 @@ namespace Nethermind.TxPool
                 return false;
             }
 
-            bool stillValid = ResolveFrameTxAgainstHead(tx, state, spec, out Address? resolvedPayer, out bool judged);
-            if (stillValid) IndexFrameTxDependencies(tx, resolvedPayer, onlyIfTracked: true, codeJudged: judged);
+            MempoolTransaction pooled = tx.CarriesBlobs && _blobTransactions.TryGetValue(tx.Hash, out MempoolTransaction? lightTx) ? lightTx : tx;
+            bool stillValid = ResolveFrameTxAgainstHead(pooled, tx.Transaction, state, spec, out Address? resolvedPayer, out bool judged);
+            if (stillValid) IndexFrameTxDependencies(pooled, resolvedPayer, onlyIfTracked: true, codeJudged: judged);
             return stillValid;
         }
 
-        private bool ResolveFrameTxAgainstHead(MempoolTransaction mempoolTx, IReadOnlyStateProvider state, IReleaseSpec spec, out Address? resolvedPayer, out bool judged)
+        private bool ResolveFrameTxAgainstHead(MempoolTransaction mempoolTx, Transaction tx, IReadOnlyStateProvider state, IReleaseSpec spec, out Address? resolvedPayer, out bool judged)
         {
             resolvedPayer = null;
             judged = true;
-            Transaction tx = mempoolTx.Transaction;
 
             // Matches TxFilteringState: a never-seen sender must read back as code-free, not zero-hashed.
             if (!_accounts.TryGetAccount(tx.SenderAddress!, out AccountStruct senderAccount)) senderAccount = AccountStruct.TotallyEmpty;
@@ -1815,7 +1824,6 @@ namespace Nethermind.TxPool
                         Interlocked.Increment(ref Metrics.PendingTransactionsFrameTxWidthUnmet);
                         return false;
                     }
-                    mempoolTx.SimulationMetadata = simulated.Metadata;
                     if (simulated.Outcome != FrameTxSimulationOutcome.Accepted)
                     {
                         judged = false;
@@ -1829,6 +1837,7 @@ namespace Nethermind.TxPool
 
                         return simulated.Indeterminate;
                     }
+                    mempoolTx.SimulationMetadata = simulated.Metadata;
                     payer = simulated.Payer;
                     // The prefix may now rely on different accounts whose code can change, re-judged against the cap.
                     if (!_codeDependencies.TryUpdate(tx.Hash!.ValueHash256, simulated.CodeDependencies, _txPoolConfig.FrameTxMaxPendingPerDelegatingCode, out bool added)) return false;

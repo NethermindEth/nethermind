@@ -3364,17 +3364,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     !TSpec.TryConsumeAccountAccessGas(ref policy, spec, in frame.AccessTracker, codeSource))
                     goto OutOfGas;
 
-                ICodeInfoRepository codeInfoRepository = vm.CodeInfoRepository;
-                CodeInfo codeInfo = ProtocolVerifiers.IsActive(codeSource, spec)
-                    ? ProtocolVerifiers.GetHaltingCode(codeSource, vm.WorldState, out Address? delegated)
-                    : codeInfoRepository.GetCachedCodeInfo(codeSource, followDelegation: false, spec, out delegated);
+                CodeInfo codeInfo = EvmInstructions.ResolveCallCode<TGasPolicy, TOpCall>(vm, codeSource, out Address? delegated);
                 if (delegated is not null)
                 {
                     if (!TSpec.TryConsumeAccountAccessGas(ref policy, spec, in frame.AccessTracker, delegated))
                         goto OutOfGas;
 
                     vm.WorldState.AddAccountRead(delegated);
-                    codeInfo = codeInfoRepository.GetDelegatedCodeInfo(delegated, spec);
+                    codeInfo = vm.CodeInfoRepository.GetDelegatedCodeInfo(delegated, spec);
                 }
 
                 if (!TSpec.TryReserveChildGas(ref policy, in gasLimit, spec, out ulong childGas))
@@ -3395,7 +3392,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     goto Dispatch;
                 }
 
-                if (codeInfo.IsEmpty)
+                if (codeInfo.IsEmpty && !ReferenceEquals(codeInfo, CodeInfo.DefaultCode))
                 {
                     vm.ReturnDataBuffer = default;
                     SetWord(ref status, 1);

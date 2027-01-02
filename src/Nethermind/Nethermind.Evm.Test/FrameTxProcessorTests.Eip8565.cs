@@ -11,18 +11,18 @@ using NUnit.Framework;
 namespace Nethermind.Evm.Test;
 
 /// <summary>An EIP-8565 vouch lasts across the frames of a transaction and goes with a failed frame or an unrolled batch.</summary>
-/// <remarks><see cref="Recipient"/> holds code and a known key: it vouches for its own signature in one frame, and
-/// <see cref="Observer"/> stores, in a later frame, the word ecRecover returns for that signature to its slot 0.</remarks>
+/// <remarks><see cref="Recipient"/> holds code and a known key: it vouches for a hash in one frame, and
+/// <see cref="Observer"/> stores, in a later frame, the word ecRecover returns for that vouch input to its slot 0.</remarks>
 public partial class FrameTxProcessorTests
 {
-    private static readonly byte[] RecipientSignature = Eip8151Tests.CreateInput(TestItem.PrivateKeyC);
+    private static readonly byte[] RecipientVouchInput = Eip8151Tests.VouchInput(Eip8151Tests.CreateInput(TestItem.PrivateKeyC)[..32], TestItem.AddressC);
 
     [Test]
     public void Execute_VouchInAFrame_ServesEcRecoverInALaterFrame()
     {
         UseEip8565();
-        DeployContract(Recipient, VouchCode(Eip8151Tests.VouchKey(RecipientSignature)).Op(Instruction.STOP).Done);
-        DeployContract(Observer, RecordEcRecoverCode(RecipientSignature));
+        DeployContract(Recipient, VouchCode(Eip8151Tests.VouchKey(RecipientVouchInput)).Op(Instruction.STOP).Done);
+        DeployContract(Observer, RecordEcRecoverCode(RecipientVouchInput));
         Transaction tx = FrameTx(nonce: 0,
             SelfVerifyFrame(),
             Frame(FrameMode.Sender, target: Recipient),
@@ -39,9 +39,9 @@ public partial class FrameTxProcessorTests
     {
         UseEip8565();
         Address terminator = TestItem.AddressD;
-        DeployContract(Recipient, VouchCode(Eip8151Tests.VouchKey(RecipientSignature)).Op(Instruction.STOP).Done);
+        DeployContract(Recipient, VouchCode(Eip8151Tests.VouchKey(RecipientVouchInput)).Op(Instruction.STOP).Done);
         DeployContract(terminator, batchFails ? RevertWithWord(0) : Prepare.EvmCode.Op(Instruction.STOP).Done);
-        DeployContract(Observer, RecordEcRecoverCode(RecipientSignature));
+        DeployContract(Observer, RecordEcRecoverCode(RecipientVouchInput));
         Transaction tx = FrameTx(nonce: 0,
             SelfVerifyFrame(),
             Frame(FrameMode.Sender, FrameFlags.AtomicBatch, target: Recipient),
@@ -58,9 +58,9 @@ public partial class FrameTxProcessorTests
     public void Execute_VouchInAFrame_GoesWithTheFrameRevert([Values] bool frameReverts)
     {
         UseEip8565();
-        Prepare vouch = VouchCode(Eip8151Tests.VouchKey(RecipientSignature));
+        Prepare vouch = VouchCode(Eip8151Tests.VouchKey(RecipientVouchInput));
         DeployContract(Recipient, (frameReverts ? vouch.PushData(0).PushData(0).Op(Instruction.REVERT) : vouch.Op(Instruction.STOP)).Done);
-        DeployContract(Observer, RecordEcRecoverCode(RecipientSignature));
+        DeployContract(Observer, RecordEcRecoverCode(RecipientVouchInput));
         Transaction tx = FrameTx(nonce: 0,
             SelfVerifyFrame(),
             Frame(FrameMode.Sender, target: Recipient),

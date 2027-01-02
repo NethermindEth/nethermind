@@ -59,10 +59,11 @@ public enum FrameTxSimulationOutcome
 /// <param name="indeterminate">Whether the outcome reflects a bound or a fault rather than the prefix.</param>
 /// <param name="nodeBound">Whether that bound was one this node imposed on itself.</param>
 /// <param name="yielded">Whether the simulation stood aside for work this node was doing at that moment.</param>
-/// <param name="codeDependencies">Accounts whose code an accepted prefix relied on and could change: EIP-8298 targets and EIP-8151 ecRecover signers.</param>
+/// <param name="codeDependencies">Code dependencies to track for revalidation, including those exempt from the per-account limit.</param>
 /// <param name="senderDelegate">The account an accepted prefix's delegated sender ran the code of.</param>
 /// <param name="payerIsCodelessSponsor">Whether an accepted prefix's payer is a sponsor without code.</param>
 /// <param name="readsPrecompileCodeHash">Whether the prefix inspected a precompile account with EXTCODEHASH.</param>
+/// <param name="madeKeystoreCall">Whether the prefix relied on Keystore storage.</param>
 public readonly struct FrameTxSimulationResult(
     FrameTxSimulationOutcome outcome,
     Address? payer,
@@ -73,7 +74,8 @@ public readonly struct FrameTxSimulationResult(
     IReadOnlyList<FrameTxCodeDependency>? codeDependencies = null,
     FrameTxCodeDependency? senderDelegate = null,
     bool payerIsCodelessSponsor = false,
-    bool readsPrecompileCodeHash = false)
+    bool readsPrecompileCodeHash = false,
+    bool madeKeystoreCall = false)
 {
     /// <summary>How far the simulation got.</summary>
     public FrameTxSimulationOutcome Outcome { get; } = outcome;
@@ -105,8 +107,8 @@ public readonly struct FrameTxSimulationResult(
     /// <remarks>A spent per-head budget is not yielded: it holds until the next head by design.</remarks>
     public bool Yielded { get; } = yielded;
 
-    /// <summary>Accounts an accepted prefix relied on whose code could change: EIP-8298 targets reachable through DELEGATECALL
-    /// or CALLCODE, and accounts EIP-8151 ecRecover returned.</summary>
+    /// <summary>Accounts whose code the pool must track for an accepted prefix, including Keystore callees
+    /// that do not count toward the per-account limit.</summary>
     public IReadOnlyList<FrameTxCodeDependency> CodeDependencies { get; } = codeDependencies ?? [];
 
     /// <summary>The account an accepted prefix's delegated sender ran the code of; <see langword="null"/> when the sender is not delegated.</summary>
@@ -121,15 +123,15 @@ public readonly struct FrameTxSimulationResult(
     public bool ReadsPrecompileCodeHash { get; } = readsPrecompileCodeHash;
 
     /// <summary>What an accepted prefix relied on, for the pool to keep; <see langword="null"/> when it reported nothing.</summary>
-    public FrameTxSimulationMetadata? Metadata => SenderDelegate is null && !PayerIsCodelessSponsor && !ReadsPrecompileCodeHash
+    public FrameTxSimulationMetadata? Metadata => SenderDelegate is null && !PayerIsCodelessSponsor && !ReadsPrecompileCodeHash && !madeKeystoreCall
         ? null
-        : new(SenderDelegate is { } senderDelegate ? (senderDelegate.Account, senderDelegate.CodeHash) : null, PayerIsCodelessSponsor, ReadsPrecompileCodeHash);
+        : new(SenderDelegate is { } senderDelegate ? (senderDelegate.Account, senderDelegate.CodeHash) : null, PayerIsCodelessSponsor, ReadsPrecompileCodeHash, madeKeystoreCall);
 
     /// <summary>The prefix ran to <paramref name="payer"/>.</summary>
     public static FrameTxSimulationResult Accept(Address payer, IReadOnlyList<FrameTxCodeDependency>? codeDependencies = null, FrameTxCodeDependency? senderDelegate = null,
-        bool payerIsCodelessSponsor = false, bool readsPrecompileCodeHash = false) =>
+        bool payerIsCodelessSponsor = false, bool readsPrecompileCodeHash = false, bool madeKeystoreCall = false) =>
         new(FrameTxSimulationOutcome.Accepted, payer, null, codeDependencies: codeDependencies, senderDelegate: senderDelegate,
-            payerIsCodelessSponsor: payerIsCodelessSponsor, readsPrecompileCodeHash: readsPrecompileCodeHash);
+            payerIsCodelessSponsor: payerIsCodelessSponsor, readsPrecompileCodeHash: readsPrecompileCodeHash, madeKeystoreCall: madeKeystoreCall);
 
     /// <summary>The prefix itself is invalid, so the transaction can be dropped.</summary>
     public static FrameTxSimulationResult Reject(string reason) => new(FrameTxSimulationOutcome.Rejected, null, reason);
