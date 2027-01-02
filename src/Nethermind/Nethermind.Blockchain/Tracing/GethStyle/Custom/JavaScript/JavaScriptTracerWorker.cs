@@ -137,7 +137,7 @@ internal sealed class JavaScriptTracerWorker : IDisposable
         using CancellationTokenSource startup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
         try
         {
-            using CancellationTokenRegistration registration = startup.Token.Register(static state => ((JavaScriptTracerWorker)state!).Stop(), worker);
+            using CancellationTokenRegistration registration = worker.StopOnCancellation(startup.Token);
             if (cgroup is not null) cgroup.Assign(worker._process!.Id);
             else if (OperatingSystem.IsWindows()) worker._memoryLimit = JavaScriptTracerWorkerLimit.AttachWindowsJob(worker._process!);
             byte[] version = worker._channel.Read(JavaScriptTracerWorkerChannel.Message.Ready, maxLength: 1);
@@ -506,10 +506,9 @@ internal sealed class JavaScriptTracerWorker : IDisposable
     {
         if (payload.Length > JavaScriptTracerWorkerContext.MaxFrameBytes)
             throw new JavaScriptTraceFailure(new InvalidDataException("The JavaScript tracer callback exceeds the worker limit."));
-        using CancellationTokenRegistration registration = cancellationToken.Register(static state => ((JavaScriptTracerWorker)state!).Stop(), this);
+        using CancellationTokenRegistration registration = StopOnCancellation(cancellationToken);
         try
         {
-            cancellationToken.ThrowIfCancellationRequested();
             _channel.Write(command, payload);
             while (true)
             {
@@ -581,7 +580,7 @@ internal sealed class JavaScriptTracerWorker : IDisposable
         _nextContractId = 0;
         cancellationToken.ThrowIfCancellationRequested();
         byte[] error;
-        using CancellationTokenRegistration registration = cancellationToken.Register(static state => ((JavaScriptTracerWorker)state!).Stop(), this);
+        using CancellationTokenRegistration registration = StopOnCancellation(cancellationToken);
         try
         {
             _channel.Write(JavaScriptTracerWorkerChannel.Message.BeginTransaction, [captureErrors ? (byte)1 : (byte)0]);
@@ -649,7 +648,7 @@ internal sealed class JavaScriptTracerWorker : IDisposable
         BinaryPrimitives.WriteInt32LittleEndian(limits, maxCollectionLength);
         BinaryPrimitives.WriteInt32LittleEndian(limits[sizeof(int)..], maxJsonParseLength);
 
-        using CancellationTokenRegistration registration = cancellationToken.Register(static state => ((JavaScriptTracerWorker)state!).Stop(), this);
+        using CancellationTokenRegistration registration = StopOnCancellation(cancellationToken);
         try
         {
             _channel.Write(JavaScriptTracerWorkerChannel.Message.Limits, limits);
@@ -665,24 +664,51 @@ internal sealed class JavaScriptTracerWorker : IDisposable
         }
     }
 
+    /// <summary>Stops the worker when <paramref name="cancellationToken"/> is cancelled, until the registration is disposed.</summary>
+    /// <remarks>Throws because <see cref="Stop"/> only logs a failure, so a later read could block on a live worker.</remarks>
+    /// <exception cref="OperationCanceledException">The token is already cancelled.</exception>
+    private CancellationTokenRegistration StopOnCancellation(CancellationToken cancellationToken)
+    {
+        CancellationTokenRegistration registration = cancellationToken.Register(static state => ((JavaScriptTracerWorker)state!).Stop(), this);
+        if (cancellationToken.IsCancellationRequested)
+        {
+            registration.Dispose();
+            throw new OperationCanceledException(cancellationToken);
+        }
+        return registration;
+    }
+
     /// <summary>Ends a pending exchange: kills the worker process, or closes the streams of a worker in this process.</summary>
     private void Stop()
     {
-        if (_process is { } process)
+        // A killed process can still report that it has not exited.
+        _broken = true;
+        try
         {
-            Terminate(process);
-            return;
+            if (_process is { } process)
+            {
+                Terminate(process);
+            }
+            else
+            {
+                DisposeStream(_toWorker);
+                DisposeStream(_fromWorker);
+            }
         }
-
-        DisposeStream(_toWorker);
-        DisposeStream(_fromWorker);
+        catch (Exception exception)
+        {
+            // A cancellation can run this on a timer thread, where an unhandled exception ends the node.
+            ILogger logger = Static.LogManager.GetClassLogger<JavaScriptTracerWorker>();
+            if (logger.IsWarn) logger.Warn($"Failed to stop the JavaScript tracer worker: {exception}");
+        }
     }
 
     private static void Terminate(Process process)
     {
         try
         {
-            if (!process.HasExited) process.Kill(entireProcessTree: true);
+            // Killing the process tree lists /proc, which fails when file descriptors run out. The worker starts no processes.
+            if (!process.HasExited) process.Kill();
         }
         catch (Exception exception) when ((exception is InvalidOperationException or Win32Exception) && process.HasExited)
         {

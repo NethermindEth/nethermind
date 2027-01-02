@@ -467,6 +467,54 @@ public class JavaScriptTracerWorkerChannelTests
     }
 
     [Test]
+    public void Failure_to_stop_the_worker_does_not_escape_the_cancellation(
+        [Values(nameof(JavaScriptTracerWorker.Compile), nameof(JavaScriptTracerWorker.BeginTransaction), nameof(JavaScriptTracerWorker.InvokeHook))] string method)
+    {
+        using CancellationTokenSource deadline = new();
+        UnclosableStream fromWorker = new(deadline);
+        using JavaScriptTracerWorker worker = JavaScriptTracerWorker.Connect(fromWorker, Stream.Null);
+
+        Assert.That(() => Call(worker, method, deadline.Token), Throws.InstanceOf<OperationCanceledException>());
+        Assert.That(fromWorker.CloseAttempted, Is.True, "The cancellation did not try to stop the worker.");
+    }
+
+    [Test]
+    public void Cancelled_callback_does_not_wait_for_a_worker_that_failed_to_stop()
+    {
+        using CancellationTokenSource deadline = new();
+        UnclosableStream fromWorker = new(deadline);
+        using JavaScriptTracerWorker worker = JavaScriptTracerWorker.Connect(fromWorker, Stream.Null);
+        deadline.Cancel();
+
+        Assert.That(() => Call(worker, nameof(JavaScriptTracerWorker.InvokeHook), deadline.Token), Throws.InstanceOf<OperationCanceledException>());
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fromWorker.CloseAttempted, Is.True, "The cancellation did not try to stop the worker.");
+            Assert.That(worker.CanReuse, Is.False);
+        }
+    }
+
+    private static void Call(JavaScriptTracerWorker worker, string method, CancellationToken cancellationToken)
+    {
+        JavaScriptTracerStateChannel state = new(Stream.Null, Stream.Null);
+        switch (method)
+        {
+            case nameof(JavaScriptTracerWorker.Compile):
+                worker.Compile("{}", maxCollectionLength: 1, maxJsonParseLength: 1, cancellationToken);
+                break;
+            case nameof(JavaScriptTracerWorker.BeginTransaction):
+                worker.BeginTransaction(state, static _ => false, captureErrors: false, cancellationToken);
+                break;
+            case nameof(JavaScriptTracerWorker.InvokeHook):
+                worker.InvokeHook(JavaScriptTracerScript.Function.setup, new Log(), new CallFrame(), new FrameResult(), "{}",
+                    state, static _ => false, cancellationToken);
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(method));
+        }
+    }
+
+    [Test]
     public void Linux_worker_requires_a_delegated_cgroup()
     {
         Assume.That(OperatingSystem.IsLinux());
@@ -538,6 +586,33 @@ public class JavaScriptTracerWorkerChannelTests
         {
             Assert.That(() => channel.ReadPayload(length, JavaScriptTracerWorkerContext.MaxFrameBytes, budget), Throws.TypeOf<EndOfStreamException>());
             Assert.That(budget.Used, Is.Zero);
+        }
+    }
+
+    /// <summary>The output of a worker that sends only its ready message. The next read cancels the trace, and closing always fails.</summary>
+    private sealed class UnclosableStream(CancellationTokenSource cancellation) : MemoryStream(ReadyMessage())
+    {
+        public bool CloseAttempted { get; private set; }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (cancellation.IsCancellationRequested) throw new InvalidOperationException("A read after the cancellation blocks on a live worker.");
+            int read = base.Read(buffer, offset, count);
+            if (read == 0) cancellation.Cancel();
+            return read;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            CloseAttempted = true;
+            throw new InvalidOperationException("The stream cannot be closed.");
+        }
+
+        private static byte[] ReadyMessage()
+        {
+            using MemoryStream ready = new();
+            new JavaScriptTracerWorkerChannel(Stream.Null, ready).Write(Message.Ready, [JavaScriptTracerWorker.ProtocolVersion]);
+            return ready.ToArray();
         }
     }
 }
