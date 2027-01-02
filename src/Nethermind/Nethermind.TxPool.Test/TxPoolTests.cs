@@ -431,7 +431,7 @@ namespace Nethermind.TxPool.Test
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo(0));
-                Assert.That(result, Is.EqualTo(AcceptTxResult.Invalid));
+                Assert.That(result, Is.EqualTo(AcceptTxResult.IntrinsicGasTooLow));
             }
         }
 
@@ -449,7 +449,7 @@ namespace Nethermind.TxPool.Test
             EnsureSenderBalance(sender, UInt256.MaxValue);
 
             AcceptTxResult result = _txPool.SubmitTx(tx, TxHandlingOptions.PersistentBroadcast);
-            AcceptTxResult expected = selfTransfer ? AcceptTxResult.Accepted : AcceptTxResult.Invalid;
+            AcceptTxResult expected = selfTransfer ? AcceptTxResult.Accepted : AcceptTxResult.IntrinsicGasTooLow;
 
             using (Assert.EnterMultipleScope())
             {
@@ -476,7 +476,7 @@ namespace Nethermind.TxPool.Test
 
             AcceptTxResult result = _txPool.SubmitTx(tx, TxHandlingOptions.PersistentBroadcast);
 
-            Assert.That(result, Is.EqualTo(AcceptTxResult.Invalid));
+            Assert.That(result, Is.EqualTo(AcceptTxResult.IntrinsicGasTooLow));
         }
 
         [Test]
@@ -572,7 +572,7 @@ namespace Nethermind.TxPool.Test
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(result, Is.EqualTo(AcceptTxResult.Invalid));
+                Assert.That(result, Is.EqualTo(AcceptTxResult.IntrinsicGasTooLow));
                 Assert.That(result.ToString(), Does.Contain("intrinsic gas too low"));
                 Assert.That(tx.IntrinsicGasMemo, Is.Null);
                 Assert.That(result.ToString(), handlingOptions == TxHandlingOptions.PersistentBroadcast

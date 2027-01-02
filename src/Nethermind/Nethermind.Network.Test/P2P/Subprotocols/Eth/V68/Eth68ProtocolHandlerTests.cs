@@ -1730,32 +1730,8 @@ public class Eth68ProtocolHandlerTests
     {
         if (!KzgPolynomialCommitments.IsInitialized) await KzgPolynomialCommitments.InitializeAsync();
         TestSpecProvider specProvider = new(Osaka.Instance);
-        IBlockTree blockTree = Build.A.BlockTree(specProvider).OfChainLength(1).TestObject;
-        ChainHeadSpecProvider headSpec = new(specProvider, blockTree);
-        TestReadOnlyStateProvider state = new();
-        state.CreateAccount(TestItem.AddressA, UInt256.MaxValue);
-        IChainHeadInfoProvider headInfo = Substitute.For<IChainHeadInfoProvider>();
-        headInfo.SpecProvider.Returns(headSpec);
-        headInfo.ReadOnlyStateProvider.Returns(state);
-        headInfo.BlockGasLimit.Returns(30_000_000UL);
-        headInfo.CurrentProofVersion.Returns(ProofVersion.V1);
-        TxPoolConfig txPoolConfig = new() { BlobsSupport = BlobsSupportMode.InMemory };
         EthereumEcdsa ecdsa = new(specProvider.ChainId);
-        await using TxPool.TxPool txPool = new(
-            ecdsa,
-            new BlobTxStorage(),
-            headInfo,
-            txPoolConfig,
-            new TxValidator(specProvider.ChainId),
-            new SpecChangeTxValidator(specProvider.ChainId),
-            LimboLogs.Instance,
-            new TransactionComparerProvider(specProvider, blockTree).GetDefaultComparer(),
-            new FrameTxWidthLedger(txPoolConfig, LimboLogs.Instance),
-            ShouldGossip.Instance);
-        _transactionPool = txPool;
-        _handler.Dispose();
-        _handler = CreateHandler(txPoolConfig, headSpec);
-        _handler.Init();
+        await using TxPool.TxPool txPool = ReplaceWithTxPool(specProvider, ecdsa, chainLength: 1);
 
         MempoolTransaction valid = Build.A.Transaction
             .WithShardBlobTxTypeAndFields(spec: Osaka.Instance)
@@ -1780,6 +1756,73 @@ public class Eth68ProtocolHandlerTests
 
         Assert.That(rejected, Is.EqualTo(AcceptTxResult.InvalidBlobProofs));
         _session.Received(1).DeliverMessage(Arg.Is<GetPooledTransactionsMessage>(m => m.EthMessage.Hashes.Count == 1 && m.EthMessage.Hashes[0] == valid.Hash));
+    }
+
+    [Test]
+    public async Task Peer_serving_a_transaction_under_gassed_since_the_fork_is_not_disconnected()
+    {
+        TestSpecProvider specProvider = new(Osaka.Instance) { NextForkSpec = Amsterdam.Instance, ForkOnBlockNumber = 1 };
+        EthereumEcdsa ecdsa = new(specProvider.ChainId);
+        await using TxPool.TxPool txPool = ReplaceWithTxPool(specProvider, ecdsa, chainLength: 2);
+
+        // EIP-7976 raises the calldata floor of a zero byte from 10 gas to 64, so 1,000 bytes alone exceed the gas limit.
+        Transaction tx = Build.A.Transaction
+            .WithType(TxType.EIP1559)
+            .WithChainId(specProvider.ChainId)
+            .WithTo(TestItem.AddressB)
+            .WithData(new byte[1_000])
+            .WithGasLimit(60_000)
+            .WithMaxFeePerGas(1.GWei)
+            .WithMaxPriorityFeePerGas(1.GWei)
+            .SignedAndResolved(ecdsa, TestItem.PrivateKeyA)
+            .TestObject;
+        Assert.That(new TxValidator(specProvider.ChainId).IsWellFormed(tx, Osaka.Instance).AsBool(), Is.True, "precondition: valid before the fork");
+
+        HandleIncomingStatusMessage();
+        using NewPooledTransactionHashesMessage68 announcement = new(
+            new ArrayPoolList<byte>(1) { (byte)tx.Type },
+            new ArrayPoolList<int>(1) { tx.GetLength() },
+            new ArrayPoolList<ValueHash256>(1) { tx.Hash!.ValueHash256 });
+        HandleZeroMessage(announcement, Eth68MessageCode.NewPooledTransactionHashes);
+        using PooledTransactionsMessage response = new(LastPooledRequestId(), new(new ArrayPoolList<MempoolTransaction>(1) { tx }));
+        HandleZeroMessage(response, Eth66MessageCode.PooledTransactions);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(txPool.IsKnown(tx.Hash), Is.True, "the pool must have judged the transaction");
+            Assert.That(txPool.GetPendingTransactionsCount(), Is.Zero);
+        }
+        _session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
+    }
+
+    private TxPool.TxPool ReplaceWithTxPool(TestSpecProvider specProvider, EthereumEcdsa ecdsa, int chainLength)
+    {
+        IBlockTree blockTree = Build.A.BlockTree(specProvider).OfChainLength(chainLength).TestObject;
+        ChainHeadSpecProvider headSpec = new(specProvider, blockTree);
+        TestReadOnlyStateProvider state = new();
+        state.CreateAccount(TestItem.AddressA, UInt256.MaxValue);
+        IChainHeadInfoProvider headInfo = Substitute.For<IChainHeadInfoProvider>();
+        headInfo.SpecProvider.Returns(headSpec);
+        headInfo.ReadOnlyStateProvider.Returns(state);
+        headInfo.BlockGasLimit.Returns(30_000_000UL);
+        headInfo.CurrentProofVersion.Returns(ProofVersion.V1);
+        TxPoolConfig txPoolConfig = new() { BlobsSupport = BlobsSupportMode.InMemory };
+        TxPool.TxPool txPool = new(
+            ecdsa,
+            new BlobTxStorage(),
+            headInfo,
+            txPoolConfig,
+            new TxValidator(specProvider.ChainId),
+            new SpecChangeTxValidator(specProvider.ChainId),
+            LimboLogs.Instance,
+            new TransactionComparerProvider(specProvider, blockTree).GetDefaultComparer(),
+            new FrameTxWidthLedger(txPoolConfig, LimboLogs.Instance),
+            ShouldGossip.Instance);
+        _transactionPool = txPool;
+        _handler.Dispose();
+        _handler = CreateHandler(txPoolConfig, headSpec);
+        _handler.Init();
+        return txPool;
     }
 
     private Eth68ProtocolHandler CreateHandler(ITxPoolConfig txPoolConfig, IChainHeadSpecProvider? specProvider = null,
