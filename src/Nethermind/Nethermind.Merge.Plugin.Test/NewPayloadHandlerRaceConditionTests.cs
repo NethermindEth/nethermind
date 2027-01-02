@@ -916,7 +916,7 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
     }
 
     [Test]
-    public async Task ValidateBlockAndProcess_waits_for_a_copy_with_another_inclusion_list_whose_request_timed_out_in_suggest()
+    public async Task ValidateBlockAndProcess_takes_the_verdict_of_a_copy_whose_request_timed_out_in_suggest_only_with_the_same_inclusion_list([Values] bool sameInclusionList)
     {
         Block block = PostMergeBlock();
 
@@ -944,7 +944,7 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         ExecutionPayloadV3 timedOutPayload = ExecutionPayloadV3.Create(block);
         timedOutPayload.InclusionListTransactions = [Rlp.Encode(Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyB).TestObject)];
         ExecutionPayloadV3 resentPayload = ExecutionPayloadV3.Create(block);
-        resentPayload.InclusionListTransactions = [Rlp.Encode(Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyC).TestObject)];
+        resentPayload.InclusionListTransactions = [Rlp.Encode(Build.A.Transaction.SignedAndResolved(sameInclusionList ? TestItem.PrivateKeyB : TestItem.PrivateKeyC).TestObject)];
 
         ResultWrapper<PayloadStatusV1> timedOut = await handler.HandleAsync(timedOutPayload).WaitAsync(AnswerWait);
         Assert.That(timedOut.Data.Status, Is.EqualTo(PayloadStatus.Syncing), "the first request gives up while its suggest is still pending");
@@ -963,12 +963,23 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
             timedOutSuggest.TrySetResult(AddBlockResult.Added);
         }
 
-        // That copy's verdict is not the re-submission's: it waits for the copy to leave and queues its own.
-        (await verdicts.Queued(1).WaitAsync(TimeSpan.FromSeconds(10))).Removed();
-        (await verdicts.Queued(2).WaitAsync(TimeSpan.FromSeconds(10))).Executed(ProcessingResult.InclusionListUnsatisfied);
+        HeldVerdict lateCopy = await verdicts.Queued(1).WaitAsync(TimeSpan.FromSeconds(10));
+        if (sameInclusionList)
+        {
+            await verdicts.Shared.WaitAsync(AnswerWait);
+            lateCopy.Executed(ProcessingResult.InclusionListUnsatisfied);
+        }
+        else
+        {
+            // That copy's verdict is not the re-submission's: it waits for the copy to leave and queues its own.
+            lateCopy.Removed();
+            (await verdicts.Queued(2).WaitAsync(TimeSpan.FromSeconds(10))).Executed(ProcessingResult.InclusionListUnsatisfied);
+        }
+
         ResultWrapper<PayloadStatusV1> result = await resent.WaitAsync(AnswerWait);
 
         Assert.That(result.Data.Status, Is.EqualTo(PayloadStatus.InclusionListUnsatisfied), "the answer judges this request's own inclusion list");
+        await processingQueue.Received(sameInclusionList ? 1 : 2).EnqueueAndWaitForVerdictAsync(Arg.Any<Block>(), Arg.Any<ProcessingOptions>());
     }
 
     [Test]
@@ -1257,6 +1268,7 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
     {
         private readonly ConcurrentQueue<(List<Hash256?> InclusionList, HeldVerdict Copy)> _copies = new();
         private readonly ConcurrentDictionary<int, TaskCompletionSource<HeldVerdict>> _queued = new();
+        private readonly TaskCompletionSource _shared = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _count;
 
         public HeldVerdicts(IBlockProcessingQueue processingQueue)
@@ -1276,9 +1288,13 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
                     .Select(static queued => queued.Copy.Verdict)
                     .FirstOrDefault(static verdict => !verdict.IsCompleted);
                 call[1] = pending;
+                if (pending is not null) _shared.TrySetResult();
                 return pending is not null;
             });
         }
+
+        /// <summary>Completes once a request has found a pending verdict to take.</summary>
+        public Task Shared => _shared.Task;
 
         /// <summary>Completes once every copy queued so far has left the queue.</summary>
         public Task AllRemoved() => Task.WhenAll(_copies.Select(static queued => queued.Copy.Left));

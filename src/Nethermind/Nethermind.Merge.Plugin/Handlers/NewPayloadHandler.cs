@@ -844,12 +844,9 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             Task<BlockVerdict>? verdict = null;
             if (addResult == AddBlockResult.AlreadyKnown)
             {
-                if (!_processingQueue.TryGetPendingVerdict(block, out verdict))
-                {
-                    Task removed = WaitForEarlierCopiesAsync(block.Hash!);
-                    // Compared against `removed`: a spent budget and a queue with nothing in flight can both be Task.CompletedTask.
-                    if (!removed.IsCompleted && await WriteReceivedIfWaiting(receivedLine, Task.WhenAny(removed, timeoutTask)) != removed) throw new TimeoutException();
-                }
+                Task<Task<BlockVerdict>?> earlierCopies = WaitForEarlierCopiesAsync(block);
+                if (!earlierCopies.IsCompleted && await WriteReceivedIfWaiting(receivedLine, Task.WhenAny(earlierCopies, timeoutTask)) != earlierCopies) throw new TimeoutException();
+                verdict = await earlierCopies;
             }
 
             result = addResult switch
@@ -934,11 +931,16 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         && _blockTree.WasProcessed(number, blockHash);
 
     /// <summary>
-    /// Waits out every copy of the block: the one a timed-out request is still to queue once its suggest finishes, and
-    /// then those in the queue, which that copy is among by then.
+    /// Finds the verdict of an earlier copy of the block that the request can take as its own, or waits out every copy:
+    /// the one a timed-out request is still to queue once its suggest finishes, and then those in the queue, which that
+    /// copy is among by then.
     /// </summary>
-    private async Task WaitForEarlierCopiesAsync(Hash256 blockHash)
+    /// <returns>The pending verdict, or <c>null</c> once no copy is left.</returns>
+    private async Task<Task<BlockVerdict>?> WaitForEarlierCopiesAsync(Block block)
     {
+        if (_processingQueue.TryGetPendingVerdict(block, out Task<BlockVerdict>? verdict)) return verdict;
+
+        Hash256 blockHash = block.Hash!;
         List<Task> lateCopies = [];
         lock (_lateCopiesLock)
         {
@@ -948,8 +950,14 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             }
         }
 
-        await Task.WhenAll(lateCopies);
+        if (lateCopies.Count > 0)
+        {
+            await Task.WhenAll(lateCopies);
+            if (_processingQueue.TryGetPendingVerdict(block, out verdict)) return verdict;
+        }
+
         await _processingQueue.WaitUntilRemovedAsync(blockHash);
+        return null;
     }
 
     private void TrackLateCopy(Hash256 blockHash, Task queued)
