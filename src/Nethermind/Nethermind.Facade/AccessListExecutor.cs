@@ -151,6 +151,7 @@ internal static class AccessListExecutor
     {
         // Geth orders the list by address and each address's keys ascending; the addresses are sorted when it is built.
         private readonly Dictionary<AddressAsKey, SortedSet<UInt256>> _accessList = [];
+        private readonly HashSet<AddressAsKey> _excludedAddresses = [.. excludedAddresses];
         private Instruction _opcode;
         private Address? _executingAccount;
 
@@ -183,7 +184,7 @@ internal static class AccessListExecutor
             foreach (Address address in addresses)
             {
                 SortedSet<UInt256> storageKeys = _accessList[address];
-                if (storageKeys.Count == 0 && Array.IndexOf(excludedAddresses, address) >= 0)
+                if (storageKeys.Count == 0 && _excludedAddresses.Contains(address))
                     continue;
 
                 builder.AddAddress(address);

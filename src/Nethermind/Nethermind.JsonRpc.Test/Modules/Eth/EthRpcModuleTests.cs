@@ -3372,6 +3372,26 @@ public partial class EthRpcModuleTests
         }
     }
 
+    // The first run touches the recipient and a precompile without a key, so its list leaves both out. The second run finds
+    // the listed account warm, touches both again and loads a slot of the recipient, which must bring the recipient back.
+    [Test]
+    public async Task Eth_createAccessList_lists_an_excluded_address_once_a_later_run_loads_its_slot()
+    {
+        const string listed = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        // BALANCE of the contract and of precompile 1, GAS, BALANCE of the listed account, GAS, SUB, then JUMPI to the
+        // JUMPDEST at 0x2e if that BALANCE cost over 1,000 gas, otherwise SLOAD slot 1.
+        string code = $"0x303150600131505a73{listed[2..]}31505a90036103e810602e5760015450005b00";
+        using Context ctx = await Context.CreateWithOsakaEnabled();
+
+        (JToken result, _) = await CallCreateAccessList(ctx, AccessListContractCall, AccessListStateOverride(code), optimize: true);
+
+        JToken expected = JToken.Parse($$"""
+            [{"address":"{{listed}}","storageKeys":[]},
+             {"address":"{{AccessListContract}}","storageKeys":["0x{{1:x64}}"]}]
+            """);
+        Assert.That(JToken.DeepEquals(result["accessList"], expected), Is.True, result.ToString());
+    }
+
     private static string AccessListContractCall => $$"""{"from":"{{CreateAccessListSender}}","to":"{{AccessListContract}}"}""";
 
     // The contract under test runs code; the delegated account delegates to a contract that only stops.
