@@ -147,6 +147,21 @@ public class BeaconStatesValidatorsAndCommitteesTests : BeaconApiFixture
         }
     }
 
+    [Test]
+    public async Task Withdrawal_status_follows_the_balance_not_the_effective_balance(
+        [Values("validators?id=0", "validators?status={1}", "validators/0", "validators/{0}")] string path, [Values] bool withdrawn)
+    {
+        Validator validator = MakeValidator(activationEligibility: 0, activation: StateEpoch - 200, exit: StateEpoch - 100, withdrawable: StateEpoch - 5, slashed: false, effectiveBalance: withdrawn ? 32_000_000_000UL : 0);
+        string expected = withdrawn ? "withdrawal_done" : "withdrawal_possible";
+        PutState(TestRoot(0xe4), [validator], [withdrawn ? 0UL : 1]);
+
+        using HttpResponseMessage response = await _host.Client.GetAsync($"/eth/v1/beacon/states/{StateSlot}/{string.Format(path, validator.Pubkey, expected)}");
+        using JsonDocument body = await ReadJsonAsync(response);
+        JsonElement data = body.RootElement.GetProperty("data");
+        JsonElement entry = data.ValueKind == JsonValueKind.Array ? data[0] : data;
+        Assert.That(entry.GetProperty("status").GetString(), Is.EqualTo(expected));
+    }
+
     [TestCase("validators", "status=active", "status", new[] { "active_ongoing", "active_exiting", "active_slashed" })]
     [TestCase("validators", "status=exited", "status", new[] { "exited_unslashed", "exited_slashed" })]
     [TestCase("validators", "status=active_ongoing", "status", new[] { "active_ongoing" })]
