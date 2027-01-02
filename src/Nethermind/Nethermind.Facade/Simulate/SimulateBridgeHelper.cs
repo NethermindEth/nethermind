@@ -213,6 +213,7 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
         state.CommitTree(block.Number);
         Hash256 hash = block.Hash!;
         if (tracer is SimulateBlockTracer simulateTracer) simulateTracer.ReapplyBlockHash(hash);
+        else if (tracer is ParityLikeBlockTracer parityTracer) parityTracer.ReapplyHashes(block);
         return hash;
     }
 
