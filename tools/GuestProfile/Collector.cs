@@ -103,7 +103,10 @@ internal static class Collector
                 if (keepDir is not null && keepEvery > 0 && number % keepEvery == 0)
                 {
                     Directory.CreateDirectory(keepDir);
-                    await File.WriteAllBytesAsync(Path.Join(keepDir, $"{number}.ssz"), ZiskFrame.Wrap(input), cancellationToken);
+                    // Through a temporary file, as a resumed run keeps the block again: interrupted, it leaves the earlier input whole.
+                    string keptPath = Path.Join(keepDir, $"{number}.ssz");
+                    await File.WriteAllBytesAsync(keptPath + ".tmp", ZiskFrame.Wrap(input), cancellationToken);
+                    File.Move(keptPath + ".tmp", keptPath, overwrite: true);
                     Console.WriteLine($"{number}: kept for testing, not profiled");
                     kept++;
                     continue;
