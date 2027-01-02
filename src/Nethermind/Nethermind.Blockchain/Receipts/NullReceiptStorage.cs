@@ -27,8 +27,9 @@ namespace Nethermind.Blockchain.Receipts
 
         public void Insert(Block block, TxReceipt[]? txReceipts, IReleaseSpec spec, bool ensureCanonical = true, WriteFlags writeFlags = WriteFlags.None, ulong? lastBlockNumber = null) { }
         public void Insert(Block block, TxReceipt[]? txReceipts, bool ensureCanonical, WriteFlags writeFlags, ulong? lastBlockNumber = null) { }
-        public void InsertForMigration(Block block, TxReceipt[] receipts) { }
-        public void DeleteTransactionIndexForMigration(ReadOnlySpan<Hash256> transactionHashes) { }
+        public bool InsertForMigration(Block block, TxReceipt[] receipts) => false;
+        public void RecordReindexedRange(ulong from, ulong previousFloor) { }
+        public void DeleteTransactionIndexForMigration(ulong blockNumber, ReadOnlySpan<Hash256> transactionHashes) { }
         public TxReceipt?[] GetForMigration(ulong blockNumber, Hash256 blockHash) => [];
 
         public TxReceipt[] Get(Block block, bool recover = true, bool recoverSender = false) => [];
@@ -49,9 +50,7 @@ namespace Nethermind.Blockchain.Receipts
         {
         }
 
-        public void EnsureCanonical(Block block)
-        {
-        }
+        public bool EnsureCanonical(Block block) => false;
 
         public void RemoveReceipts(Block block)
         {

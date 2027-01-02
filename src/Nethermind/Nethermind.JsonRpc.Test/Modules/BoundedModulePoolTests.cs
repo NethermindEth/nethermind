@@ -81,6 +81,7 @@ public class BoundedModulePoolTests
                 Substitute.For<IStateBoundary>(),
                 new SyncConfig(),
                 new ReceiptConfig(),
+                Substitute.For<IReceiptStorage>(),
                 Substitute.For<ISyncPointers>(),
                 Substitute.For<IHistoryConfig>(),
                 Substitute.For<IHistoryPruner>()),

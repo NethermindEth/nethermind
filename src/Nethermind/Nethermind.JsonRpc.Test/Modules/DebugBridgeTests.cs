@@ -1326,12 +1326,46 @@ public class DebugBridgeTests
         if (calculatorAccepts)
         {
             bridge.InsertReceipts(new BlockParameter(block.Number), receipts);
-            receiptStorage.Received(1).Insert(block, receipts);
+            receiptStorage.ReceivedWithAnyArgs(1).Insert(default!, default, ensureCanonical: false);
         }
         else
         {
             Assert.Throws<InvalidDataException>(() => bridge.InsertReceipts(new BlockParameter(block.Number), receipts));
-            receiptStorage.DidNotReceiveWithAnyArgs().Insert(default!, default!);
+            Assert.That(receiptStorage.ReceivedCalls(), Is.Empty);
         }
+    }
+
+    // A block selected by hash may be off the main chain, where its transactions are not to be indexed as canonical.
+    [Test]
+    public void InsertReceipts_indexes_the_transactions_only_of_a_main_chain_block([Values] bool onMainChain)
+    {
+        Block block = Build.A.Block.WithReceiptsRoot(TestItem.KeccakA).TestObject;
+        IBlockTree blockTree = Substitute.For<IBlockTree>();
+        blockTree.FindBlock(Arg.Any<BlockParameter>()).Returns(block);
+        blockTree.IsMainChain(block.Header).Returns(onMainChain);
+        IReceiptStorage receiptStorage = Substitute.For<IReceiptStorage>();
+        IReceiptsRootCalculator calculator = Substitute.For<IReceiptsRootCalculator>();
+        calculator.GetReceiptsRoot(Arg.Any<TxReceipt[]>(), Arg.Any<IReceiptSpec>(), TestItem.KeccakA).Returns(TestItem.KeccakA);
+        TxReceipt[] receipts = [Build.A.Receipt.TestObject];
+        DebugBridge bridge = new(
+            Substitute.For<IConfigProvider>(),
+            Substitute.For<IReadOnlyDbProvider>(),
+            Substitute.For<IGethStyleTracer>(),
+            blockTree,
+            receiptStorage,
+            Substitute.For<IReceiptFinder>(),
+            Substitute.For<IReceiptsMigration>(),
+            Substitute.For<ISpecProvider>(),
+            calculator,
+            Substitute.For<ISyncModeSelector>(),
+            Substitute.For<IBadBlockStore>(),
+            Substitute.For<IWorldStateManager>(),
+            LimboLogs.Instance, new BlockTreeMutationLock(), Substitute.For<IBlockProcessingPauseControl>(),
+            Substitute.For<IBlockProcessingQueue>(), new BlockProcessingTracker(),
+            Substitute.For<ISyncProgressResolver>(), Substitute.For<ISyncPointers>(), Substitute.For<ITxPool>());
+
+        bridge.InsertReceipts(new BlockParameter(block.Hash!), receipts);
+
+        receiptStorage.Received(1).Insert(block, receipts, onMainChain);
     }
 }

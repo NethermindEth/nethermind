@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
@@ -292,6 +293,159 @@ public class DeferredReceiptStorageTests(bool useCompactReceipts)
             Assert.That(transactionDb[newTransaction.Hash!.Bytes], Is.Not.Null, "new index committed despite malformed prune data");
             Assert.That(_receiptsDb.WriteBatchCount, Is.EqualTo(1), "canonical insert commits in one batch");
             _logger.Received(1).Warn(Arg.Is<string>(message => message.Contains(oldBlock.Number.ToString())));
+        }
+    }
+
+    public enum OldBlock { Stored, Empty, Malformed, MissingBody, Unknown }
+
+    [TestCase(OldBlock.Stored, 2ul, TestName = "Deferred_prune_raises_the_index_floor_above_the_block_it_removes")]
+    [TestCase(OldBlock.Empty, 0ul, TestName = "Deferred_prune_leaves_the_index_floor_when_the_old_block_is_empty")]
+    [TestCase(OldBlock.Malformed, 0ul, TestName = "Deferred_prune_leaves_the_index_floor_when_the_old_body_is_malformed")]
+    [TestCase(OldBlock.MissingBody, 0ul, TestName = "Deferred_prune_leaves_the_index_floor_when_the_old_body_is_missing")]
+    [TestCase(OldBlock.Unknown, 0ul, TestName = "Deferred_prune_leaves_the_index_floor_when_the_old_block_is_unknown")]
+    [MaxTime(Timeout.MaxTestTime)]
+    public void Deferred_prune_records_the_index_floor_only_for_a_block_it_removes(OldBlock old, ulong expectedFloor)
+    {
+        _receiptConfig.TxLookupLimit = 1;
+        Block oldBlock = old == OldBlock.Empty
+            ? Build.A.Block.WithNumber(1).TestObject
+            : Build.A.Block.WithNumber(1).WithTransactions(Build.A.Transaction.WithNonce(1).SignedAndResolved().TestObject).TestObject;
+        Block newBlock = Build.A.Block.WithNumber(2).WithTransactions(Build.A.Transaction.WithNonce(2).SignedAndResolved().TestObject).TestObject;
+
+        _blockTree.FindBestSuggestedHeader().Returns(newBlock.Header);
+        _blockTree.FindBlockHash(oldBlock.Number).Returns(old == OldBlock.Unknown ? null : oldBlock.Hash);
+        _blockTree.FindBlockHash(newBlock.Number).Returns(newBlock.Hash);
+        _blockStore.GetReceiptRecoveryBlock(oldBlock.Number, oldBlock.Hash!).Returns(old switch
+        {
+            OldBlock.Stored or OldBlock.Empty => new ReceiptRecoveryBlock(oldBlock),
+            OldBlock.Malformed => new ReceiptRecoveryBlock(null, oldBlock.Header, new byte[] { 0x80 }, transactionCount: 1),
+            _ => (ReceiptRecoveryBlock?)null
+        });
+
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(newBlock));
+        _writer.Pump();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_storage.FindBlockHash(newBlock.Transactions[0].Hash!), Is.EqualTo(newBlock.Hash), "the new block is indexed");
+            Assert.That(_storage.LowestIndexedTxBlockNumber, Is.EqualTo(expectedFloor));
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Deferred_skip_notifies_before_index_io_and_retries_a_failed_floor_write_before_pruning()
+    {
+        _receiptConfig.TxLookupLimit = 1;
+        (Block oldBlock, _) = PrepareBlock();
+        Block skipped = Build.A.Block.WithNumber(2).WithTransactions(Build.A.Transaction.WithNonce(2).SignedAndResolved().TestObject).TestObject;
+        _blockTree.FindBestSuggestedHeader().Returns(Build.A.BlockHeader.WithNumber(3).TestObject);
+        _blockStore.GetReceiptRecoveryBlock(oldBlock.Number, oldBlock.Hash!).Returns(_ => new ReceiptRecoveryBlock(oldBlock));
+        TestMemDb transactionDb = (TestMemDb)_receiptsDb.GetColumnDb(ReceiptsColumns.Transactions);
+        transactionDb.Set(oldBlock.Transactions[0].Hash!.Bytes, oldBlock.Hash!.BytesToArray());
+        TestMemDb defaultColumn = (TestMemDb)_receiptsDb.GetColumnDb(ReceiptsColumns.Default);
+        Hash256 floorKey = Keccak.Compute(nameof(IReceiptStorage.LowestIndexedTxBlockNumber));
+        int attempts = 0;
+        byte[]? firstFloor = null;
+        bool oldEntryPresentOnRetry = false;
+        defaultColumn.WriteFunc = (key, value) =>
+        {
+            if (!key.AsSpan().SequenceEqual(floorKey.Bytes)) return true;
+            if (++attempts == 1)
+            {
+                firstFloor = value;
+                throw new IOException("Transient write failure");
+            }
+            oldEntryPresentOnRetry = transactionDb[oldBlock.Transactions[0].Hash!.Bytes] is not null;
+            return true;
+        };
+        Block? notified = null;
+        _storage.NewCanonicalReceipts += (_, e) => notified = e.Block;
+
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(skipped));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(notified, Is.SameAs(skipped));
+            Assert.That(transactionDb.ReadsCount, Is.Zero, "no inline index lookup");
+            Assert.That(attempts, Is.Zero, "no inline floor write");
+        }
+
+        _writer.Pump();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(firstFloor, Is.EqualTo(new byte[] { 3 }), "the skip comes before the prune of block 1");
+            Assert.That(oldEntryPresentOnRetry, Is.True);
+            Assert.That(CreateStorage(null).LowestIndexedTxBlockNumber, Is.EqualTo(skipped.Number + 1), "the retry persisted the skipped block's floor");
+            Assert.That(transactionDb[oldBlock.Transactions[0].Hash!.Bytes], Is.Null, "the old entry was still pruned");
+        }
+    }
+
+    public enum PendingWrite { None, SameBlock, Sibling }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Deferred_skip_checks_the_index_after_earlier_queued_writes([Values] PendingWrite pending)
+    {
+        _receiptConfig.TxLookupLimit = 1;
+        _receiptConfig.CompactTxIndex = false;
+        Transaction shared = Build.A.Transaction.WithNonce(1).SignedAndResolved().TestObject;
+        Block block = Build.A.Block.WithNumber(1).WithTransactions(shared).TestObject;
+        Block sibling = Build.A.Block.WithNumber(1).WithTimestamp(1).WithTransactions(shared).TestObject;
+        BlockHeader next = Build.A.BlockHeader.WithNumber(2).TestObject;
+        IDb transactionDb = _receiptsDb.GetColumnDb(ReceiptsColumns.Transactions);
+        if (pending != PendingWrite.SameBlock) transactionDb.PutSpan(shared.Hash!.Bytes, block.Hash!.Bytes);
+
+        if (pending != PendingWrite.None)
+        {
+            Block queued = pending == PendingWrite.Sibling ? sibling : block;
+            _blockTree.FindBestSuggestedHeader().Returns(queued.Header);
+            _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(queued));
+        }
+
+        _blockTree.FindBestSuggestedHeader().Returns(next);
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(block));
+        _writer.Drain();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(transactionDb[shared.Hash!.Bytes], Is.EqualTo((pending == PendingWrite.Sibling ? sibling : block).Hash!.BytesToArray()));
+            Assert.That(_storage.LowestIndexedTxBlockNumber, Is.EqualTo(pending == PendingWrite.Sibling ? block.Number + 1 : 0ul));
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Deferred_prune_removes_nothing_while_the_index_floor_cannot_be_written()
+    {
+        _receiptConfig.TxLookupLimit = 1;
+        Transaction oldTransaction = Build.A.Transaction.WithNonce(1).SignedAndResolved().TestObject;
+        Block oldBlock = Build.A.Block.WithNumber(1).WithTransactions(oldTransaction).TestObject;
+        Block newBlock = Build.A.Block.WithNumber(2).WithTransactions(Build.A.Transaction.WithNonce(2).SignedAndResolved().TestObject).TestObject;
+
+        TestMemDb transactionDb = (TestMemDb)_receiptsDb.GetColumnDb(ReceiptsColumns.Transactions);
+        transactionDb.Set(oldTransaction.Hash!.Bytes, oldBlock.Hash!.BytesToArray());
+        _blockTree.FindBestSuggestedHeader().Returns(newBlock.Header);
+        _blockTree.FindBlockHash(oldBlock.Number).Returns(oldBlock.Hash);
+        _blockTree.FindBlockHash(newBlock.Number).Returns(newBlock.Hash);
+        _blockStore.GetReceiptRecoveryBlock(oldBlock.Number, oldBlock.Hash).Returns(_ => new ReceiptRecoveryBlock(oldBlock));
+        Hash256 floorKey = Keccak.Compute(nameof(IReceiptStorage.LowestIndexedTxBlockNumber));
+        TestMemDb defaultColumn = (TestMemDb)_receiptsDb.GetColumnDb(ReceiptsColumns.Default);
+        defaultColumn.WriteFunc = (key, _) => key.AsSpan().SequenceEqual(floorKey.Bytes) ? throw new IOException("Test failure") : true;
+
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(newBlock));
+        _writer.Pump();
+        byte[]? oldEntryWhileFailing = transactionDb[oldTransaction.Hash.Bytes];
+        ulong floorWhileFailing = _storage.LowestIndexedTxBlockNumber;
+
+        defaultColumn.WriteFunc = null;
+        _writer.Drain();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(oldEntryWhileFailing, Is.Not.Null, "an entry the record does not cover is kept");
+            Assert.That(floorWhileFailing, Is.Zero);
+            Assert.That(transactionDb[oldTransaction.Hash.Bytes], Is.Null, "removed once the record is written");
+            Assert.That(_storage.LowestIndexedTxBlockNumber, Is.EqualTo(oldBlock.Number + 1));
+            Assert.That(transactionDb[newBlock.Transactions[0].Hash!.Bytes], Is.Not.Null, "the new block is indexed");
         }
     }
 
