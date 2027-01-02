@@ -62,6 +62,33 @@ public class DebugSimulateTestsBlocksAndTransactions : TracedSimulateTestsBase<G
         Assert.That(gasAvailable, Is.GreaterThan(UInt256.Zero));
     }
 
+    [Test]
+    public async Task Debug_simulate_traces_report_remaining_gas_when_omitted(
+        [Values("callTracer", "flatCallTracer", "{fault:function(){},result:function(ctx){return ctx.gas;}}")] string tracer,
+        [Values(200_000_000UL, 60_000UL)] ulong gasCap)
+    {
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain();
+        chain.Container.Resolve<IJsonRpcConfig>().GasCap = gasCap;
+        const ulong blockGasLimit = 4_000_000;
+        LegacyTransactionForRpc transfer = new() { From = TestItem.AddressA, To = TestItem.AddressB, GasPrice = 0 };
+        SimulatePayload<TransactionForRpc> payload = new()
+        {
+            BlockStateCalls = [new() { BlockOverrides = new() { GasLimit = blockGasLimit }, Calls = [transfer, transfer] }]
+        };
+
+        string response = await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_simulateV1", payload, "latest", new { tracer });
+
+        using JsonDocument document = JsonDocument.Parse(response);
+        JsonElement traces = document.RootElement.GetProperty("result")[0].GetProperty("traces");
+        ulong available = Math.Min(blockGasLimit, gasCap);
+        Assert.That(traces.EnumerateArray().Select(trace => tracer switch
+        {
+            "callTracer" => Convert.ToUInt64(trace.GetProperty("gas").GetString(), 16),
+            "flatCallTracer" => Convert.ToUInt64(trace[0].GetProperty("action").GetProperty("gas").GetString(), 16),
+            _ => trace.GetUInt64()
+        }), Is.EqualTo(new[] { available, available - 21_000 }));
+    }
+
     /// <summary>The call tracer reports the gas the call runs with, after the RPC gas cap clamps the requested gas.</summary>
     [Test]
     public async Task Test_debug_simulate_call_tracer_reports_the_gas_capped_gas([Values] bool validation)
