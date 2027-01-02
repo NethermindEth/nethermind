@@ -28,7 +28,7 @@ internal partial interface IEthRpcModule : IRpcModule
     Task<ResultWrapper<ulong>> eth_getTransactionCount([JsonRpcParameter(ConverterType = typeof(RpcParameterConverters.StrictAddressConverter))] Address address, JsonElement? blockParameter = null);
     Task<ResultWrapper<byte[]>> eth_getCode([JsonRpcParameter(ConverterType = typeof(RpcParameterConverters.StrictAddressConverter))] Address address, JsonElement? blockParameter = null);
     Task<ResultWrapper<byte[]>> eth_getStorageAt([JsonRpcParameter(ConverterType = typeof(RpcParameterConverters.StrictAddressConverter))] Address address, [JsonRpcParameter(ConverterType = typeof(RpcParameterConverters.StorageIndexParameterConverter))] StorageIndex position, JsonElement? blockParameter = null);
-    Task<ResultWrapper<AccountProof>> eth_getProof([JsonRpcParameter(ConverterType = typeof(RpcParameterConverters.StrictAddressConverter))] Address address, [JsonRpcParameter(ConverterType = typeof(RpcParameterConverters.StorageKeysConverter))] StorageIndex[] storageKeys, JsonElement? blockParameter = null);
+    Task<ResultWrapper<AccountProof>> eth_getProof([JsonRpcParameter(ConverterType = typeof(RpcParameterConverters.StrictAddressConverter))] Address address, [JsonRpcParameter(ConverterType = typeof(RpcParameterConverters.StorageKeysConverter))] ProofStorageKey[] storageKeys, JsonElement? blockParameter = null);
     Task<ResultWrapper<Hash256>> eth_sendRawTransaction([JsonRpcParameter(ConverterType = typeof(RpcParameterConverters.StrictDataConverter))] byte[] transaction);
     Task<ResultWrapper<SerializedJson>> eth_sendRawTransactionSync(
         [JsonRpcParameter(ConverterType = typeof(RpcParameterConverters.StrictDataConverter))] byte[] transaction,

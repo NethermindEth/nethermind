@@ -34,7 +34,7 @@ internal sealed partial class EthRpcModule(RpcService service, ILogManager logs)
         Execute((rpc, token) => rpc.GetCodeAsync(address, blockParameter ?? default, token));
     public Task<ResultWrapper<byte[]>> eth_getStorageAt(Address address, StorageIndex position, JsonElement? blockParameter = null) =>
         Execute((rpc, token) => rpc.GetStorageAsync(address, position.Value, blockParameter ?? default, token));
-    public Task<ResultWrapper<AccountProof>> eth_getProof(Address address, StorageIndex[] storageKeys, JsonElement? blockParameter = null) =>
+    public Task<ResultWrapper<AccountProof>> eth_getProof(Address address, ProofStorageKey[] storageKeys, JsonElement? blockParameter = null) =>
         Execute((rpc, token) => rpc.GetProofAsync(address, storageKeys, blockParameter ?? default, token));
     public Task<ResultWrapper<Hash256>> eth_sendRawTransaction(byte[] transaction) =>
         Execute((rpc, token) => rpc.SendRawTransactionAsync(transaction, token), waitForStartup: false);

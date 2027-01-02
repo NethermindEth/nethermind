@@ -3,6 +3,7 @@
 
 using System.Collections.Concurrent;
 using System.Reflection;
+using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
 using Nethermind.Core;
@@ -3095,13 +3096,36 @@ public class RpcBackendTests
     private static JsonElement Parameters(params object?[] values) => JsonSerializer.SerializeToElement(values);
 
     [Test]
-    public async Task Exported_proof_can_be_verified_against_the_authenticated_root([Values] bool tamper,
-        [Values("0x01", "0x07081a045c3dbf2e63b62a407ef205e7586e2629d2e2b95ff093308ca0ff3727")] string keyText)
+    public void Proof_key_width_counts_decoded_digits([Values(12, 62, 63, 64)] int digits, [Values] bool escaped)
     {
-        UInt256 key = new(Convert.FromHexString(keyText.AsSpan(2)), isBigEndian: true);
+        string zeros = string.Concat(Enumerable.Repeat(escaped ? "\\u0030" : "0", digits - 1));
+        Utf8JsonReader reader = new(Encoding.UTF8.GetBytes($"[\"0x{zeros}1\"]"));
+        reader.Read();
+
+        ProofStorageKey[]? keys = new RpcParameterConverters.StorageKeysConverter().Read(ref reader, typeof(ProofStorageKey[]), JsonSerializerOptions.Default);
+
+        Assert.That(keys, Is.EqualTo(new[] { new ProofStorageKey(UInt256.One, IsFullWidth: digits >= 63) }));
+    }
+
+    private static IEnumerable<(string Requested, string Echoed)> ProofKeys()
+    {
+        const string fullWidth = "0x07081a045c3dbf2e63b62a407ef205e7586e2629d2e2b95ff093308ca0ff3727";
+        yield return ("0x0", "0x0");
+        yield return ("0x01", "0x1");
+        yield return ("0x" + new string('0', 61) + "1", "0x1");
+        yield return ("0x" + new string('0', 62) + "1", "0x" + new string('0', 63) + "1");
+        yield return ("0x" + new string('0', 64), "0x" + new string('0', 64));
+        yield return (fullWidth, fullWidth);
+    }
+
+    [Test]
+    public async Task Exported_proof_can_be_verified_against_the_authenticated_root([Values] bool tamper,
+        [ValueSource(nameof(ProofKeys))] (string Requested, string Echoed) proofKey)
+    {
+        UInt256 key = new(Convert.FromHexString(proofKey.Requested[2..].PadLeft(64, '0')), isBigEndian: true);
         byte[] leaf = Leaf(Keccak.Compute(key.ToBigEndian()), Rlp.Encode((UInt256)42));
         using Provider provider = new(new Account(7, 123, Keccak.Compute(leaf), Keccak.OfAnEmptyString), leaf) { TamperProof = tamper };
-        JsonElement parameters = Parameters(AccountAddress.ToString(), new[] { keyText }, "finalized");
+        JsonElement parameters = Parameters(AccountAddress.ToString(), new[] { proofKey.Requested }, "finalized");
         if (tamper) { await AssertRpcErrorAsync(provider, "eth_getProof", parameters, -32000); return; }
         JsonElement result = (JsonElement)await provider.Rpc.InvokeAsync("eth_getProof", parameters, CancellationToken.None);
         byte[][] accountProof = result.GetProperty("accountProof").EnumerateArray()
@@ -3112,7 +3136,7 @@ public class RpcBackendTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.GetProperty("balance").GetString(), Is.EqualTo("0x7b"));
-            Assert.That(result.GetProperty("storageProof")[0].GetProperty("key").GetString(), Is.EqualTo("0x" + Convert.ToHexString(key.ToBigEndian()).ToLowerInvariant()));
+            Assert.That(result.GetProperty("storageProof")[0].GetProperty("key").GetString(), Is.EqualTo(proofKey.Echoed));
             Assert.That(ExecutionProofVerifier.VerifyStorage(account.StorageRoot, key, slotProof), Is.EqualTo((UInt256)42));
         }
     }
