@@ -4,6 +4,7 @@
 using Nethermind.Facade.Filters;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
+using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Collections;
@@ -841,9 +842,19 @@ public partial class EthRpcModule(
         }
     }
 
-    public ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> eth_simulateV1(SimulatePayload<TransactionForRpc> payload, BlockParameter? blockParameter = null, CancellationToken cancellationToken = default) =>
-        new SimulateTxExecutor<SimulateCallResult>(_blockchainBridge, _blockFinder, _rpcConfig, _specProvider, new SimulateBlockMutatorTracerFactory(), secondsPerSlot: _secondsPerSlot)
-            .Execute(payload, blockParameter, cancellationToken: cancellationToken);
+    public ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> eth_simulateV1(SimulatePayload<TransactionForRpc> payload, BlockParameter? blockParameter = null, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return new SimulateTxExecutor<SimulateCallResult>(_blockchainBridge, _blockFinder, _rpcConfig, _specProvider, new SimulateBlockMutatorTracerFactory(_rpcConfig.MaxSimulateReturnDataSize ?? 32.MiB), secondsPerSlot: _secondsPerSlot)
+                .Execute(payload, blockParameter, cancellationToken: cancellationToken);
+        }
+        // Callers that use the module directly, such as MCP, get the return data limit as a result, not an exception.
+        catch (TraceDataLimitExceededException exception)
+        {
+            return ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>>.Fail(exception.Message, ErrorCodes.ClientLimitExceededError);
+        }
+    }
 
     public virtual ResultWrapper<UInt256?> eth_estimateGas(SignableTransactionForRpc transactionCall, BlockParameter? blockParameter, Dictionary<Address, AccountOverride>? stateOverride = null, BlockOverride? blockOverride = null, CancellationToken cancellationToken = default) =>
         ExecuteWithFrameGas(new EstimateGasTxExecutor(_blockchainBridge, _blockFinder, _rpcConfig, _specProvider),

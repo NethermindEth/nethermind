@@ -9,8 +9,11 @@ using Nethermind.Facade.Proxy.Models.Simulate;
 
 namespace Nethermind.Facade.Simulate;
 
-public class SimulateBlockMutatorTracerFactory : ISimulateBlockTracerFactory<SimulateCallResult>
+/// <param name="maxReturnDataSize">The most bytes of return and revert data that the calls of one simulation may keep.</param>
+public class SimulateBlockMutatorTracerFactory(long maxReturnDataSize) : ISimulateBlockTracerFactory<SimulateCallResult>
 {
+    public SimulateBlockMutatorTracerFactory() : this(long.MaxValue) { }
+
     public IBlockTracer<SimulateCallResult> CreateSimulateBlockTracer(bool isTracingLogs, IWorldState worldState, ISpecProvider spec, BlockHeader block) =>
-        new SimulateBlockTracer(isTracingLogs, spec);
+        new SimulateBlockTracer(isTracingLogs, spec, maxReturnDataSize);
 }
