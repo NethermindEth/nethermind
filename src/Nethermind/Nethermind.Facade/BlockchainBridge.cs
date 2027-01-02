@@ -25,6 +25,9 @@ using Block = Nethermind.Core.Block;
 using System.Threading;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.TransactionProcessing;
+using Nethermind.Evm.GasPolicy;
+using Nethermind.Core.Messages;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Facade.Eth;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.State;
@@ -67,6 +70,7 @@ namespace Nethermind.Facade
         IBlocksConfig blocksConfig,
         IBlockTimestampMsProvider blockTimestampMsProvider,
         ICallTransactionProcessorDecorator callProcessorDecorator,
+        ITxValidator txValidator,
         IBlockExecutionContextFactory? blockExecutionContextFactory = null)
         : IBlockchainBridge
     {
@@ -237,6 +241,126 @@ namespace Nethermind.Facade
             return HasOverrides(stateOverride, blobBaseFeeOverride, blockOverride)
                 ? CallExclusive(header, tx, stateOverride, blobBaseFeeOverride, blockOverride, cancellationToken, frameRequest)
                 : CallShareable(header, tx, cancellationToken, frameRequest);
+        }
+
+        public Result<BundleSimulation> CallBundle(BlockHeader parent, Transaction[] transactions, BlockOverride blockOverride, ulong gasCap, CancellationToken cancellationToken)
+        {
+            (BlockHeader header, IReleaseSpec spec) = CreateBundleBlock(parent, blockOverride);
+            if (ExceedsBlockSize(parent, transactions, spec))
+                return Result<BundleSimulation>.Fail(BlockErrorMessages.ExceededBlockSizeLimit(spec.Eip7934MaxRlpBlockSize));
+            using Scope<BlockProcessingComponents> scope = processingEnv.BuildAndOverride(parent.Clone());
+            IWorldState worldState = scope.Component.WorldState;
+            ITransactionProcessor processor = scope.Component.TransactionProcessor;
+            scope.Component.RequestState.BlobBaseFeeOverride = null;
+            if (header.Number > parent.Number)
+            {
+                ApplyBundleBlockhashHistory(scope.Component.BlockhashStore, parent, header, spec);
+                worldState.Commit(spec, commitRoots: false);
+            }
+            processor.SetBlockExecutionContext(blockExecutionContextFactory?.Create(header, spec) ?? new BlockExecutionContext(header, spec));
+
+            Address coinbase = header.GasBeneficiary ?? Address.Zero;
+            UInt256 initialBalance = worldState.GetBalance(coinbase);
+            UInt256 balanceBefore = initialBalance;
+            ulong gasLeft = gasCap;
+            ulong blobGas = 0;
+            BundleTracer tracer = new();
+            CancellationTxTracer cancellableTracer = tracer.WithCancellation(cancellationToken);
+            BundledTransactionResult[] results = new BundledTransactionResult[transactions.Length];
+            for (int i = 0; i < results.Length; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                Transaction tx = transactions[i];
+                tx.Hash ??= tx.CalculateHash();
+                blobGas += BlobGasCalculator.CalculateBlobGas(tx);
+                if (GetBundledTransactionError(tx, header, spec, gasLeft, blobGas, tracer) is { } error)
+                    return Result<BundleSimulation>.Fail($"transaction {i} ({tx.Hash}): {error}");
+
+                tracer.StartTransaction();
+                TransactionResult result = processor.Execute(tx, cancellableTracer);
+                if (!result.TransactionExecuted)
+                    return Result<BundleSimulation>.Fail($"transaction {i} ({tx.Hash}): {result.ErrorDescription}");
+
+                gasLeft = gasLeft.SaturatingSub(tracer.GasSpent);
+                UInt256 balance = worldState.GetBalance(coinbase);
+                results[i] = new BundledTransactionResult(tx, tracer.GasSpent, tracer.Fees, balance.SaturatingSub(balanceBefore),
+                    tracer.ReturnValue ?? [], tracer.StatusCode == StatusCode.Success ? null : DescribeBundledFailure(result, tracer.Error));
+                balanceBefore = balance;
+            }
+
+            return Result<BundleSimulation>.Success(new BundleSimulation(balanceBefore.SaturatingSub(initialBalance), results));
+        }
+
+        /// <summary>Records the blocks from <paramref name="parent"/> up to the one of <paramref name="header"/> in the EIP-2935 history contract.</summary>
+        /// <remarks>
+        /// The blocks between the two do not exist, so their slots are cleared. The ring buffer would otherwise still hold the
+        /// hashes of much older blocks there.
+        /// </remarks>
+        private static void ApplyBundleBlockhashHistory(IBlockhashStore store, BlockHeader parent, BlockHeader header, IReleaseSpec spec)
+        {
+            if (!spec.IsEip2935Enabled) return;
+
+            BlockHeader recording = parent.CreateSimulatedChild(header.Timestamp);
+            store.ApplyBlockhashStateChanges(recording, spec);
+            recording.ParentHash = Keccak.Zero;
+            recording.Number = Math.Max(recording.Number, header.Number.SaturatingSub(spec.Eip2935RingBufferSize));
+            while (recording.Number < header.Number)
+            {
+                recording.Number++;
+                store.ApplyBlockhashStateChanges(recording, spec);
+            }
+        }
+
+        /// <remarks>As in Flashbots, a revert is named without its reason, which the return data holds.</remarks>
+        private static string DescribeBundledFailure(TransactionResult result, string? tracerError) =>
+            (result.EvmExceptionType == EvmExceptionType.Revert ? null : result.GetErrorMessage(tracerError))
+            ?? EvmExceptionType.Revert.GetEvmExceptionDescription()!;
+
+        private string? GetBundledTransactionError(Transaction tx, BlockHeader header, IReleaseSpec spec, ulong gasLeft, ulong blobGas, BundleTracer tracer)
+        {
+            // The gas limit of a frame transaction leaves out its intrinsic gas and calldata floor.
+            ulong gasLimit = FrameTxValidation.TryCalculateGasBudget(tx, spec, out _, out _, out ulong maxGas) ? maxGas : tx.GasLimit;
+            tx.SenderAddress ??= RecoverTxSender(tx, useSignatureChainId: !spec.ValidateChainId);
+            return tx.SenderAddress is null ? "the sender cannot be recovered"
+                : gasLimit > gasLeft ? $"gas limit {gasLimit} exceeds the gas left for the bundle, {gasLeft}"
+                : !FitsBlockGas(tx, header.GasLimit, spec, tracer) ? TransactionResult.BlockGasLimitExceeded.ErrorDescription
+                : blobGas > spec.GasCosts.MaxBlobGasPerBlock ? $"the bundle exceeds the blob gas limit of a block, {spec.GasCosts.MaxBlobGasPerBlock}"
+                : txValidator.IsWellFormed(tx, spec, header.GasLimit).Error;
+        }
+
+        /// <summary>Whether <paramref name="tx"/> fits in the gas its block has left, in each dimension under EIP-8037.</summary>
+        private static bool FitsBlockGas(Transaction tx, ulong blockGasLimit, IReleaseSpec spec, BundleTracer tracer) =>
+            Eip8037BlockGasInclusionCheck.TryGetBlockGasReservations(tx, spec, out ulong executionReservation, out ulong stateReservation)
+            && Eip8037BlockGasInclusionCheck.Validate(blockGasLimit, tracer.BlockExecutionGas, tracer.BlockStateGas, executionReservation, stateReservation) == Eip8037BlockGasInclusionCheck.Outcome.Ok;
+
+        /// <summary>Whether a block of only <paramref name="transactions"/> is above the EIP-7934 limit.</summary>
+        /// <remarks>The header of <paramref name="parent"/> stands in for the block's own, whose roots are unknown.</remarks>
+        private static bool ExceedsBlockSize(BlockHeader parent, Transaction[] transactions, IReleaseSpec spec) =>
+            spec.IsEip7934Enabled
+            && (Rlp.GetDecoder<Block>() ?? new BlockDecoder()).GetLength(new Block(parent, new BlockBody(transactions, null, spec.WithdrawalsEnabled ? [] : null)), RlpBehaviors.None) > spec.Eip7934MaxRlpBlockSize;
+
+        /// <summary>Creates the header of the block after <paramref name="parent"/> that a bundle runs in, and its spec.</summary>
+        private (BlockHeader Header, IReleaseSpec Spec) CreateBundleBlock(BlockHeader parent, BlockOverride blockOverride)
+        {
+            BlockHeader source = CloneWithPostMergeFlag(parent);
+            BlockHeader header = source.CreateSimulatedChild(parent.Timestamp + blocksConfig.SecondsPerSlot);
+            ulong number = blockOverride.Number ?? header.Number;
+            IReleaseSpec spec = specProvider.GetSpec(number, blockOverride.Time ?? header.Timestamp);
+            bool followsParent = number > parent.Number;
+            header.IsPostMerge = source.IsPostMerge
+                || followsParent && SimulateBridgeHelper.IsChildPostMerge(specProvider, parent, blockTree.GetTotalDifficulty(parent), number);
+            // The first block after the merge takes no difficulty from its proof-of-work parent.
+            if (source.IsPostMerge || !header.IsPostMerge) header.Difficulty = parent.Difficulty;
+            header.MixHash = parent.MixHash;
+            header.Beneficiary = parent.GasBeneficiary;
+            header.BaseFeePerGas = BaseFeeCalculator.Calculate(parent, spec);
+            header.ExcessBlobGas = spec.IsEip4844Enabled ? BlobGasCalculator.CalculateExcessBlobGas(parent, spec) : null;
+            blockOverride.ApplyOverrides(header);
+            header.SlotNumber = _simulateBridgeHelper.GetSlotNumber(spec, specProvider, parent, header.SlotNumber, header.Timestamp);
+            // BLOCKHASH finds the state block by Hash and serves it only to a block that descends from it.
+            header.Hash = parent.Hash;
+            header.ParentHash = followsParent ? parent.Hash : parent.ParentHash;
+            return (header, spec);
         }
 
         private CallOutput CallShareable(BlockHeader header, Transaction tx, CancellationToken cancellationToken, FrameTransactionForRpc? frameRequest)
@@ -780,6 +904,7 @@ namespace Nethermind.Facade
         public record BlockProcessingComponents(
             ITransactionProcessor TransactionProcessor,
             IWorldState WorldState,
+            IBlockhashStore BlockhashStore,
             SingleCallRequestState RequestState
         );
     }

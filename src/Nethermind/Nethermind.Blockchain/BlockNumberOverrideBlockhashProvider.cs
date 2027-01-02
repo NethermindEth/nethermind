@@ -19,8 +19,10 @@ namespace Nethermind.Blockchain;
 /// follows Geth's <c>GetHashFn</c>: the window stays the 256 blocks below the overridden number, hashes come from
 /// the base block's ancestry, and numbers at or above the base resolve to none. With
 /// <paramref name="servesBaseToSuccessor"/>, the base itself resolves when the override is its immediate successor, as
-/// in Geth's <c>debug_traceCall</c> (go-ethereum#32175) but not its <c>eth_call</c>. Light-client calls restore the
-/// base <c>ParentHash</c> after the override because they never run the EIP-2935 system call.
+/// in Geth's <c>debug_traceCall</c> (go-ethereum#32175) but not its <c>eth_call</c>. A header whose
+/// <c>ParentHash</c> is the base's own hash, as in <c>eth_callBundle</c>, descends from the base and resolves it anywhere
+/// in the window. Light-client calls restore the base <c>ParentHash</c> after the override because they never run the
+/// EIP-2935 system call.
 /// </remarks>
 /// <param name="servesBaseToSuccessor">Whether an override to the base block's successor resolves the base block's hash.</param>
 public sealed class BlockNumberOverrideBlockhashProvider(IBlockhashProvider inner, IBlockFinder blockFinder, bool servesBaseToSuccessor = true) : IBlockhashProvider, IStackIndependentBlockhashLookup
@@ -35,7 +37,11 @@ public sealed class BlockNumberOverrideBlockhashProvider(IBlockhashProvider inne
         if (anchor.Base is not { } @base) return inner.GetBlockhash(currentBlock, number, spec);
 
         if (number >= currentBlock.Number || currentBlock.Number - number > BlockhashProvider.MaxDepth) return null;
-        if (number >= @base.Number) return servesBaseToSuccessor && number == @base.Number && currentBlock.Number == @base.Number + 1 ? @base.Hash : null;
+        if (number >= @base.Number)
+        {
+            bool servesBase = currentBlock.ParentHash == @base.Hash || servesBaseToSuccessor && currentBlock.Number == @base.Number + 1;
+            return servesBase && number == @base.Number ? @base.Hash : null;
+        }
         return anchor.Ancestor is null ? null : inner.GetBlockhash(anchor.Ancestor, number, spec);
     }
 

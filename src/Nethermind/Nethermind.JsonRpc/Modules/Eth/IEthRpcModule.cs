@@ -206,6 +206,14 @@ namespace Nethermind.JsonRpc.Modules.Eth
         ResultWrapper<HexBytes> eth_call([JsonRpcParameter(ExampleValue = "[{\"from\":\"0x0001020304050607080910111213141516171819\",\"gasPrice\":\"0x100000\", \"data\": \"0x70a082310000000000000000000000006c1f09f6271fbe133db38db9c9280307f5d22160\", \"to\": \"0x0d8775f648430679a709e98d2b0cb6250d2887ef\"}]")] SignableTransactionForRpc transactionCall, BlockParameter? blockParameter = null, Dictionary<Address, AccountOverride>? stateOverride = null, BlockOverride? blockOverride = null, CancellationToken cancellationToken = default);
 
         [JsonRpcMethod(IsImplemented = true,
+            Description = "Simulates a bundle of signed transactions on top of a block (does not send them)."
+                + " The transactions are validated as in a block, and the request fails when one of them could not be included; a transaction that reverts is reported and does not stop the ones after it.",
+            IsSharable = true)]
+        ResultWrapper<CallBundleResponse> eth_callBundle(
+            [JsonRpcParameter(ExampleValue = "{\"txs\":[\"0xf85f020182520894942921b14f1b1c385cd7e0cc2ef7abe5598c8358018025a0e7c5ff3cba254c4fe8f9f12c3f202150bb9a0aebeee349ff2f4acb23585f56bda0575361bb330bf38b9a89dd8279d42a20d34edeaeede9739a7c2bdcbe3242d7bb\"],\"blockNumber\":\"0x1312d01\",\"stateBlockNumber\":\"latest\"}")] CallBundleRequest bundle,
+            CancellationToken cancellationToken = default);
+
+        [JsonRpcMethod(IsImplemented = true,
             Description = "Executes a simulation across multiple blocks (does not create a transaction or block)."
                 + " A non-null `input` takes precedence over `data`."
                 + " Blob versioned hashes are decoded as byte arrays; invalid lengths are rejected during Blob transaction conversion, not JSON decoding. For duplicate fields, the last value is used.",
