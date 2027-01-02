@@ -41,7 +41,7 @@ namespace Nethermind.Xdc.Test;
 [TestFixture]
 public class XdcStateSyncTest : StateSyncFeedTestsBase
 {
-    public enum Backend { PatriciaFast, PatriciaSnap, FlatSnap }
+    public enum Backend { PatriciaFast, PatriciaSnap, FlatFast, FlatSnap }
 
     [Test]
     public void Intermediate_flat_state_reads_are_registered_only_for_Xdc([Values] bool xdc)
@@ -76,8 +76,8 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
 
     private async Task AssertMultiTargetSync(Backend backend, int gapBlockCount, bool verifyTrieOnStateSyncFinished, bool pivotIsGap)
     {
-        bool useFlatDb = backend == Backend.FlatSnap;
-        bool snapSync = backend != Backend.PatriciaFast;
+        bool useFlatDb = backend is Backend.FlatFast or Backend.FlatSnap;
+        bool snapSync = backend is Backend.PatriciaSnap or Backend.FlatSnap;
         RemoteDbContext remote = new(_logManager);
         byte[] code = [0x60, 0x00, 0x54, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3];
         remote.CodeDb[Keccak.Compute(code).Bytes] = code;
@@ -130,7 +130,7 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
                 })
                 .AddDecorator<IFullStateFinder>((_, inner) => new RecordingFullStateFinder(inner, syncedStates))
                 .AddSingleton<IXdcStateSyncSnapshotManager>(snapshotManager)
-                .AddDecorator<IFlatDbManager, SyncStateFlatDbManager>();
+                .AddXdcFlatStateSync();
 
             builder.AddSingleton<IStateSyncPivot>(context =>
             {
@@ -183,6 +183,14 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
             }
         });
 
+        IPersistence? flatPersistence = useFlatDb ? container.Resolve<IPersistence>() : null;
+        if (backend == Backend.FlatFast)
+        {
+            // As an import cut short by a crash leaves flat: part of some state, and no state pointer.
+            using IPersistence.IWriteBatch leftover = flatPersistence!.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL);
+            leftover.SetStorage(TestItem.AddressE, 1, 7);
+        }
+
         await ActivateAndWait(ctx, includeSnap: snapSync);
 
         Assert.That(
@@ -206,6 +214,13 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
             }
 
             Assert.That(stateReader.HasStateForBlock(xdcFinalPivot), Is.True, "final pivot state must be synced");
+            if (flatPersistence is not null)
+            {
+                using IPersistence.IPersistenceReader flatReader = flatPersistence.CreateReader();
+                UInt256 leftoverSlot = 0;
+                Assert.That(flatReader.TryGetSlot(TestItem.AddressE, 1, ref leftoverSlot), Is.False, "nothing an interrupted import left may outlive the sync");
+            }
+
             Assert.That(
                 stateBoundary.OldestStateBlock,
                 Is.EqualTo(xdcFinalPivot.Number),

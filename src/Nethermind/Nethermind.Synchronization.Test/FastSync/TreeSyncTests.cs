@@ -77,10 +77,10 @@ public class TreeSyncTests : StateSyncFeedTestsBase
         BlockHeader pivot = Build.A.BlockHeader.TestObject;
         ITreeSyncStore store = Substitute.For<ITreeSyncStore>();
         int flushesBefore = 0;
-        store.When(s => s.FinalizeSync(pivot)).Do(_ => flushesBefore = codeDb.FlushCount);
+        store.When(s => s.FinalizeSync(pivot, CancellationToken.None)).Do(_ => flushesBefore = codeDb.FlushCount);
         TreeSync treeSync = new(codeDb, store, Substitute.For<IBlockTree>(), Substitute.For<IStateSyncPivot>(), new SyncConfig(), _logManager);
 
-        treeSync.FinalizeSync(pivot);
+        treeSync.FinalizeSync(pivot, CancellationToken.None);
 
         Assert.That(flushesBefore, Is.EqualTo(1));
     }
