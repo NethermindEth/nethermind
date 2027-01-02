@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.BeaconChain.Spec;
+using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Test.Types;
 using Nethermind.BeaconChain.Types;
@@ -11,6 +12,9 @@ namespace Nethermind.BeaconChain.Test.P2P;
 
 internal static class TestChain
 {
+    /// <summary>An anchor state without an execution payload header, for an importer not built from a state: the orchestrator keeps the anchor block's own execution hash.</summary>
+    public static ForkedBeaconState NoAnchorState { get; } = new ForkedBeaconState.OfFulu(new BeaconStateFulu());
+
     public static (SignedBeaconBlock Anchor, Hash256 AnchorRoot, SignedBeaconBlock[] Blocks) BuildLinkedChain(ulong anchorSlot, params ulong[] slots)
     {
         SignedBeaconBlock anchor = CreateBlock(anchorSlot, Hash256.Zero);

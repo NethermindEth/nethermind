@@ -21,11 +21,8 @@ public interface IGossipRouter
     /// <summary>Unsubscribes the gossip topics of <paramref name="forkDigest"/>; does nothing when none are subscribed.</summary>
     void UnsubscribeDigest(ForkDigest forkDigest);
 
-    /// <summary>Joins the topic <paramref name="name"/> on every subscribed pre-Gloas digest; does nothing where it is already joined.</summary>
-    /// <remarks>Digests subscribed later join it too.</remarks>
-    void JoinTopic(string name);
-
-    /// <summary>As <see cref="JoinTopic(string)"/>, with <paramref name="handler"/> given the messages of the topic until it is left.</summary>
+    /// <summary>Joins the topic <paramref name="name"/> on every subscribed pre-Gloas digest, and gives <paramref name="handler"/> its messages until it is left.</summary>
+    /// <remarks>Digests subscribed later join it too. A repeated join only replaces the handler where the topic is already joined, and keeps the messages seen on it.</remarks>
     void JoinTopic<T>(string name, IGossipMessageHandler<T> handler) where T : class;
 
     /// <summary>Leaves the topic <paramref name="name"/> on every digest; does nothing when it is not joined.</summary>

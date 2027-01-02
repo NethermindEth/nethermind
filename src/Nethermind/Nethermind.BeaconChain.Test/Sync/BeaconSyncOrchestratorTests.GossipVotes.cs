@@ -53,10 +53,11 @@ public partial class BeaconSyncOrchestratorTests
     }
 
     [Test]
-    public async Task Queued_gossip_attestation_is_fed_to_fork_choice_on_the_worker()
+    public async Task Queued_gossip_attestation_is_fed_to_fork_choice_on_the_worker([Values(0UL, WallSlot - 1)] ulong slot)
     {
+        // The slot before the start-up slot needs no tick of its own: Initialize ticked fork choice to the start-up slot.
         Harness harness = CreateHarness();
-        Attestation attestation = new() { Data = new AttestationData() };
+        Attestation attestation = new() { Data = new AttestationData { Slot = slot } };
 
         bool queued = harness.Orchestrator.QueueGossipAttestation(attestation);
         await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
@@ -458,10 +459,10 @@ public partial class BeaconSyncOrchestratorTests
     {
         (ulong slot, GossipRouter router, Harness harness) = CreatePayloadVoteHarness();
         harness.Router.Seen().RequiresPtc = true;
-        await harness.Orchestrator.EnqueueSlotTickAsync(WallSlot, CancellationToken.None);
+        await harness.Orchestrator.EnqueueSlotTickAsync(slot, CancellationToken.None);
         await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
         int ticksBefore = harness.Importer.Ticks.Count;
-        ulong appliedSlot = WallSlot;
+        ulong appliedSlot = slot;
         List<(Attestation Attestation, ulong Slot)> accepted = [];
         harness.Importer.OnTick = tick => appliedSlot = tick;
         harness.Importer.GossipOperationVerdict = operation =>
@@ -471,7 +472,7 @@ public partial class BeaconSyncOrchestratorTests
             accepted.Add((attestation, appliedSlot));
             return true;
         };
-        Attestation future = new() { Data = new AttestationData { Slot = WallSlot + 1 } };
+        Attestation future = new() { Data = new AttestationData { Slot = slot + 1 } };
         using (Assert.EnterMultipleScope())
         {
             Assert.That(harness.Orchestrator.QueueGossipAttestation(future), Is.True);
@@ -479,21 +480,21 @@ public partial class BeaconSyncOrchestratorTests
         }
         if (tickAlreadyQueued)
         {
-            await harness.Orchestrator.EnqueueSlotTickAsync(WallSlot + 1, CancellationToken.None);
-            if (skippedTick) await harness.Orchestrator.EnqueueSlotTickAsync(WallSlot + 2, CancellationToken.None);
+            await harness.Orchestrator.EnqueueSlotTickAsync(slot + 1, CancellationToken.None);
+            if (skippedTick) await harness.Orchestrator.EnqueueSlotTickAsync(slot + 2, CancellationToken.None);
         }
 
         await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
         if (!tickAlreadyQueued)
         {
             Assert.That(harness.Importer.GossipOperations, Has.Count.EqualTo(1), "only the current vote reaches fork choice before the tick");
-            await harness.Orchestrator.EnqueueSlotTickAsync(WallSlot + 1, CancellationToken.None);
-            if (skippedTick) await harness.Orchestrator.EnqueueSlotTickAsync(WallSlot + 2, CancellationToken.None);
+            await harness.Orchestrator.EnqueueSlotTickAsync(slot + 1, CancellationToken.None);
+            if (skippedTick) await harness.Orchestrator.EnqueueSlotTickAsync(slot + 2, CancellationToken.None);
         }
         await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(accepted, Is.EqualTo(new[] { (future, WallSlot + 1) }), "fork choice accepts the local attestation at its slot");
+        Assert.That(accepted, Is.EqualTo(new[] { (future, slot + 1) }), "fork choice accepts the local attestation at its slot");
         Assert.That(harness.Importer.TicksAtGossipOperations, Is.EqualTo(new[] { ticksBefore, ticksBefore + 1 }), "the current vote precedes the tick and the early vote follows it");
     }
 
@@ -560,7 +561,7 @@ public partial class BeaconSyncOrchestratorTests
         {
             if (validator == (ulong)votesBeforeTick)
             {
-                await harness.Orchestrator.EnqueueSlotTickAsync(WallSlot + 1, CancellationToken.None);
+                await harness.Orchestrator.EnqueueSlotTickAsync(slot + 1, CancellationToken.None);
             }
 
             Assert.That(PtcVote(router, slot, validator), Is.EqualTo(MessageValidity.Ignored), "fixture: the vote is raised");
@@ -581,15 +582,15 @@ public partial class BeaconSyncOrchestratorTests
         (ulong slot, GossipRouter router, Harness harness) = CreatePayloadVoteHarness();
         harness.Router.Seen().RequiresPtc = true;
         int ticksBefore = harness.Importer.Ticks.Count;
-        await harness.Orchestrator.EnqueueSlotTickAsync(WallSlot + 1, CancellationToken.None);
+        await harness.Orchestrator.EnqueueSlotTickAsync(slot + 1, CancellationToken.None);
         Assert.That(PtcVote(router, slot, validatorIndex: 1), Is.EqualTo(MessageValidity.Ignored), "fixture: the vote is raised");
-        await harness.Orchestrator.EnqueueSlotTickAsync(WallSlot + 2, CancellationToken.None);
+        await harness.Orchestrator.EnqueueSlotTickAsync(slot + 2, CancellationToken.None);
 
         await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
         await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(harness.Importer.Ticks.Skip(ticksBefore), Is.EqualTo((ulong[])[WallSlot + 1, WallSlot + 2]), "the skipped tick is applied for its vote, then the newest");
+        Assert.That(harness.Importer.Ticks.Skip(ticksBefore), Is.EqualTo((ulong[])[slot + 1, slot + 2]), "the skipped tick is applied for its vote, then the newest");
         Assert.That(harness.Importer.TicksAtGossipOperations, Is.EqualTo((int[])[ticksBefore + 1]), "the vote is verified after the skipped tick and before the newest");
     }
 
@@ -608,7 +609,7 @@ public partial class BeaconSyncOrchestratorTests
         {
         }
 
-        Task pendingTick = harness.Orchestrator.EnqueueSlotTickAsync(WallSlot + 1, CancellationToken.None).AsTask();
+        Task pendingTick = harness.Orchestrator.EnqueueSlotTickAsync(slot + 1, CancellationToken.None).AsTask();
         Assert.That(pendingTick.IsCompleted, Is.False, "fixture: the tick waits on the full work channel");
 
         ulong droppedBefore = Metrics.BeaconChainGossipDropped;
@@ -633,17 +634,17 @@ public partial class BeaconSyncOrchestratorTests
         (ulong slot, GossipRouter router, Harness harness) = CreatePayloadVoteHarness();
         harness.Router.Seen().RequiresPtc = true;
         int ticksBefore = harness.Importer.Ticks.Count;
-        await harness.Orchestrator.EnqueueSlotTickAsync(WallSlot + 1, CancellationToken.None);
+        await harness.Orchestrator.EnqueueSlotTickAsync(slot + 1, CancellationToken.None);
         Assert.That(PtcVote(router, slot, validatorIndex: 1), Is.EqualTo(MessageValidity.Ignored), "fixture: the vote is raised");
         using CancellationTokenSource cancelled = new();
         cancelled.Cancel();
-        await Assert.CatchAsync<OperationCanceledException>(async () => await harness.Orchestrator.EnqueueSlotTickAsync(WallSlot + 2, cancelled.Token), "fixture: the newer tick is stamped but never queued");
+        await Assert.CatchAsync<OperationCanceledException>(async () => await harness.Orchestrator.EnqueueSlotTickAsync(slot + 2, cancelled.Token), "fixture: the newer tick is stamped but never queued");
 
         await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
         await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(harness.Importer.Ticks.Skip(ticksBefore), Is.EqualTo((ulong[])[WallSlot + 1]), "the skipped tick is applied for its vote");
+        Assert.That(harness.Importer.Ticks.Skip(ticksBefore), Is.EqualTo((ulong[])[slot + 1]), "the skipped tick is applied for its vote");
         Assert.That(harness.Importer.TicksAtGossipOperations, Is.EqualTo((int[])[ticksBefore + 1]), "the vote is verified after that tick");
     }
 

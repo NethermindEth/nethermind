@@ -4,6 +4,7 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Nethermind.Core.Extensions;
+using Nethermind.Crypto;
 using Nethermind.Int256;
 using Nethermind.Serialization.Ssz;
 using Nethermind.Serialization.Ssz.Merkleization;
@@ -44,6 +45,21 @@ public readonly struct BlsSignature : IEquatable<BlsSignature>
     public static bool operator ==(BlsSignature left, BlsSignature right) => left.Equals(right);
     public static bool operator !=(BlsSignature left, BlsSignature right) => !left.Equals(right);
     public override string ToString() => Bytes.ToHexString(true);
+
+    /// <summary><c>bls.Aggregate</c> of verified signatures, of which there is at least one.</summary>
+    public static BlsSignature Aggregate(ReadOnlySpan<BlsSignature> signatures)
+    {
+        BlsSigner.Signature aggregated = new();
+        aggregated.Decode(signatures[0].Bytes);
+        for (int i = 1; i < signatures.Length; i++)
+        {
+            BlsSigner.Signature signature = new();
+            signature.Decode(signatures[i].Bytes);
+            aggregated.Aggregate(signature);
+        }
+
+        return new BlsSignature(aggregated.Bytes);
+    }
 }
 
 [SszVectorTypeConverter<BlsSignature>]

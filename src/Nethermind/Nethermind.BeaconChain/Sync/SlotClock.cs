@@ -59,25 +59,26 @@ public class SlotClock(BeaconChainSpec spec, ITimestamper timestamper)
     public long SlotStartMilliseconds(ulong slot) => _genesisMilliseconds + (long)slot * _slotMilliseconds;
 
     /// <summary>Yields the current slot at the start of every slot.</summary>
+    /// <param name="lastSlot">The slot the caller last ticked; a current slot past it is yielded at once, before the next boundary.</param>
     /// <remarks>
-    /// The first value is the next slot boundary observed after enumeration starts (slot 0 when
-    /// starting before genesis). Slots whose boundary passes while the consumer is still processing
-    /// the previous tick are skipped, so the yielded value is always the slot in progress.
+    /// Each wait is for the boundary after the slot last ticked, not one read from the clock again, so a boundary that passes before the
+    /// first wait is still yielded. The first value is slot 0 when starting before genesis. Slots whose boundary passes while the consumer
+    /// is still processing the previous tick are skipped, so the yielded value is always the slot in progress.
     /// </remarks>
-    public async IAsyncEnumerable<ulong> SlotTicks([EnumeratorCancellation] CancellationToken token = default)
+    public async IAsyncEnumerable<ulong> SlotTicks(ulong lastSlot, [EnumeratorCancellation] CancellationToken token)
     {
+        long nextSlotStart = UnixMilliseconds < _genesisMilliseconds ? _genesisMilliseconds : SlotStartMilliseconds(lastSlot + 1);
         while (true)
         {
-            long now = UnixMilliseconds;
-            long nextSlotStart = now < _genesisMilliseconds ? _genesisMilliseconds : SlotStartMilliseconds(CurrentSlot + 1);
             // Loop because timers can fire marginally before the requested due time.
-            while (now < nextSlotStart)
+            for (long now = UnixMilliseconds; now < nextSlotStart; now = UnixMilliseconds)
             {
                 await Task.Delay(TimeSpan.FromMilliseconds(nextSlotStart - now), token);
-                now = UnixMilliseconds;
             }
 
-            yield return CurrentSlot;
+            ulong slot = CurrentSlot;
+            yield return slot;
+            nextSlotStart = SlotStartMilliseconds(slot + 1);
         }
     }
 }

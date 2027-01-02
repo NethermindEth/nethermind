@@ -45,6 +45,9 @@ public enum BeaconNodeApiError
 
     /// <summary>The node is syncing or its head is optimistic, so it must not hand out duty data (503).</summary>
     NotReady,
+
+    /// <summary>The block was published, but not all of its data column sidecars; publishing it again publishes the rest (503).</summary>
+    ColumnsUnpublished,
 }
 
 /// <summary>A refusal of a validator API call that the caller can act on.</summary>

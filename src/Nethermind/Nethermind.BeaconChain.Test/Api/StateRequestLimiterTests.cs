@@ -517,6 +517,26 @@ public class StateRequestLimiterTests
     }
 
     [Test]
+    public async Task A_block_publication_is_served_while_block_reads_of_its_client_hold_every_permit()
+    {
+        using StateRequestLimiter limiter = new(new BeaconApiConfig { MaxConcurrentStateRequests = 1, StateDownloadsPerMinutePerClient = 0 });
+        TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task held = limiter.InvokeAsync(StateRequest("/eth/v2/beacon/blocks/head", "192.0.2.7"), _ => release.Task);
+
+        DefaultHttpContext read = StateRequest("/eth/v2/beacon/blocks/head", "192.0.2.7");
+        await limiter.InvokeAsync(read, _ => Task.CompletedTask);
+        DefaultHttpContext publication = StateRequest("/eth/v2/beacon/blocks", "192.0.2.7");
+        publication.Request.Method = HttpMethods.Post;
+        await limiter.InvokeAsync(publication, _ => Task.CompletedTask);
+        release.SetResult();
+        await held;
+
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(read.Response.StatusCode, Is.Not.EqualTo(StatusCodes.Status200OK), "a second read waits for the first");
+        Assert.That(publication.Response.StatusCode, Is.EqualTo(StatusCodes.Status200OK));
+    }
+
+    [Test]
     public async Task Two_clients_holding_the_validator_list_do_not_make_the_prefix_routes_busy()
     {
         using StateRequestLimiter limiter = new(new BeaconApiConfig { StateQueriesPerMinutePerClient = 0, StateDownloadsPerMinutePerClient = 0 });

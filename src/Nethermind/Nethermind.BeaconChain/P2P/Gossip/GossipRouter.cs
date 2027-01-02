@@ -80,18 +80,15 @@ public enum GossipDropReason
 /// <remarks>
 /// Each message is bounded and snappy-decompressed within its type's size, suppressed as a duplicate by its message id, then decoded
 /// and checked by its topic's <see cref="IGossipMessageHandler{T}"/>. A block or aggregate for the next slot that arrives early is ignored at once and raised for the consumer to hold until its slot starts.
-/// An attestation on a joined <c>beacon_attestation_{subnet_id}</c> subnet is the exception: <see cref="AttestationGossipHandler"/>
-/// checks every rule against the published head here, so it is accepted or refused before <see cref="IGossipConsumer.OnAcceptedAttestation"/>. So is a
-/// message on a topic joined with its own <see cref="IGossipMessageHandler{T}"/>, which consumes it.
+/// A message on a topic joined by <see cref="JoinTopic"/> is the exception: the <see cref="IGossipMessageHandler{T}"/> it was joined with
+/// checks every rule here, so it is accepted or refused before it is handed on.
 /// </remarks>
-/// <param name="attestations">Checks every <c>beacon_attestation_{subnet_id}</c> rule of an attestation on a joined subnet, so it is accepted or refused here.</param>
 /// <param name="seen">The messages the import pipeline verified, which later copies are ignored against.</param>
 public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
     IGossipMessageHandler<ForkedSignedBeaconBlock.OfFulu> fuluBlocks, IGossipMessageHandler<ForkedSignedBeaconBlock.OfGloas> gloasBlocks,
     IGossipMessageHandler<SignedAggregateAndProof> fuluAggregates, IGossipMessageHandler<SignedAggregateAndProofGloas> gloasAggregates,
     IGossipMessageHandler<AttesterSlashing> fuluSlashings, IGossipMessageHandler<AttesterSlashingGloas> gloasSlashings,
     IGossipMessageHandler<SignedExecutionPayloadEnvelope> envelopes, IGossipMessageHandler<PayloadAttestationMessage> payloadAttestations,
-    IGossipMessageHandler<GossipAttestation> attestations,
     // Lazy because the P2P host is built from this router.
     GossipSeen seen, Lazy<IBeaconP2P> p2p) : IGossipRouter
 {
@@ -120,8 +117,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
 
     // Apart from _seenMessages, so a flood of cheap distinct votes cannot evict the message ids of the other topics.
     private readonly LruKeyCache<ValueHash256> _seenPayloadAttestationMessages = new(SeenCacheSize, "beacon gossip seen payload attestation messages");
-    private readonly LruKeyCache<ValueHash256> _seenAttestationMessages = new(SeenCacheSize, "beacon gossip seen attestation messages");
-    private readonly LruKeyCache<ValueHash256> _seenHandledMessages = new(SeenCacheSize, "beacon gossip seen messages of topics with a handler");
     private readonly long[] _dropCounts = new long[Enum.GetValues<GossipDropReason>().Length];
     private readonly Lock _subscriptionLock = new();
     private readonly Dictionary<ForkDigest, List<ITopic>> _subscriptions = [];
@@ -129,11 +124,11 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
     // The topics joined on demand on each subscribed pre-Gloas digest, by name.
     private readonly Dictionary<ForkDigest, Dictionary<string, ITopic>> _joinedTopics = [];
 
-    // The names of the topics to join on demand; written under _subscriptionLock, read on the network thread.
-    private readonly ConcurrentDictionary<string, byte> _joinedNames = new();
-
-    // What handles each topic joined with a handler, by name; written under _subscriptionLock, read on the network thread.
+    // What handles each topic to join on demand, by name; written under _subscriptionLock, read on the network thread.
     private readonly ConcurrentDictionary<string, TopicHandler> _topicHandlers = new();
+
+    // Each joined topic's own seen messages, kept across a repeated join. Guarded by _subscriptionLock.
+    private readonly Dictionary<string, LruKeyCache<ValueHash256>> _seenJoinedMessages = [];
 
     private delegate MessageValidity TopicHandler(ReadOnlySpan<byte> message, GossipVerdict verdict, PeerId? source);
 
@@ -202,29 +197,26 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
     }
 
     /// <summary>Whether the topic <paramref name="name"/> was joined by <see cref="JoinTopic"/> and not left since.</summary>
-    internal bool IsTopicJoined(string name) => _joinedNames.ContainsKey(name);
-
-    /// <inheritdoc/>
-    public void JoinTopic(string name)
-    {
-        lock (_subscriptionLock)
-        {
-            _joinedNames.TryAdd(name, 0);
-            foreach ((ForkDigest digest, Dictionary<string, ITopic> topics) in _joinedTopics)
-            {
-                JoinTopic(digest, topics, name);
-            }
-        }
-    }
+    internal bool IsTopicJoined(string name) => _topicHandlers.ContainsKey(name);
 
     /// <inheritdoc/>
     public void JoinTopic<T>(string name, IGossipMessageHandler<T> handler) where T : class
     {
         lock (_subscriptionLock)
         {
+            // Its own seen messages, so a flood on one topic cannot evict those of another.
+            if (!_seenJoinedMessages.TryGetValue(name, out LruKeyCache<ValueHash256>? seenMessages))
+            {
+                seenMessages = new(SeenCacheSize, $"beacon gossip seen {name} messages");
+                _seenJoinedMessages[name] = seenMessages;
+            }
+
             // Before the topic is subscribed, so its first message finds the handler.
-            _topicHandlers[name] = (message, verdict, source) => Handle(name, message, verdict, handler, source, _seenHandledMessages);
-            JoinTopic(name);
+            _topicHandlers[name] = (message, verdict, source) => Handle(name, message, verdict, handler, source, seenMessages);
+            foreach ((ForkDigest digest, Dictionary<string, ITopic> topics) in _joinedTopics)
+            {
+                JoinTopic(digest, topics, name);
+            }
         }
     }
 
@@ -234,7 +226,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
         lock (_subscriptionLock)
         {
             _topicHandlers.TryRemove(name, out _);
-            _joinedNames.TryRemove(name, out _);
+            _seenJoinedMessages.Remove(name);
             foreach (Dictionary<string, ITopic> topics in _joinedTopics.Values)
             {
                 if (!topics.TryGetValue(name, out ITopic? topic)) continue;
@@ -249,7 +241,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
     private void JoinKnownTopics(ForkDigest forkDigest)
     {
         if (!_joinedTopics.TryGetValue(forkDigest, out Dictionary<string, ITopic>? topics)) return;
-        foreach ((string name, _) in _joinedNames)
+        foreach ((string name, _) in _topicHandlers)
         {
             JoinTopic(forkDigest, topics, name);
         }
@@ -286,7 +278,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
             : Handle(name, message, verdict, fuluSlashings, source),
         GossipTopics.ExecutionPayload => Handle(name, message, verdict, envelopes, source),
         GossipTopics.PayloadAttestationMessage => HandlePayloadAttestationMessage(message, verdict, source),
-        _ when GossipTopics.TryParseBeaconAttestationTopicName(name, out ulong subnet) && subnet < GossipTopics.AttestationSubnetCount => HandleAttestation(subnet, gloasTopic, message, verdict),
         _ when !gloasTopic && _topicHandlers.TryGetValue(name, out TopicHandler? handler) => handler(message, verdict, source),
         _ => Drop(name, GossipDropReason.UnjoinedSubnet, MessageValidity.Ignored),
     };
@@ -305,17 +296,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
         return Handle(GossipTopics.PayloadAttestationMessage, message, verdict, payloadAttestations, source,
             _seenPayloadAttestationMessages,
             vote => seen.ReleasePayloadAttestationAttempt(vote, source));
-    }
-
-    private MessageValidity HandleAttestation(ulong subnet, bool gloasTopic, ReadOnlySpan<byte> message, GossipVerdict verdict)
-    {
-        string name = GossipTopics.BeaconAttestationTopicNames[subnet];
-        if (gloasTopic || !IsTopicJoined(name))
-        {
-            return Drop(name, GossipDropReason.UnjoinedSubnet, MessageValidity.Ignored);
-        }
-
-        return Handle(name, message, verdict, attestations, source: null, _seenAttestationMessages);
     }
 
     private MessageValidity Handle<T>(string name, ReadOnlySpan<byte> message, GossipVerdict pendingVerdict, IGossipMessageHandler<T> handler, PeerId? source,

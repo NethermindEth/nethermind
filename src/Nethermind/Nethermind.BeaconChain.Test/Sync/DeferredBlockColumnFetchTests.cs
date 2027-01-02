@@ -14,6 +14,7 @@ using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Test.Api;
+using Nethermind.BeaconChain.Test.P2P;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -1407,7 +1408,7 @@ public class DeferredBlockColumnFetchTests
     {
         StuckBlocksImporter importer = new(fixture.Importer);
         BeaconSyncOrchestrator orchestrator = fixture.CreateOrchestrator(logs: logs);
-        orchestrator.Initialize(importer, new ForkedSignedBeaconBlock.OfFulu(fixture.Chain.AnchorBlock), fixture.Chain.AnchorRoot);
+        orchestrator.Initialize(importer, TestChain.NoAnchorState, new ForkedSignedBeaconBlock.OfFulu(fixture.Chain.AnchorBlock), fixture.Chain.AnchorRoot);
         fixture.RangeSync.VerifyBlockSignature = block => Task.FromResult(importer.IsScripted(block.ComputeMessageRoot())
             ? (bool?)true : ((BlockImporter)fixture.Importer).VerifyCachedProposerSignature(block));
         for (int i = 0; i < fillers; i++)
@@ -1618,7 +1619,7 @@ public class DeferredBlockColumnFetchTests
                 columnPool: SidecarPool,
                 headSnapshots: headSnapshots);
             orchestrator.GossipStarted = true;
-            orchestrator.Initialize(Importer, new ForkedSignedBeaconBlock.OfFulu(Chain.AnchorBlock), Chain.AnchorRoot);
+            orchestrator.Initialize(Importer, TestChain.NoAnchorState, new ForkedSignedBeaconBlock.OfFulu(Chain.AnchorBlock), Chain.AnchorRoot);
             if (routeAdmissions)
             {
                 orchestrator.RoutePeerAdmissions();

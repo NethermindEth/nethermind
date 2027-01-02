@@ -4,6 +4,7 @@
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
+using Nethermind.BeaconChain.Test.P2P;
 using Nethermind.BeaconChain.Test.StateTransition;
 using Nethermind.BeaconChain.Types;
 using Nethermind.BeaconChain.ValidatorApi;
@@ -138,6 +139,18 @@ public class BeaconNodeValidatorApiTests
             node => node.SyncCommittee.ProduceSyncCommitteeContribution(HeadSlot, 0, OptimisticRoot, CancellationToken.None).AsTask(), BeaconNodeApiError.NotReady);
         yield return Refused("Sync committee contribution of no message held", HeadSlot, AttestationTimeMs, Presets.FarFutureEpoch, HeadKind.Synced,
             node => node.SyncCommittee.ProduceSyncCommitteeContribution(HeadSlot, 0, HeadRoot, CancellationToken.None).AsTask(), BeaconNodeApiError.NotFound);
+        yield return Refused("Block of a Gloas slot", HeadSlot + 1, AttestationTimeMs, HeadEpoch, HeadKind.Synced,
+            node => node.Proposer.ProduceBlock(HeadSlot + 1, default, HeadRoot, CancellationToken.None).AsTask(), BeaconNodeApiError.NotSupported);
+        yield return Refused("Block of a slot other than the current one", HeadSlot, AttestationTimeMs, Presets.FarFutureEpoch, HeadKind.Synced,
+            node => node.Proposer.ProduceBlock(HeadSlot + 2, default, HeadRoot, CancellationToken.None).AsTask(), BeaconNodeApiError.InvalidRequest);
+        yield return Refused("Block of the slot of the head", HeadSlot, AttestationTimeMs, Presets.FarFutureEpoch, HeadKind.Synced,
+            node => node.Proposer.ProduceBlock(HeadSlot, default, HeadRoot, CancellationToken.None).AsTask(), BeaconNodeApiError.InvalidRequest);
+        yield return Refused("Block on an optimistic head", HeadSlot + 1, AttestationTimeMs, Presets.FarFutureEpoch, HeadKind.Optimistic,
+            node => node.Proposer.ProduceBlock(HeadSlot + 1, default, HeadRoot, CancellationToken.None).AsTask(), BeaconNodeApiError.NotReady);
+        yield return Refused("Published block without a payload", HeadSlot + 1, AttestationTimeMs, Presets.FarFutureEpoch, HeadKind.Synced,
+            node => node.Proposer.PublishBlock(new SignedBlockContents(new SignedBeaconBlock(), [], []), CancellationToken.None).AsTask(), BeaconNodeApiError.InvalidRequest);
+        yield return Refused("Published block of a Gloas slot", HeadSlot + 1, AttestationTimeMs, HeadEpoch, HeadKind.Synced,
+            node => node.Proposer.PublishBlock(new SignedBlockContents(TestChain.CreateBlock(HeadSlot + 1, HeadRoot), [], []), CancellationToken.None).AsTask(), BeaconNodeApiError.NotSupported);
 
         static TestCaseData Refused(string name, ulong wallSlot, long millisecondsIntoSlot, ulong gloasForkEpoch, HeadKind head, Func<ValidatorNode, Task> call, BeaconNodeApiError expected) =>
             new TestCaseData(wallSlot, millisecondsIntoSlot, gloasForkEpoch, head, call, expected).SetName(name);
@@ -152,22 +165,5 @@ public class BeaconNodeValidatorApiTests
             : Head(HeadState(HeadSlot), HeadRoot, executionInSync: head == HeadKind.Synced);
 
         Assert.That(await Refusal(() => call(node)), Is.EqualTo(expected));
-    }
-
-    [Test]
-    public async Task Members_of_later_duties_refuse_as_not_supported()
-    {
-        using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
-        Func<Task>[] calls =
-        [
-            () => node.Proposer.PrepareBeaconProposers([], CancellationToken.None).AsTask(),
-            () => node.Proposer.ProduceBlock(HeadSlot, default, HeadRoot, CancellationToken.None).AsTask(),
-            () => node.Proposer.PublishBlock(new SignedBlockContents(new SignedBeaconBlock(), [], []), CancellationToken.None).AsTask(),
-        ];
-
-        BeaconNodeApiError?[] refusals = new BeaconNodeApiError?[calls.Length];
-        for (int i = 0; i < calls.Length; i++) refusals[i] = await Refusal(calls[i]);
-
-        Assert.That(refusals, Is.All.EqualTo(BeaconNodeApiError.NotSupported));
     }
 }

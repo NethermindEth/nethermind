@@ -59,7 +59,8 @@ public class SlotClockTests
         // One-second slots anchored at the wall clock so ticks arrive quickly; assertions are
         // relative (consecutive boundaries) so scheduling jitter cannot make them flaky.
         ulong now = (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        List<ulong> ticks = await CollectTicksAsync(new SlotClock(CreateSpec(now, secondsPerSlot: 1), Timestamper.Default), 2, token);
+        SlotClock clock = new(CreateSpec(now, secondsPerSlot: 1), Timestamper.Default);
+        List<ulong> ticks = await CollectTicksAsync(clock, clock.CurrentSlot, 2, token);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(ticks[0], Is.GreaterThanOrEqualTo(1ul), "the first boundary after genesis starts slot >= 1");
@@ -68,13 +69,43 @@ public class SlotClockTests
 
         ulong preGenesis = (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 3;
         SlotClock preGenesisClock = new(CreateSpec(preGenesis, secondsPerSlot: 1), Timestamper.Default);
-        Assert.That((await CollectTicksAsync(preGenesisClock, 1, token))[0], Is.EqualTo(0ul), "first tick before genesis is slot 0");
+        Assert.That((await CollectTicksAsync(preGenesisClock, lastSlot: 0, 1, token))[0], Is.EqualTo(0ul), "first tick before genesis is slot 0");
     }
 
-    private static async Task<List<ulong>> CollectTicksAsync(SlotClock clock, int count, CancellationToken token)
+    [Test]
+    [CancelAfter(30_000)]
+    public async Task Slot_ticks_start_with_the_current_slot_when_it_is_past_the_last_ticked_one(CancellationToken token)
+    {
+        ManualTimestamper time = new(DateTimeOffset.FromUnixTimeSeconds(1_000 + 10 * 12 + 1).UtcDateTime);
+        SlotClock clock = new(CreateSpec(1_000, secondsPerSlot: 12), time);
+
+        Assert.That((await CollectTicksAsync(clock, lastSlot: 9, 1, token))[0], Is.EqualTo(10ul), "the boundary of slot 10 passed after slot 9 was ticked");
+
+        // Each read is a second later: the first two fall before the boundary of slot 10, the later ones after it.
+        SlotClock crossing = new(CreateSpec(1_000, secondsPerSlot: 12), new SteppingTimestamper(DateTimeOffset.FromUnixTimeMilliseconds((1_000 + 10 * 12) * 1000L - 2_500).UtcDateTime, TimeSpan.FromSeconds(1)));
+        Assert.That((await CollectTicksAsync(crossing, lastSlot: 9, 1, token))[0], Is.EqualTo(10ul), "the boundary passing between two clock reads is not skipped");
+    }
+
+    /// <summary>A clock that moves <paramref name="step"/> forward on each read.</summary>
+    private sealed class SteppingTimestamper(DateTime start, TimeSpan step) : ITimestamper
+    {
+        private DateTime _next = start;
+
+        public DateTime UtcNow
+        {
+            get
+            {
+                DateTime now = _next;
+                _next += step;
+                return now;
+            }
+        }
+    }
+
+    private static async Task<List<ulong>> CollectTicksAsync(SlotClock clock, ulong lastSlot, int count, CancellationToken token)
     {
         List<ulong> ticks = [];
-        await foreach (ulong slot in clock.SlotTicks(token))
+        await foreach (ulong slot in clock.SlotTicks(lastSlot, token))
         {
             ticks.Add(slot);
             if (ticks.Count == count)

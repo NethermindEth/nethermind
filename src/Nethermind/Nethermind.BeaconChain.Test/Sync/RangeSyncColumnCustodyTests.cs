@@ -9,6 +9,7 @@ using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Test.Api;
+using Nethermind.BeaconChain.Test.P2P;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -560,7 +561,7 @@ public class RangeSyncColumnCustodyTests
                 discovery: Discovery,
                 columnPool: SidecarPool);
             orchestrator.GossipStarted = true;
-            orchestrator.Initialize(Importer, new ForkedSignedBeaconBlock.OfFulu(Chain.AnchorBlock), Chain.AnchorRoot);
+            orchestrator.Initialize(Importer, TestChain.NoAnchorState, new ForkedSignedBeaconBlock.OfFulu(Chain.AnchorBlock), Chain.AnchorRoot);
             return orchestrator;
         }
 
