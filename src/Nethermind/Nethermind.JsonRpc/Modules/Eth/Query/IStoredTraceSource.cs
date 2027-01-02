@@ -57,6 +57,33 @@ public interface IStoredTraceSource
         foreach ((BlockHeader, IReadOnlyList<ParityLikeTxTrace>) _ in Read(low, high, descending: false, [], cancellationToken))
             cancellationToken.ThrowIfCancellationRequested();
     }
+
+    /// <summary>
+    /// Verifies that stored transaction root traces are available across <paramref name="low"/>..<paramref name="high"/>
+    /// without requiring child precompile capture or historical replay.
+    /// </summary>
+    void EnsureRootOutcomesAvailable(ulong low, ulong high, CancellationToken cancellationToken) =>
+        EnsureRangeAvailable(low, high, cancellationToken);
+
+    /// <summary>
+    /// Reads authoritative transaction statuses (<c>1</c> for success, <c>0</c> for failure) from the stored root
+    /// traces of <paramref name="block"/> without requiring child precompile capture or historical replay.
+    /// </summary>
+    Dictionary<int, long> ReadRootStatuses(Block block, CancellationToken cancellationToken)
+    {
+        Dictionary<int, long> statuses = [];
+        foreach ((BlockHeader header, IReadOnlyList<ParityLikeTxTrace> traces) in Read(block.Number, block.Number, descending: false, [], cancellationToken))
+        {
+            if (header.Hash != block.Hash) continue;
+            foreach (ParityLikeTxTrace trace in traces)
+            {
+                if (trace.TransactionPosition is { } pos && trace.Action is { } root)
+                    statuses[pos] = root.Error is null ? 1L : 0L;
+            }
+        }
+
+        return statuses;
+    }
 }
 
 /// <summary>Replays canonical blocks in a private execution scope to materialize complete query traces.</summary>

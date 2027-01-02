@@ -61,8 +61,16 @@ public sealed class StoredTraceSource(
     internal int LastParallelWorkerCount { get; private set; }
     internal int? MaxWorkersOverride { get; set; }
     internal Action<int>? OnBudgetGateWait { get; set; }
+    internal Action? OnAfterFindCandidates { get; set; }
 
-    private readonly record struct CertifiedRange(ulong From, ulong To, Hash256 FromHash, Hash256 ToHash, bool RequiresReplay);
+    private enum CertificationLevel : byte
+    {
+        RootOutcomesOnly = 0,
+        LegacyReplay = 1,
+        CompleteFrames = 2,
+    }
+
+    private readonly record struct CertifiedRange(ulong From, ulong To, Hash256 FromHash, Hash256 ToHash, CertificationLevel Level);
 
     private readonly record struct BlockFramesResult(
         BlockHeader? Header,
@@ -87,7 +95,46 @@ public sealed class StoredTraceSource(
             : DefaultMaxWorkers;
 
     public void EnsureRangeAvailable(ulong low, ulong high, CancellationToken cancellationToken) =>
-        CheckCoverage(low, high, cancellationToken);
+        CheckCoverage(low, high, cancellationToken, requireCompleteFrames: true);
+
+    public void EnsureRootOutcomesAvailable(ulong low, ulong high, CancellationToken cancellationToken) =>
+        CheckCoverage(low, high, cancellationToken, requireCompleteFrames: false);
+
+    public Dictionary<int, long> ReadRootStatuses(Block block, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (block.Transactions.Length == 0) return [];
+
+        Span<byte> serialized = traceStore.GetSpan(block.Hash!);
+        List<ParityLikeTxTrace>? traces;
+        try
+        {
+            traces = serialized.IsEmpty ? null : traceSerializer.Deserialize(serialized);
+        }
+        catch (Exception e) when (e is InvalidDataException or JsonException or FormatException)
+        {
+            InvalidateCachedBlock(block.Number);
+            throw new ResourceNotFoundException($"Invalid traces for block {block.Number}");
+        }
+        finally
+        {
+            traceStore.DangerousReleaseMemory(serialized);
+        }
+
+        if (traces is null || OtsTraceReader.Validate(block, traces, cancellationToken) is not null)
+        {
+            InvalidateCachedBlock(block.Number);
+            throw new ResourceNotFoundException($"Incomplete traces for block {block.Number}");
+        }
+
+        Dictionary<int, long> statuses = [];
+        foreach (ParityLikeTxTrace trace in traces)
+        {
+            if (trace.TransactionPosition is { } pos && trace.Action is { } root)
+                statuses[pos] = root.Error is null ? 1L : 0L;
+        }
+        return statuses;
+    }
 
     public IEnumerable<(BlockHeader Header, IReadOnlyList<ParityLikeTxTrace> Traces)> Read(ulong low, ulong high, bool descending, IReadOnlyList<Address> addresses, CancellationToken cancellationToken)
     {
@@ -212,6 +259,7 @@ public sealed class StoredTraceSource(
                     yield return (result.Header!, result.Frames!);
                     nextExpected = descending ? (number > 0 ? number - 1 : 0) : number + 1;
                 }
+                cancellationToken.ThrowIfCancellationRequested();
                 yield break;
             }
 
@@ -230,6 +278,7 @@ public sealed class StoredTraceSource(
                     batch.Add(numbers.Current);
                 }
 
+                cancellationToken.ThrowIfCancellationRequested();
                 if (batch.Count == 0) yield break;
 
                 // Emit index-proven empty prefix before reading the first candidate in the batch so cancellation
@@ -1073,7 +1122,7 @@ public sealed class StoredTraceSource(
         }
     }
 
-    private TraceAddressIndex.Checkpoint? CheckCoverage(ulong low, ulong high, CancellationToken cancellationToken)
+    private TraceAddressIndex.Checkpoint? CheckCoverage(ulong low, ulong high, CancellationToken cancellationToken, bool requireCompleteFrames = true)
     {
         if (low > high) return null;
         // Address-index checkpoints speed up candidate lookup, but do not certify body retention or legacy replay prerequisites.
@@ -1102,20 +1151,20 @@ public sealed class StoredTraceSource(
         bool canTrustCachedReplay = caps is not null && !caps.State.Disabled && caps.State.OldestBlock is not null && _replay.Value is not null;
         ulong stateFloor = canTrustCachedReplay ? caps!.State.OldestBlock!.Value : ulong.MaxValue;
 
-        List<(ulong Start, ulong End)> gaps = ComputeUncoveredGaps(low, high, canonicalVersion, currentHead, hasFiniteRetention, retentionFloor, canTrustCachedReplay, stateFloor);
+        List<(ulong Start, ulong End)> gaps = ComputeUncoveredGaps(low, high, canonicalVersion, currentHead, hasFiniteRetention, retentionFloor, canTrustCachedReplay, stateFloor, requireCompleteFrames);
         foreach ((ulong gapStart, ulong gapEnd) in gaps)
         {
             ulong runFrom = 0;
             ulong runTo = 0;
             Hash256? runFromHash = null;
             Hash256? runToHash = null;
-            bool runRequiresReplay = false;
+            CertificationLevel runLevel = CertificationLevel.CompleteFrames;
             bool hasRun = false;
 
             void FlushRun()
             {
                 if (!hasRun) return;
-                RecordCertifiedRange(canonicalVersion, new CertifiedRange(runFrom, runTo, runFromHash!, runToHash!, runRequiresReplay));
+                RecordCertifiedRange(canonicalVersion, new CertifiedRange(runFrom, runTo, runFromHash!, runToHash!, runLevel));
                 hasRun = false;
             }
 
@@ -1125,10 +1174,10 @@ public sealed class StoredTraceSource(
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     bool indexedValidated = coverage is not null && number >= (ulong)coverage.From && number <= (ulong)coverage.To;
-                    CertifyBlockAvailable(number, indexedValidated, cancellationToken, out Hash256 blockHash, out bool requiresReplay);
+                    CertifyBlockAvailable(number, indexedValidated, requireCompleteFrames, cancellationToken, out Hash256 blockHash, out CertificationLevel level);
                     if (canonicalVersion >= 0 && number >= retentionFloor)
                     {
-                        if (hasRun && runTo + 1 == number && runRequiresReplay == requiresReplay)
+                        if (hasRun && runTo + 1 == number && runLevel == level)
                         {
                             runTo = number;
                             runToHash = blockHash;
@@ -1140,7 +1189,7 @@ public sealed class StoredTraceSource(
                             runTo = number;
                             runFromHash = blockHash;
                             runToHash = blockHash;
-                            runRequiresReplay = requiresReplay;
+                            runLevel = level;
                             hasRun = true;
                         }
                     }
@@ -1237,7 +1286,8 @@ public sealed class StoredTraceSource(
         bool hasFiniteRetention,
         ulong retentionFloor,
         bool canTrustCachedReplay,
-        ulong stateFloor)
+        ulong stateFloor,
+        bool requireCompleteFrames)
     {
         RevalidateCacheOnCanonicalChange(canonicalVersion, currentHead, hasFiniteRetention);
 
@@ -1260,7 +1310,11 @@ public sealed class StoredTraceSource(
                 CertifiedRange range = _certifiedRanges[i];
                 if (range.From > high) break;
                 if (range.To < retentionFloor) continue;
-                if (range.RequiresReplay && (!canTrustCachedReplay || stateFloor >= range.To)) continue;
+                if (requireCompleteFrames)
+                {
+                    if (range.Level == CertificationLevel.RootOutcomesOnly) continue;
+                    if (range.Level == CertificationLevel.LegacyReplay && (!canTrustCachedReplay || stateFloor >= range.To)) continue;
+                }
                 candidates.Add(range);
             }
         }
@@ -1273,7 +1327,7 @@ public sealed class StoredTraceSource(
         foreach (CertifiedRange range in candidates)
         {
             ulong effFrom = Math.Max(range.From, retentionFloor);
-            if (range.RequiresReplay) effFrom = Math.Max(effFrom, stateFloor + 1);
+            if (requireCompleteFrames && range.Level == CertificationLevel.LegacyReplay) effFrom = Math.Max(effFrom, stateFloor + 1);
             if (effFrom > range.To) continue;
 
             Hash256? expectedFromHash = effFrom == range.From ? range.FromHash : blockFinder.FindHeader(effFrom)?.Hash;
@@ -1346,19 +1400,19 @@ public sealed class StoredTraceSource(
             int end = first;
             while (end < _certifiedRanges.Count && _certifiedRanges[end].From <= searchTo) end++;
 
-            // Keep adjacent intervals with different RequiresReplay separate so a pruned legacy prefix
-            // never taints a modern suffix, and evict conflicting overlapping intervals on recertification.
+            // Keep adjacent intervals with different certification levels separate so a pruned legacy
+            // or root-only prefix never taints a complete suffix, and evict conflicting overlapping intervals.
             if (first < end)
             {
                 CertifiedRange left = _certifiedRanges[first];
-                if (left.To < range.From && left.RequiresReplay != range.RequiresReplay)
+                if (left.To < range.From && left.Level != range.Level)
                     first++;
             }
 
             if (first < end)
             {
                 CertifiedRange right = _certifiedRanges[end - 1];
-                if (right.From > range.To && right.RequiresReplay != range.RequiresReplay)
+                if (right.From > range.To && right.Level != range.Level)
                     end--;
             }
 
@@ -1366,12 +1420,12 @@ public sealed class StoredTraceSource(
             Hash256 mergedFromHash = range.FromHash;
             ulong mergedTo = range.To;
             Hash256 mergedToHash = range.ToHash;
-            bool mergedRequiresReplay = range.RequiresReplay;
+            CertificationLevel mergedLevel = range.Level;
 
             for (int i = first; i < end; i++)
             {
                 CertifiedRange existing = _certifiedRanges[i];
-                if (existing.RequiresReplay != range.RequiresReplay) continue;
+                if (existing.Level != range.Level) continue;
                 if (existing.From < mergedFrom)
                 {
                     mergedFrom = existing.From;
@@ -1384,7 +1438,7 @@ public sealed class StoredTraceSource(
                 }
             }
 
-            CertifiedRange merged = new(mergedFrom, mergedTo, mergedFromHash, mergedToHash, mergedRequiresReplay);
+            CertifiedRange merged = new(mergedFrom, mergedTo, mergedFromHash, mergedToHash, mergedLevel);
             if (end > first)
             {
                 _certifiedRanges[first] = merged;
@@ -1423,13 +1477,13 @@ public sealed class StoredTraceSource(
         }
     }
 
-    private void CertifyBlockAvailable(ulong number, bool indexedValidated, CancellationToken cancellationToken, out Hash256 blockHash, out bool requiresReplay)
+    private void CertifyBlockAvailable(ulong number, bool indexedValidated, bool requireCompleteFrames, CancellationToken cancellationToken, out Hash256 blockHash, out CertificationLevel level)
     {
         BlockHeader header = blockFinder.FindHeader(number) ?? throw new ResourceNotFoundException($"header {number} is not available");
         blockHash = header.Hash!;
         if (header.TxRoot == Keccak.EmptyTreeHash)
         {
-            requiresReplay = false;
+            level = CertificationLevel.CompleteFrames;
             return;
         }
 
@@ -1494,14 +1548,18 @@ public sealed class StoredTraceSource(
         }
 
         if (!valid) throw new ResourceNotFoundException($"Incomplete traces for block {number}");
-        if (isLegacy)
+        if (!isLegacy)
         {
-            if (!CanReplay(header, cancellationToken)) throw new ResourceNotFoundException($"Incomplete traces for block {number}");
-            requiresReplay = true;
+            level = CertificationLevel.CompleteFrames;
+        }
+        else if (!requireCompleteFrames)
+        {
+            level = CertificationLevel.RootOutcomesOnly;
         }
         else
         {
-            requiresReplay = false;
+            if (!CanReplay(header, cancellationToken)) throw new ResourceNotFoundException($"Incomplete traces for block {number}");
+            level = CertificationLevel.LegacyReplay;
         }
     }
 
@@ -1654,7 +1712,10 @@ public sealed class StoredTraceSource(
             ulong frontier = descending ? low : high;
             foreach (Address address in addresses)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 TraceAddressIndex.Candidates? candidates = addressIndex!.FindCandidates(address, low, high, descending, CandidateBatch, cancellationToken);
+                OnAfterFindCandidates?.Invoke();
+                cancellationToken.ThrowIfCancellationRequested();
                 if (candidates is null || (ulong)candidates.Coverage.From > low || (ulong)candidates.Coverage.To < high)
                 {
                     foreach (ulong number in Range(low, high, descending)) yield return number;

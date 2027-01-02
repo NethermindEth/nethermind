@@ -1343,6 +1343,117 @@ public class OtsRpcModuleTests
     }
 
     [Test]
+    public async Task Query_pre_byzantium_transaction_status_uses_real_trace_store_without_capture_precompiles_or_replay()
+    {
+        using BasicTestBlockchain chain = await CreateExecutionChain(SpuriousDragon.Instance, capturePrecompiles: false);
+
+        byte[] deployBad = Prepare.EvmCode
+            .PushData(new byte[] { 0xfe }).PushData(0).Op(Instruction.MSTORE8)
+            .PushData(1).PushData(0).Op(Instruction.RETURN).Done;
+        Block deployment = await chain.AddBlock(ExecutionTransaction(0, null, deployBad, 0));
+        Address badContract = chain.ReceiptStorage.Get(deployment)[0].ContractAddress!;
+
+        Transaction okZeroLogTx = ExecutionTransaction(1, TestItem.AddressC, [], 1);
+        Transaction failedTx = ExecutionTransaction(2, badContract, [], 0);
+        Block block = await chain.AddBlock(okZeroLogTx, failedTx);
+
+        TxReceipt[] receipts = chain.ReceiptStorage.Get(block);
+        IDb traceDb = chain.Container.ResolveKeyed<IDb>(TraceStorePlugin.DbName);
+        ITraceSerializer<ParityLikeTxTrace> serializer = chain.Container.Resolve<ITraceSerializer<ParityLikeTxTrace>>();
+
+        // Simulate pruned parent state by omitting any replayerFactory on the real StoredTraceSource.
+        StoredTraceSource noReplaySource = new(
+            traceDb,
+            chain.BlockFinder,
+            serializer,
+            chain.SpecProvider,
+            traceStoreConfig: new TraceStoreConfig { Enabled = true, BlocksToKeep = 0, CapturePrecompiles = false });
+
+        JsonRpcConfig rpcConfig = new() { Timeout = -1 };
+        IQueryRpcModule queryModule = new QueryRpcModule(
+            chain.BlockFinder,
+            chain.Container.Resolve<IBlockchainBridge>(),
+            chain.Container.ResolveKeyed<IReceiptFinder>(IReceiptFinder.RegenerableKey),
+            chain.Container.Resolve<ILogFinder>(),
+            chain.Container.Resolve<FilterStore>(),
+            chain.Container.ResolveOptional<IBlockForRpcFactory>() ?? new BlockForRpcFactory(chain.BlockFinder, NullBlockTimestampMsProvider.Instance),
+            chain.SpecProvider,
+            rpcConfig,
+            chain.Container.Resolve<ILogIndexStorage>(),
+            noReplaySource);
+
+        using ResultWrapper<QueryResponse> txResult = queryModule.eth_queryTransactions(JsonSerializer.SerializeToElement(new
+        {
+            fromBlock = block.Number.ToHexString(true),
+            toBlock = block.Number.ToHexString(true),
+            fields = new { transactions = new[] { "transactionIndex", "status" } },
+        }, EthereumJsonSerializer.JsonOptions));
+
+        using JsonDocument txJson = Serialize(new JsonRpcSuccessResponse { Id = 1, Result = txResult.Data });
+        JsonElement txs = txJson.RootElement.GetProperty("result").GetProperty("data").GetProperty("transactions");
+
+        // Frame queries on the same block must still fail -32001 because CapturePrecompiles=false and no replay is available.
+        using ResultWrapper<QueryResponse> traceResult = queryModule.eth_queryTraces(JsonSerializer.SerializeToElement(new
+        {
+            fromBlock = block.Number.ToHexString(true),
+            toBlock = block.Number.ToHexString(true),
+            fields = new { traces = new[] { "type" } },
+        }, EthereumJsonSerializer.JsonOptions));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(receipts, Has.Length.EqualTo(2));
+            Assert.That(receipts[0].PostTransactionState, Is.Not.Null);
+            Assert.That(ReadExecutionTrace(chain, block).HasCapturedPrecompiles(), Is.False);
+            Assert.That(txResult.Result.ResultType, Is.EqualTo(ResultType.Success), txResult.Result.Error);
+            Assert.That(txs.GetArrayLength(), Is.EqualTo(2));
+            Assert.That(txs[0].GetProperty("status").GetString(), Is.EqualTo("0x1"));
+            Assert.That(txs[1].GetProperty("status").GetString(), Is.EqualTo("0x0"));
+            Assert.That(traceResult.ErrorCode, Is.EqualTo(ErrorCodes.StandardResourceNotFound));
+        }
+    }
+
+    [Test]
+    public async Task Query_traces_indexed_empty_candidates_canceled_during_seek_returns_limit_exceeded([Values] bool descending)
+    {
+        using IndexEnvironment env = new();
+        await using Fixture f = new(env);
+        await BuildIndex(f);
+
+        StoredTraceSource source = (StoredTraceSource)f.Container.Resolve<IStoredTraceSource>();
+        QueryRpcModule queryModule = (QueryRpcModule)f.Container.Resolve<IRpcModuleFactory<IQueryRpcModule>>().Create();
+
+        CancellationTokenSource? scanBudget = null;
+        int seekCalls = 0;
+        queryModule.ScanBudgetFactory = () =>
+        {
+            scanBudget = new CancellationTokenSource();
+            return scanBudget;
+        };
+        source.OnAfterFindCandidates = () =>
+        {
+            seekCalls++;
+            scanBudget?.Cancel();
+        };
+
+        using ResultWrapper<QueryResponse> result = queryModule.eth_queryTraces(JsonSerializer.SerializeToElement(new
+        {
+            order = descending ? "desc" : "asc",
+            fromBlock = descending ? "0x3" : "0x1",
+            toBlock = descending ? "0x1" : "0x3",
+            filter = new { from = new[] { TestItem.AddressF.ToString() } },
+            fields = new { traces = new[] { "type" } },
+        }, EthereumJsonSerializer.JsonOptions));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(seekCalls, Is.EqualTo(1));
+            Assert.That(result.Result.ResultType, Is.EqualTo(ResultType.Failure));
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.LimitExceeded));
+        }
+    }
+
+    [Test]
     public async Task Query_preserves_exceptional_gas([Values] bool compressed)
     {
         await using Fixture f = new(positions: compressed);

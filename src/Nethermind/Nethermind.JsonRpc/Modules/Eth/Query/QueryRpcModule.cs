@@ -79,6 +79,7 @@ public sealed class QueryRpcModule(
     private const ulong MaxIndexedLogWindow = 65_536;
     internal const long DefaultMaxResponseBytes = 32L * 1024 * 1024;
     internal long MaxResponseBytes { get; set; } = DefaultMaxResponseBytes;
+    internal Func<CancellationTokenSource>? ScanBudgetFactory { get; set; }
 
     private static readonly HashSet<string> ReceiptOnlyFields =
         JsonNames([typeof(ReceiptForRpc)], "logs", "frameReceipts", "transactionHash", "blockHash", "blockNumber", "transactionIndex", "from", "to", "type", "blockGasUsed", "executionGasUsed", "storageGasUsed");
@@ -116,9 +117,11 @@ public sealed class QueryRpcModule(
         using CancellationTokenSource requestBudget = rpcConfig.Timeout > 0
             ? new(rpcConfig.Timeout)
             : new();
-        using CancellationTokenSource budget = rpcConfig.Timeout > 0
-            ? new(Math.Max(1, rpcConfig.Timeout / 2))
-            : new();
+        using CancellationTokenSource budget = ScanBudgetFactory is { } createBudget
+            ? createBudget()
+            : rpcConfig.Timeout > 0
+                ? new(Math.Max(1, rpcConfig.Timeout / 2))
+                : new();
         using CancellationTokenRegistration abortRequest = cancellationToken.UnsafeRegister(static state => ((CancellationTokenSource)state!).Cancel(), requestBudget);
         using CancellationTokenRegistration abortScan = cancellationToken.UnsafeRegister(static state => ((CancellationTokenSource)state!).Cancel(), budget);
         try
@@ -210,7 +213,7 @@ public sealed class QueryRpcModule(
                     if (needsStatus && traceSource is not null && (eip658Floor is null || lo < eip658Floor.Value))
                     {
                         ulong preByzHi = eip658Floor is { } f ? Math.Min(checkHi, f - 1) : checkHi;
-                        traceSource.EnsureRangeAvailable(lo, preByzHi, budget.Token);
+                        traceSource.EnsureRootOutcomesAvailable(lo, preByzHi, budget.Token);
                     }
 
                     IReceiptStorage? fastReceiptStorage = useStoredReceiptFastPath ? effectiveReceiptStorage : null;
@@ -1267,18 +1270,7 @@ public sealed class QueryRpcModule(
         if (traceSource is null)
             throw new ResourceNotFoundException($"transaction status of block {block.Number} is not available");
 
-        Dictionary<int, long> statuses = [];
-        foreach ((BlockHeader header, IReadOnlyList<ParityLikeTxTrace> traces) in traceSource.Read(block.Number, block.Number, descending: false, [], cancellationToken))
-        {
-            if (header.Hash != block.Hash) continue;
-            foreach (ParityLikeTxTrace trace in traces)
-            {
-                if (trace.TransactionPosition is { } pos && trace.Action is { } root)
-                    statuses[pos] = root.Error is null ? 1L : 0L;
-            }
-        }
-
-        return statuses;
+        return traceSource.ReadRootStatuses(block, cancellationToken);
     }
 
     private List<QueryValue> BuildBlockTransactionsRelation(
