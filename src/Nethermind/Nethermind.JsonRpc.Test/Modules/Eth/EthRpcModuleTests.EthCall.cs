@@ -1263,6 +1263,24 @@ public partial class EthRpcModuleTests
         Assert.That(JToken.Parse(serialized)["error"]?["code"]?.Value<int>(), Is.EqualTo(ErrorCodes.InvalidInput), serialized);
     }
 
+    // execution-apis: a call MUST ignore `type`, so a frame transaction type without frames runs as the untyped call.
+    [Test]
+    public async Task Call_methods_ignore_the_frame_transaction_type_without_frames(
+        [Values("eth_call", "eth_estimateGas", "eth_createAccessList")] string method)
+    {
+        const string call = """{"from":"0x7f554713be84160fdf0178cc8df86f5aabd33397","to":"0xc200000000000000000000000000000000000000"}""";
+        using Context ctx = await Context.Create();
+
+        string untyped = await ctx.Test.TestEthRpc(method, JsonSerializer.Deserialize<object>(call), "latest");
+        string typed = await ctx.Test.TestEthRpc(method, JsonSerializer.Deserialize<object>(call.Replace("}", ""","type":"0x6"}""")), "latest");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(JToken.Parse(untyped)["error"], Is.Null, untyped);
+            Assert.That(typed, Is.EqualTo(untyped));
+        }
+    }
+
     // Geth checks accounts in ascending address order and the move of an account before its storage.
     [TestCase("""{"0xc300000000000000000000000000000000000000":{"state":{},"stateDiff":{}},"0xc100000000000000000000000000000000000000":{"movePrecompileToAddress":"0xc200000000000000000000000000000000000000"}}""",
         TestName = "Call methods report the invalid entry with the lowest address")]
