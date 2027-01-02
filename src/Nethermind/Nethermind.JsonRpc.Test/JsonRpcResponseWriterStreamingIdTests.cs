@@ -681,6 +681,36 @@ public class JsonRpcResponseWriterStreamingIdTests
         }
     }
 
+    [Test]
+    public async Task Failure_of_an_enumerated_result_is_replaced_after_any_amount_of_output([Values(0, 100_000)] int prefixBytes)
+    {
+        static IEnumerable<IEnumerable<GethLikeTxTrace>> Traces(int prefixBytes)
+        {
+            yield return [new GethLikeTxTrace { TraceError = new string('x', prefixBytes) }];
+            throw new OperationCanceledException("timeout");
+        }
+        using MemoryStream stream = new();
+        PipeWriter writer = PipeWriter.Create(stream);
+        writer.Write("["u8);
+        using ResultWrapper<IEnumerable<IEnumerable<GethLikeTxTrace>>> response =
+            ResultWrapper<IEnumerable<IEnumerable<GethLikeTxTrace>>>.Deferred(Traces(prefixBytes));
+        response.Id = new JsonRpcId(42L);
+        response.Streaming = CreateStreamingContext("debug_traceCallMany");
+
+        await JsonRpcResponseWriter.WriteAsync(writer, response, EthereumJsonSerializer.JsonOptions, isBatch: true, CancellationToken.None);
+        writer.Write("]"u8);
+        await writer.CompleteAsync();
+
+        using JsonDocument document = JsonDocument.Parse(stream.ToArray());
+        JsonElement item = document.RootElement[0];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(item.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.Timeout));
+            Assert.That(item.GetProperty("id").GetInt64(), Is.EqualTo(42));
+            Assert.That(item.TryGetProperty("result", out _), Is.False);
+        }
+    }
+
     private sealed class PrefixFailureResult(int prefixBytes) : IStreamableResult
     {
         public ValueTask WriteToAsync(PipeWriter writer, CancellationToken cancellationToken)

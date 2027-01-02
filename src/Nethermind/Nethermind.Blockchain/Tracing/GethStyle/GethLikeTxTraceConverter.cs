@@ -73,10 +73,26 @@ public class GethLikeTxTraceConverter : JsonConverter<GethLikeTxTrace>
                 continue;
             }
 
+            if (reader.ValueTextEquals("error"u8))
+            {
+                reader.Read();
+                trace.TraceError = reader.GetString();
+                continue;
+            }
+
+            if (reader.ValueTextEquals("errorCode"u8))
+            {
+                reader.Read();
+                trace.StructLogErrorCode = reader.GetInt32();
+                continue;
+            }
+
             // If we find any unexpected property, it should be a custom tracer result which we can't deserialize properly
             throw new JsonException($"Custom tracer result object is not supported. Unexpected property: {reader.GetString()}");
         }
 
+        // An object that holds only the error has no "failed" property.
+        if (trace is { TraceError: not null, StructLogErrorCode: null }) trace.Failed = true;
         return trace;
     }
 
@@ -91,7 +107,7 @@ public class GethLikeTxTraceConverter : JsonConverter<GethLikeTxTrace>
             return;
         }
 
-        if (value.TraceError is { } error)
+        if (value is { TraceError: { } error, StructLogErrorCode: null })
         {
             writer.WriteStartObject();
             writer.WriteString("error"u8, error);
@@ -127,6 +143,12 @@ public class GethLikeTxTraceConverter : JsonConverter<GethLikeTxTrace>
 
         writer.WritePropertyName("structLogs"u8);
         WriteEntriesWithStorageForwardPass(writer, value.Entries);
+
+        if (value.StructLogErrorCode is { } errorCode)
+        {
+            writer.WriteString("error"u8, value.TraceError);
+            writer.WriteNumber("errorCode"u8, errorCode);
+        }
 
         writer.WriteEndObject();
     }

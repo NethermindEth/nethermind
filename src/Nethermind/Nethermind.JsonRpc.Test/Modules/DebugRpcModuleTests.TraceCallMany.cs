@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections.Generic;
+using System.IO;
 using System.IO.Pipelines;
 using System.Linq;
 using System.Text.Json;
@@ -16,12 +17,15 @@ using Nethermind.Config;
 using Nethermind.Consensus.Tracing;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Exceptions;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
+using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.IO;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Call;
 using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Evm;
@@ -37,6 +41,7 @@ using Nethermind.Specs.Test;
 using Nethermind.State;
 using Newtonsoft.Json.Linq;
 using NSubstitute;
+using NSubstitute.Core;
 using NUnit.Framework;
 
 namespace Nethermind.JsonRpc.Test.Modules;
@@ -219,6 +224,117 @@ public partial class DebugRpcModuleTests
         }
     }
 
+    [TestCase(null, """{"gas":21000,"failed":true,"returnValue":"0x","structLogs":[],"error":"tracing failed: tracer broke","errorCode":-32603}""")]
+    [TestCase(NativeCallTracer.CallTracer, """{"error":"tracing failed: tracer broke"}""")]
+    public async Task GetBundleTraces_reports_and_logs_the_failure_of_a_call(string? tracerName, string expected)
+    {
+        TestLogger logger = new();
+        using TestRpcBlockchain chain = await CreateChainWithBrokenFirstTrace(logger);
+        IDebugBridge bridge = chain.Container.Resolve<IDebugBridge>();
+
+        GethLikeTxTrace[] traces = bridge.GetBundleTraces([CreateBundle(CreateTransaction(), CreateTransaction())], BlockParameter.Latest,
+            null, CancellationToken.None, new GethTraceOptions { Tracer = tracerName }).Single().ToArray();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(traces, Has.Length.EqualTo(2));
+            Assert.That(JsonSerializer.Serialize(traces[0], EthereumJsonSerializer.JsonOptions), Is.EqualTo(expected));
+            Assert.That(traces[1].Failed, Is.False, "a failed call does not end the bundle");
+            Assert.That(logger.GetSnapshot(), Has.One.Contains("tracer broke"));
+        }
+    }
+
+    [Test]
+    public async Task GetBundleTraces_ends_when_the_request_is_cancelled([Values] bool invalidFees)
+    {
+        using TestRpcBlockchain chain = await CreateChainWithBrokenFirstTrace(new TestLogger());
+        IDebugBridge bridge = chain.Container.Resolve<IDebugBridge>();
+        using CancellationTokenSource cancellation = new();
+        await cancellation.CancelAsync();
+        TransactionForRpc call = invalidFees
+            ? new EIP1559TransactionForRpc { To = TestItem.AddressC, MaxFeePerGas = 1, MaxPriorityFeePerGas = 2 }
+            : CreateTransaction();
+
+        IEnumerable<GethLikeTxTrace> traces = bridge.GetBundleTraces([CreateBundle(call)], BlockParameter.Latest,
+            null, cancellation.Token, new GethTraceOptions()).Single();
+
+        Assert.That(() => traces.ToArray(), Throws.InstanceOf<System.OperationCanceledException>());
+    }
+
+    [Test]
+    public async Task GetBundleTraces_disposes_the_batch_when_a_timeout_ends_serialization()
+    {
+        IGethTraceCallBatch batch = Substitute.For<IGethTraceCallBatch>();
+        batch.Trace(Arg.Any<Transaction>(), Arg.Any<CancellationToken>(), Arg.Any<Utf8JsonWriter?>(), Arg.Any<PipeWriter?>())
+            .Returns(static _ => new GethLikeTxTrace(), static _ => throw new System.OperationCanceledException());
+        IGethStyleTracer tracer = Substitute.For<IGethStyleTracer>();
+        tracer.OpenCallBatch(Arg.Any<BlockHeader>(), Arg.Any<GethTraceOptions>()).Returns(batch);
+        using CancellationTokenSource timeout = new();
+        batch.When(static b => b.Trace(Arg.Any<Transaction>(), Arg.Any<CancellationToken>(), Arg.Any<Utf8JsonWriter?>(), Arg.Any<PipeWriter?>()))
+            .Do(_ => timeout.Cancel());
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .Build(builder => builder.AddSingleton<IGethStyleTracer>(tracer));
+        IEnumerable<IEnumerable<GethLikeTxTrace>> traces = chain.Container.Resolve<IDebugBridge>().GetBundleTraces(
+            [CreateBundle(CreateTransaction(), CreateTransaction())], BlockParameter.Latest, null, timeout.Token, new GethTraceOptions());
+
+        // The response is not always written on the thread that created the result, which matters to a compiler-generated iterator.
+        Assert.That(async () => await Task.Run(() => JsonSerializer.Serialize(traces, EthereumJsonSerializer.JsonOptions)),
+            Throws.InstanceOf<System.OperationCanceledException>());
+
+        batch.Received(1).Dispose();
+    }
+
+    private static IEnumerable<TestCaseData> CallFailures()
+    {
+        const string javaScript = "{fault:function(){},result:function(){}}";
+        yield return new TestCaseData(new System.InvalidOperationException(FailureMessage), NativeCallTracer.CallTracer, true).SetName("Failure_of_the_node");
+        yield return new TestCaseData(new InvalidDataException(FailureMessage), NativeCallTracer.CallTracer, true).SetName("Invalid_data_in_a_native_tracer");
+        yield return new TestCaseData(new InvalidDataException(FailureMessage), javaScript, false).SetName("Error_in_a_JavaScript_tracer");
+        yield return new TestCaseData(new NativeTracerConfigException(FailureMessage), "prestateTracer", false).SetName("Malformed_tracer_config");
+        yield return new TestCaseData(new TraceDurationFormatException(FailureMessage), javaScript, false).SetName("Malformed_tracer_timeout");
+        yield return new TestCaseData(new ConcurrencyLimitReachedException(FailureMessage), javaScript, false).SetName("Too_many_tracers");
+        yield return new TestCaseData(new GethTraceDeadlineException(), javaScript, false).SetName("Expired_tracer_timeout");
+    }
+
+    private const string FailureMessage = "message with request data";
+
+    [TestCaseSource(nameof(CallFailures))]
+    public async Task GetBundleTraces_warns_once_about_node_failures_and_never_about_the_callers(System.Exception failure, string tracerName, bool warns)
+    {
+        TestLogger logger = new() { IsDebug = false, IsInfo = false, IsTrace = false };
+        using TestRpcBlockchain chain = await CreateChainWithTracer(logger, _ => throw failure);
+
+        GethLikeTxTrace[] traces = chain.Container.Resolve<IDebugBridge>().GetBundleTraces(
+            [CreateBundle(CreateTransaction(), CreateTransaction()), CreateBundle(CreateTransaction())], BlockParameter.Latest,
+            null, CancellationToken.None, new GethTraceOptions { Tracer = tracerName }).SelectMany(static bundle => bundle).ToArray();
+
+        string[] warnings = logger.GetSnapshot().Where(static line => line.Contains("debug_traceCallMany")).ToArray();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(traces.Select(static trace => trace.TraceError), Is.EqualTo(Enumerable.Repeat($"tracing failed: {failure.Message}", 3)));
+            Assert.That(warnings, Has.Length.EqualTo(warns ? 1 : 0));
+            Assert.That(warnings, Has.None.Contains(FailureMessage), "messages can repeat request data");
+        }
+    }
+
+    private static Task<TestRpcBlockchain> CreateChainWithBrokenFirstTrace(TestLogger logger) =>
+        CreateChainWithTracer(logger, static _ => throw new System.InvalidOperationException("tracer broke"), static _ => new GethLikeTxTrace());
+
+    private static Task<TestRpcBlockchain> CreateChainWithTracer(
+        TestLogger logger,
+        System.Func<CallInfo, GethLikeTxTrace?> firstTrace,
+        params System.Func<CallInfo, GethLikeTxTrace?>[] nextTraces)
+    {
+        IGethStyleTracer tracer = Substitute.For<IGethStyleTracer>();
+        tracer.OpenCallBatch(Arg.Any<BlockHeader>(), Arg.Any<GethTraceOptions>()).Returns((IGethTraceCallBatch?)null);
+        tracer.Trace(Arg.Any<BlockParameter>(), Arg.Any<Transaction>(), Arg.Any<GethTraceOptions>(), Arg.Any<CancellationToken>(),
+                Arg.Any<Utf8JsonWriter?>(), Arg.Any<PipeWriter?>())
+            .Returns(firstTrace, nextTraces);
+        return TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build(builder => builder
+            .AddSingleton<IGethStyleTracer>(tracer)
+            .AddSingleton<ILogManager>(new OneLoggerLogManager(new ILogger(logger))));
+    }
+
     [Test]
     public async Task Debug_traceCallMany_continues_after_a_native_preimage_limit()
     {
@@ -345,7 +461,7 @@ public partial class DebugRpcModuleTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That((bool?)result[0]?[0]?["failed"], Is.True, result.ToString());
+            Assert.That((string?)result[0]?[0]?["error"], Does.Contain("test failure"), result.ToString());
             Assert.That((string?)result[0]?[1]?[first], Is.EqualTo("ok"), result.ToString());
             Assert.That((string?)result[0]?[1]?[second], Is.EqualTo("ok"), result.ToString());
         }

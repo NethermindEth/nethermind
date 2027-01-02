@@ -27,6 +27,12 @@ public class GethLikeTxTrace : IDisposable
 
     internal string? TraceError { get; set; }
 
+    /// <summary>
+    /// The error code written with <see cref="TraceError"/> inside the struct logger's object, or <see langword="null"/>
+    /// to write an object that holds only the error.
+    /// </summary>
+    internal int? StructLogErrorCode { get; set; }
+
     public List<GethTxTraceEntry> Entries { get; set; } = [];
 
     public GethLikeCustomTrace? CustomTracerResult { get; set; }

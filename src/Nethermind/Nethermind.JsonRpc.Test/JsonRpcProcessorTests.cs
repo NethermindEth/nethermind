@@ -1174,6 +1174,28 @@ public class JsonRpcProcessorTests
         }
     }
 
+    [Test]
+    public async Task Response_recorder_does_not_run_a_deferred_result()
+    {
+        bool enumerated = false;
+        IEnumerable<string> Result()
+        {
+            enumerated = true;
+            yield return "result";
+        }
+        List<string> records = [];
+        IJsonRpcService service = CreateService(_ => ResultWrapper<IEnumerable<string>>.Deferred(Result()));
+        JsonRpcProcessor processor = CreateProcessor(service, CreateRecorderConfig(RpcRecorderState.Response), CreateRecordingFileSystem(records));
+
+        using CollectedJsonRpcResponses result = await ProcessAsync(processor, CreateRequest("1", "debug_traceCallMany"), CreateHttpContext());
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(records, Has.One.Contains("response omitted"));
+            Assert.That(enumerated, Is.False);
+        }
+    }
+
     [TestCase(false, TestName = "Single request")]
     [TestCase(true, TestName = "Batch request")]
     public async Task Params_document_is_disposed_after_sink_write(bool isBatch)

@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Pipelines;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -17,9 +18,12 @@ using Nethermind.Consensus.Tracing;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Exceptions;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Db;
 using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native;
 using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Logging;
 using Nethermind.State;
@@ -421,20 +425,23 @@ public class DebugBridge : IDebugBridge
         IReleaseSpec? spec = header is null ? null : _specProvider.GetSpec(gethTraceOptions?.BlockOverrides?.ApplyTo(header) ?? header);
         using IGethTraceCallBatch? batch = header is not null && TransactionBundle.HasMultipleCalls(bundles)
             ? OpenCallBatch(header, gethTraceOptions ?? GethTraceOptions.Default) : null;
+        StrongBox<bool> failureWarned = new();
         foreach (TransactionBundle bundle in bundles)
         {
-            yield return GetBundleTrace(bundle, blockParameter, gasCap, spec, cancellationToken, gethTraceOptions, batch);
+            yield return GetBundleTrace(bundle, blockParameter, gasCap, spec, cancellationToken, gethTraceOptions, batch, failureWarned);
         }
     }
 
-    private IEnumerable<GethLikeTxTrace> GetBundleTrace(TransactionBundle bundle, BlockParameter blockParameter, ulong? gasCap, IReleaseSpec? spec, CancellationToken cancellationToken, GethTraceOptions? gethTraceOptions, IGethTraceCallBatch? batch)
+    private IEnumerable<GethLikeTxTrace> GetBundleTrace(TransactionBundle bundle, BlockParameter blockParameter, ulong? gasCap, IReleaseSpec? spec, CancellationToken cancellationToken, GethTraceOptions? gethTraceOptions, IGethTraceCallBatch? batch, StrongBox<bool> failureWarned)
     {
         foreach (TransactionForRpc txForRpc in bundle.Transactions)
         {
+            // A call that cannot be converted is not traced, so nothing else would notice the cancellation.
+            cancellationToken.ThrowIfCancellationRequested();
             Result<Transaction> txResult = txForRpc.ToCallTransaction(spec, gasCap);
             if (txResult.IsError)
             {
-                yield return CreateFailTrace(txForRpc.Gas);
+                yield return CreateFailTrace(txForRpc.Gas, $"tracing failed: {txResult.Error}", ErrorCodes.InvalidInput);
                 continue;
             }
 
@@ -457,12 +464,20 @@ public class DebugBridge : IDebugBridge
             }
             catch (Exception exception)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 TraceDataLimitExceededException? limit = FindTraceLimit(exception);
                 if (limit is not null && !IsCallLimit(limit, nativeBudget, resultBudget))
                     System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(limit);
-                trace = limit is null
-                    ? CreateFailTrace(tx.GasLimit)
-                    : new GethLikeTxTrace { Failed = true, TraceError = limit.Message };
+                if (limit is null)
+                {
+                    int errorCode = StructLogEnvelopeWriter.ResolveErrorCode(exception);
+                    LogCallFailure(exception, IsCallerFault(exception, errorCode, options), failureWarned);
+                    trace = CreateFailTrace(tx.GasLimit, StructLogEnvelopeWriter.FormatErrorMessage(exception), errorCode);
+                }
+                else
+                {
+                    trace = new GethLikeTxTrace { Failed = true, TraceError = limit.Message };
+                }
             }
 
             try
@@ -478,8 +493,33 @@ public class DebugBridge : IDebugBridge
             }
         }
 
-        static GethLikeTxTrace CreateFailTrace(ulong? gasLimit) => new() { Failed = true, Gas = gasLimit ?? 0UL, ReturnValue = [] };
+        GethLikeTxTrace CreateFailTrace(ulong? gasLimit, string error, int errorCode) => new()
+        {
+            Failed = true,
+            Gas = gasLimit ?? 0UL,
+            TraceError = error,
+            StructLogErrorCode = gethTraceOptions?.Tracer is { Length: > 0 } ? null : errorCode
+        };
     }
+
+    /// <summary>Logs the type of a node-side failure at Warn, once per request, and the messages of any failure at Debug.</summary>
+    /// <remarks>Messages can repeat values from the request, so they stay below the default level and are marked <c>:hide</c>.</remarks>
+    private void LogCallFailure(Exception exception, bool isCallerFault, StrongBox<bool> warned)
+    {
+        if (!isCallerFault && !warned.Value)
+        {
+            warned.Value = true;
+            if (_logger.IsWarn) _logger.Warn($"debug_traceCallMany failed to trace a call: {exception.GetType().Name}{JsonRpcService.DiagnosticStackTrace(exception)}");
+        }
+
+        if (_logger.IsDebug) _logger.Debug($"debug_traceCallMany call failure cause: {exception.DescribeChain(JsonRpcService.MaxLoggedExceptionChainDepth):hide}");
+    }
+
+    /// <summary>Whether the call or the tracer options that came with it caused the failure, as <c>debug_traceCall</c> decides it.</summary>
+    private static bool IsCallerFault(Exception exception, int errorCode, GethTraceOptions options) =>
+        errorCode == ErrorCodes.InvalidInput
+        || exception is NativeTracerConfigException or TraceDurationFormatException or GethTraceDeadlineException or ConcurrencyLimitReachedException
+        || exception is InvalidDataException && DebugRpcModule.IsJavaScriptOrMuxTracer(options);
 
     private static GethTraceOptions WithBudgets(GethTraceOptions options, TraceDataBudget? nativeBudget, TraceDataBudget? resultBudget) =>
         nativeBudget is null && resultBudget is null
