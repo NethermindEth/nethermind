@@ -281,6 +281,8 @@ namespace Nethermind.Synchronization.Blocks
 
                     BlockEntry entry = satisfiedEntry[blockIndex];
                     Block currentBlock = entry.Block!;
+                    // Attached only here, as the body and the list can arrive concurrently, in either order.
+                    currentBlock.EncodedBlockAccessList = entry.EncodedAccessList;
 
                     if (!IsValidDownloadedBlock(currentBlock, entry.ParentHeader, out string? errorMessage))
                     {
@@ -1129,10 +1131,7 @@ namespace Nethermind.Synchronization.Blocks
 
         private Block AcceptBody(BlockEntry entry, BlockBody body, PeerInfo? peer)
         {
-            Block block = new(entry.Header, body)
-            {
-                EncodedBlockAccessList = entry.EncodedAccessList
-            };
+            Block block = new(entry.Header, body);
 
             if (_logger.IsTrace) _logger.Trace($"Adding block to requests map {entry.Header.Number}");
             entry.Block = block;
@@ -1200,12 +1199,6 @@ namespace Nethermind.Synchronization.Blocks
 
             entry.ResetMissingAccessList();
             entry.EncodedAccessList = encodedAccessList;
-            // Read once: a concurrent PrepareRequest can reject the body and clear the property.
-            if (entry.Block is { } block)
-            {
-                block.EncodedBlockAccessList = encodedAccessList;
-            }
-
             entry.PeerInfo = peer;
             return true;
         }
