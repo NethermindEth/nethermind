@@ -278,6 +278,7 @@ namespace Nethermind.Synchronization.SnapSync
             {
                 ReadOnlySpan<byte> encoded = reader.ReadEncodedItem();
                 if (encoded.Length >= 32) return false;
+                new NodeRlpReader(encoded).ValidateNode();
                 child = new TrieNode(NodeType.Unknown, encoded.ToArray());
                 child.ResolveNode(NullTrieNodeResolver.Instance, TreePath.Empty);
                 return IsCanonicalProofNode(child, nodes);
@@ -831,6 +832,7 @@ namespace Nethermind.Synchronization.SnapSync
 
             for (int i = 0; i < proofs.Count; i++)
             {
+                new NodeRlpReader(proofs[i]).ValidateNode();
                 TrieNode node = new(NodeType.Unknown, proofs[i].ToArray(), isDirty: false);
                 node.IsBoundaryProofNode = true;
 

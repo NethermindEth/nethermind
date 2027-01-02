@@ -158,6 +158,23 @@ public partial class SnapProviderTests
     }
 
     [Test]
+    public void AddStorageRange_with_malformed_proof_node_is_an_invalid_proof([Values("", "c3208300", "d4c320830080808080808080808080808080808080")] string proofNodeHex, [Values] bool withSlots)
+    {
+        using IContainer container = ProgressTrackerTests.CreateContainer();
+        SnapProvider provider = container.Resolve<SnapProvider>();
+        using StorageRange request = ProgressTrackerTests.CreateRequest(1);
+        using SlotsAndProofs response = new()
+        {
+            PathsAndSlots = withSlots
+                ? new ArrayPoolList<IOwnedReadOnlyList<PathWithStorageSlot>>(1) { ProgressTrackerTests.ValidSlots() }
+                : new ArrayPoolList<IOwnedReadOnlyList<PathWithStorageSlot>>(0),
+            Proofs = new ByteArrayListAdapter(new ArrayPoolList<byte[]>(1) { Bytes.FromHexString(proofNodeHex) }),
+        };
+
+        Assert.That(provider.AddStorageRangeWithResult(request, response, out _), Is.EqualTo(AddRangeResult.InvalidProof));
+    }
+
+    [Test]
     [NonParallelizable]
     public void Account_evidence_allocation_tracks_only_accounts_with_storage()
     {
