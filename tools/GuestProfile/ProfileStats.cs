@@ -31,7 +31,7 @@ internal sealed class CodeStats(byte[] code)
 internal sealed class ProfileStats
 {
     private const uint Magic = 0x53504D4E; // "NMPS"
-    private const ushort Version = 3;
+    private const ushort Version = 4;
 
     public Dictionary<ValueHash256, CodeStats> Codes { get; } = [];
 
@@ -51,8 +51,9 @@ internal sealed class ProfileStats
         return stats;
     }
 
-    /// <remarks>Only the current version: earlier ones counted init code under the hash of its bytes, where nothing tells
-    /// it from the same bytes run as a contract, so what they hold must be collected again.</remarks>
+    /// <remarks>Only the current version: those before 3 counted init code under the hash of its bytes, where nothing tells
+    /// it from the same bytes run as a contract, and a file of version 3 may have started as one of them. What they hold
+    /// must be collected again.</remarks>
     public static ProfileStats Load(string path)
     {
         ProfileStats stats = new();

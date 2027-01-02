@@ -147,8 +147,12 @@ BFLAT_REFS := \
 # every referenced project sees them too.
 GUEST_DOTNET_FLAGS ?=
 
+# What a guest profile adds to them. Apart from them, as make ignores what a Makefile adds to a variable that is set on
+# its command line.
+GUEST_PROFILE_FLAGS ?=
+
 dotnet-build:
-	dotnet build -c release -p:EnableZkEvm=true -p:GuestInput=$(GUEST_INPUT) $(GUEST_DOTNET_FLAGS) $(GUEST_DIR)/$(GUEST_PROJECT).csproj
+	dotnet build -c release -p:EnableZkEvm=true -p:GuestInput=$(GUEST_INPUT) $(GUEST_DOTNET_FLAGS) $(GUEST_PROFILE_FLAGS) $(GUEST_DIR)/$(GUEST_PROJECT).csproj
 
 # ILC embeds every manifest resource of every input assembly and the guest reads
 # none, so they are dead weight (6.9 MB of chainspecs once rode along).

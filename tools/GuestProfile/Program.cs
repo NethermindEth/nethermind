@@ -52,4 +52,5 @@ coverage.SetAction(parseResult => Coverage.Run(parseResult.GetValue(profileOptio
 
 RootCommand root = [collect, select, coverage];
 root.Description = "Builds the ZisK guest profile.";
-return await root.Parse(args).InvokeAsync();
+// Interrupted, collect still saves its statistics, which takes longer than the 2 seconds a command gets by default: 20 for 1000 blocks.
+return await root.Parse(args).InvokeAsync(new InvocationConfiguration { ProcessTerminationTimeout = TimeSpan.FromMinutes(5) });

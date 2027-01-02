@@ -56,7 +56,7 @@ OPT_FLAGS += \
 # On the pinned blocks: 1.1% fewer steps, 0.4% less cost.
 OPT_FLAGS += --codegenopt JitZkHandlerConv=1
 
-GUEST_DOTNET_FLAGS += $(if $(GUEST_PROFILE),-p:ZkGuestProfile=$(abspath $(GUEST_PROFILE)))
+GUEST_PROFILE_FLAGS := $(if $(GUEST_PROFILE),-p:ZkGuestProfile=$(abspath $(GUEST_PROFILE)))
 
 AOT_GENERATOR := $(MAKEFILE_DIR)/../Nethermind.Stateless.AotGenerator/Nethermind.Stateless.AotGenerator.csproj
 
@@ -69,9 +69,10 @@ aot-generator:
 
 # Rendered every build, as the profile may change without its file getting newer; the generator rewrites a file only
 # when its bytes change, so known-codes.o is assembled again only then. It writes known-codes.inc along with the .bin, and
-# either can change alone: codes split elsewhere are the same bytes under another name.
+# either can change alone: codes split elsewhere are the same bytes under another name. FORCE on the .inc makes a parallel
+# make look at it after the generator ran, rather than before.
 $(GUEST_DIR)/known-codes.o: $(GUEST_DIR)/known-codes.bin $(GUEST_DIR)/known-codes.inc
-$(GUEST_DIR)/known-codes.inc: $(GUEST_DIR)/known-codes.bin
+$(GUEST_DIR)/known-codes.inc: $(GUEST_DIR)/known-codes.bin FORCE
 	@test -f $@
 $(GUEST_DIR)/known-codes.bin: FORCE aot-generator
 	dotnet run -c release --no-build --project $(AOT_GENERATOR) -- $(abspath $(GUEST_PROFILE)) known-code-bytes $@

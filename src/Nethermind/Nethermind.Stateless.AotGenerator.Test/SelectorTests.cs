@@ -49,8 +49,9 @@ public class SelectorTests
         Assert.That((trace.Start, trace.Branches), Is.EqualTo((0, goesOn ? new[] { true } : [])));
     }
 
-    [Test]
-    public void Statistics_that_mix_in_init_code_are_refused()
+    [TestCase(2)]
+    [TestCase(3, Description = "May have been resumed from version 2")]
+    public void Statistics_that_may_mix_in_init_code_are_refused(byte version)
     {
         Stats([[0x60, 0x01, 0x50, 0x00]]).Save(StatsPath);
         byte[] raw;
@@ -61,7 +62,7 @@ public class SelectorTests
             raw = plain.ToArray();
         }
 
-        raw[4] = 2; // The version, after the magic.
+        raw[4] = version; // The version, after the magic.
         using (GZipStream gzip = new(File.Create(StatsPath), CompressionLevel.Fastest)) gzip.Write(raw);
 
         Assert.That(() => ProfileStats.Load(StatsPath), Throws.TypeOf<InvalidDataException>().With.Message.Contains("collect them again"));

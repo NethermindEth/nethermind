@@ -18,8 +18,9 @@ public partial class GuestDispatchDifferentialTests
     // Enough for every program to finish, and the expansion of its stores to fall short at each word on the way.
     private const ulong CompiledSegmentMaxGas = 320;
 
-    // Stack depths whose seeded words differ, so each conditional jump goes both ways across them.
-    private static readonly int[] CompiledSegmentHeads = [16, 17, 18, 19, 20, 21, 22, 23];
+    // Stack depths whose seeded words differ, so each conditional jump goes both ways across them; "branch taken" needs 33
+    // for a zero on top.
+    private static readonly int[] CompiledSegmentHeads = [16, 17, 18, 19, 20, 21, 22, 23, 33];
 
     // Shorter than some loads read, so a word past the calldata's end reads zeros.
     private static readonly byte[] CompiledSegmentInput = [.. Enumerable.Range(1, 40).Select(static i => (byte)(i * 37))];
@@ -61,6 +62,18 @@ public partial class GuestDispatchDifferentialTests
                 }
             }
         }
+    }
+
+    [Test]
+    public void Branches_go_both_ways_across_the_seeded_stacks([Values("branch taken", "branch not taken")] string name)
+    {
+        CompiledSegmentPrograms.Program program = CompiledSegmentPrograms.All.Single(p => p.Name == name);
+
+        // The two ways differ by the gas of a JUMPDEST.
+        IEnumerable<ulong> gasLeft = CompiledSegmentHeads.Select(head =>
+            Run(CompiledSegmentMaxGas, CompiledSegmentInput, head, new CodeInfo(program.Code), Table.Traced).GasLeft);
+
+        Assert.That(gasLeft.Distinct().Count(), Is.EqualTo(2));
     }
 
     /// <summary>

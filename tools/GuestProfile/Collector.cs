@@ -42,10 +42,20 @@ internal static class Collector
         // The node's JSON-RPC errors, such as a method it lacks, come through the log.
         EthereumJsonSerializer serializer = new([new OwnedReadOnlyListConverter()]);
         using BasicJsonRpcClient client = new(url, serializer, new SimpleConsoleLogManager(LogLevel.Error));
-        ulong chainId = await client.Post<ulong?>("eth_chainId") ?? throw new InvalidOperationException($"{url} reports no chain id");
-        ISpecProvider specProvider = InputGenerator.GetSpecProvider(chainId);
+        ISpecProvider specProvider;
+        long start;
+        try
+        {
+            ulong chainId = await Post<ulong?>(client, cancellationToken, "eth_chainId") ?? throw new InvalidOperationException($"{url} reports no chain id");
+            specProvider = InputGenerator.GetSpecProvider(chainId);
+            start = from ?? await Head(client, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            Console.Error.WriteLine("Interrupted before the first block");
+            return 1;
+        }
 
-        long start = from ?? await Head(client);
         if (start > to)
         {
             Console.Error.WriteLine($"Nothing to collect: the range starts at {start}{(from is null ? ", the head," : "")} and ends at {to}");
@@ -141,8 +151,6 @@ internal static class Collector
             // Stopping is how a run along the head ends, while a bounded one has blocks left.
             if (to is null) return 0;
             Console.Error.WriteLine($"Interrupted before the end of the range at {to}");
-
-            // Last, as the requests under way may take longer than the command line gives an interrupted command.
             await producer.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             if (producer.Exception is { } fault) Console.Error.WriteLine($"Fetching failed: {fault.GetBaseException().Message}");
             return 1;
@@ -169,7 +177,7 @@ internal static class Collector
         List<Task> running = [];
         try
         {
-            long head = await Head(client);
+            long head = await Head(client, cancellationToken);
             long next = from;
             long skipped = 0;
             while (to is null || next <= to)
@@ -182,7 +190,7 @@ internal static class Collector
                     continue;
                 }
 
-                if (to is null || next > head) head = await Head(client);
+                if (to is null || next > head) head = await Head(client, cancellationToken);
                 if (to is null && head - next > FollowWindow)
                 {
                     Console.WriteLine($"Behind the head by {head - next} blocks: skipping to {head - FollowWindow / 2}");
@@ -246,14 +254,18 @@ internal static class Collector
         }
     }
 
-    private static async Task<long> Head(BasicJsonRpcClient client) =>
-        long.Parse((await client.Post<string>("eth_blockNumber"))![2..], NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+    /// <remarks>The client takes no token, so a cancelled request is left behind, for the client's disposal to end.</remarks>
+    private static Task<T?> Post<T>(BasicJsonRpcClient client, CancellationToken cancellationToken, string method, params object?[] parameters) =>
+        client.Post<T>(method, parameters).WaitAsync(cancellationToken);
+
+    private static async Task<long> Head(BasicJsonRpcClient client, CancellationToken cancellationToken) =>
+        long.Parse((await Post<string>(client, cancellationToken, "eth_blockNumber"))![2..], NumberStyles.HexNumber, CultureInfo.InvariantCulture);
 
     private static async Task<Fetched> Fetch(
         BasicJsonRpcClient client, ISpecProvider specProvider, long number, CancellationToken cancellationToken)
     {
         string hex = $"0x{number:x}";
-        string? rlpHex = await client.Post<string>("debug_getRawBlock", hex);
+        string? rlpHex = await Post<string>(client, cancellationToken, "debug_getRawBlock", hex);
         if (string.IsNullOrEmpty(rlpHex)) return new Fetched(number, null, null, "the node returned no block from debug_getRawBlock");
 
         Block? block = DecodeBlock(Convert.FromHexString(rlpHex[2..]));
@@ -261,7 +273,7 @@ internal static class Collector
         // Under the wrong number it could count twice, or be both profiled and kept for testing.
         if ((long)block.Number != number) return new Fetched(number, null, null, $"the node returned block {block.Number} instead");
 
-        using Witness? witness = await client.Post<Witness>("debug_executionWitness", hex);
+        using Witness? witness = await Post<Witness>(client, cancellationToken, "debug_executionWitness", hex);
         if (witness is null) return new Fetched(number, null, null, "the node returned no witness from debug_executionWitness");
 
         // Copied before the witness, which owns them, is disposed.

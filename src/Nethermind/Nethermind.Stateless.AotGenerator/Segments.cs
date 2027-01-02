@@ -87,7 +87,8 @@ internal static class Opcodes
     public const byte Add = 0x01, Sub = 0x03, Lt = 0x10, Gt = 0x11, Slt = 0x12, Sgt = 0x13, Eq = 0x14, IsZero = 0x15,
         And = 0x16, Or = 0x17, Xor = 0x18, Not = 0x19, Shl = 0x1b, Shr = 0x1c, CallDataLoad = 0x35, CallDataSize = 0x36,
         Pop = 0x50, MLoad = 0x51, MStore = 0x52, Jump = 0x56, JumpI = 0x57, Gas = 0x5a, JumpDest = 0x5b, Push0 = 0x5f,
-        Push1 = 0x60, Push2 = 0x61, Push32 = 0x7f, Dup1 = 0x80, Dup16 = 0x8f, Swap1 = 0x90, Swap16 = 0x9f;
+        Push1 = 0x60, Push2 = 0x61, Push32 = 0x7f, Dup1 = 0x80, Dup16 = 0x8f, Swap1 = 0x90, Swap16 = 0x9f,
+        DupN = 0xe6, SwapN = 0xe7, Exchange = 0xe8;
 
     /// <summary>The static gas of every opcode a segment can hold. The memory and calldata opcodes run compiled only
     /// where they expand nothing, so their static gas is all they cost.</summary>
@@ -241,9 +242,10 @@ internal static class Segments
         for (int pc = 0; pc < code.Length;)
         {
             byte opcode = code[pc];
-            int length = opcode is >= Opcodes.Push1 and <= Opcodes.Push32 ? 1 + opcode - Opcodes.Push0 : 1;
+            bool push = opcode is >= Opcodes.Push1 and <= Opcodes.Push32;
+            int length = push ? 1 + opcode - Opcodes.Push0 : TakesOperand(code, pc) ? 2 : 1;
             BigInteger immediate = BigInteger.Zero;
-            if (length > 1)
+            if (push)
             {
                 // A push past the end of the code reads zeros.
                 byte[] bytes = new byte[length - 1];
@@ -258,6 +260,16 @@ internal static class Segments
 
         return ops.ToArray();
     }
+
+    /// <summary>Whether the instruction at <paramref name="pc"/> is a DUPN, SWAPN or EXCHANGE (EIP-8024) with a valid operand after it.</summary>
+    /// <remarks>The operands the EIP disallows, JUMPDEST and the pushes among them, stay instructions of their own, so no
+    /// jump destination depends on the fork. Before it these opcodes fault, and nothing goes on at the operand.</remarks>
+    private static bool TakesOperand(byte[] code, int pc) => pc + 1 < code.Length && code[pc] switch
+    {
+        Opcodes.DupN or Opcodes.SwapN => code[pc + 1] is < 0x5b or > 0x7f,
+        Opcodes.Exchange => code[pc + 1] is < 0x52 or > 0x7f,
+        _ => false
+    };
 
     public static HashSet<int> JumpDestinations(Op[] ops)
     {

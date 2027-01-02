@@ -57,6 +57,17 @@ public class TraceTests
         Assert.That(trace.Undispatched(map).Distinct().Order(), Is.EqualTo(pcs));
     }
 
+    // The opcode, its operand, then NOT, NOT, STOP
+    [TestCase(0xe6, 0x5a, new[] { 2 })]
+    [TestCase(0xe6, 0x5b, new[] { 2 }, Description = "A JUMPDEST is no operand, and a run that starts with one is entered after it")]
+    [TestCase(0xe7, 0x80, new[] { 2 })]
+    [TestCase(0xe8, 0x51, new[] { 2 })]
+    [TestCase(0xe8, 0x52, new[] { 1 }, Description = "MSTORE, which EXCHANGE disallows")]
+    [TestCase(0xe8, 0x8e, new[] { 2 })]
+    [TestCase(0xe5, 0x8e, new[] { 1 }, Description = "No opcode that takes an operand")]
+    public void Traces_start_after_the_operand_of_an_EIP8024_instruction(byte opcode, byte operand, int[] starts) =>
+        Assert.That(Segments.TraceStarts([opcode, operand, 0x19, 0x19, 0x00]), Is.EqualTo(starts));
+
     // PUSH1 3, JUMP, JUMPDEST, STOP
     [TestCase(new byte[] { 0x60, 0x03, 0x56, 0x5b, 0x00 }, 2, true, new[] { 2 }, Description = "After a jump")]
     // CALLDATASIZE, PUSH1 5, JUMPI, STOP, JUMPDEST, STOP
