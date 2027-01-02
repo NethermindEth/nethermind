@@ -26,7 +26,8 @@ internal sealed class FixtureSyncPeer : ISyncPeer
     private readonly ConcurrentDictionary<Hash256, (Block[] Chain, int Index)> _byHash = new();
     private volatile Block[] _chain = [];
     private volatile bool _disconnected;
-    private volatile ISyncPeerPool? _pool;
+    private readonly Lock _connectionLock = new();
+    private ISyncPeerPool? _pool;
     private volatile string? _disconnectReason;
     private readonly Lock _headLock = new();
     private Hash256? _headHash;
@@ -85,17 +86,22 @@ internal sealed class FixtureSyncPeer : ISyncPeer
 
     public void Connect(ISyncPeerPool pool)
     {
-        if (_disconnected) pool.RemovePeer(this);
-        _pool = pool;
-        _disconnected = false;
-        pool.AddPeer(this);
+        lock (_connectionLock)
+        {
+            _pool = pool;
+            _disconnected = false;
+            pool.AddPeer(this);
+        }
     }
 
     public void Disconnect(DisconnectReason reason, string details)
     {
-        _disconnectReason = $"{reason}: {details}";
-        _disconnected = true;
-        _pool?.RemovePeer(this);
+        lock (_connectionLock)
+        {
+            _disconnectReason = $"{reason}: {details}";
+            _disconnected = true;
+            _pool?.RemovePeer(this);
+        }
     }
 
     public Task<OwnedBlockBodies> GetBlockBodies(IReadOnlyList<Hash256> blockHashes, CancellationToken token) =>

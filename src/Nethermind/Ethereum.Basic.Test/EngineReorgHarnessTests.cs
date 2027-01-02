@@ -7,6 +7,7 @@ using System.Linq;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Threading;
 using System.Threading.Tasks;
 using Ethereum.Test.Base;
 using Nethermind.Stats.Model;
@@ -96,6 +97,49 @@ public class EngineReorgHarnessTests : BlockchainTestBase
             pool.Received(1).RemovePeer(peer);
             Assert.That(peer.IsDisconnected, Is.True);
             Assert.That(peer.DisconnectReason, Does.Contain("rejected"));
+        }
+    }
+
+    [Test]
+    public async Task Reconnect_waits_for_the_previous_removal()
+    {
+        FixtureSyncPeer peer = new();
+        ISyncPeerPool pool = Substitute.For<ISyncPeerPool>();
+        TaskCompletionSource removing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource connecting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        using ManualResetEventSlim resume = new();
+        bool registered = false;
+        pool.When(p => p.AddPeer(peer)).Do(_ => registered = true);
+        pool.When(p => p.RemovePeer(peer)).Do(_ =>
+        {
+            if (removing.TrySetResult() && !resume.Wait(TimeSpan.FromSeconds(10)))
+                throw new TimeoutException();
+            registered = false;
+        });
+        peer.Connect(pool);
+
+        Task disconnect = Task.Run(() => peer.Disconnect(DisconnectReason.Other, "rejected"));
+        await removing.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Task reconnect = Task.Run(() =>
+        {
+            connecting.SetResult();
+            peer.Connect(pool);
+        });
+        try
+        {
+            await connecting.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await Task.WhenAny(reconnect, Task.Delay(100));
+        }
+        finally
+        {
+            resume.Set();
+        }
+
+        await Task.WhenAll(disconnect, reconnect).WaitAsync(TimeSpan.FromSeconds(5));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(peer.IsDisconnected, Is.False);
+            Assert.That(registered, Is.True);
         }
     }
 
