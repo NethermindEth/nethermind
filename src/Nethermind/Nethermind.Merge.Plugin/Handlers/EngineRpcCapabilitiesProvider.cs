@@ -7,6 +7,7 @@ using System.Threading;
 using Nethermind.Core.Specs;
 using Nethermind.JsonRpc;
 using Nethermind.Merge.Plugin;
+using Nethermind.Merge.Plugin.Data;
 using Nethermind.Merge.Plugin.SszRest.Handlers;
 using static Nethermind.JsonRpc.RpcCapabilityOptions;
 
@@ -139,8 +140,9 @@ public class EngineRpcCapabilitiesProvider(ISpecProvider specProvider) : IRpcCap
         Configure(nameof(IEngineRpcModule.engine_newPayloadWithWitnessV6), SszRestPaths.PostPayloadsWitness, Gate(spec.IsEip7805Enabled));
 
         // EIP-8141, over JSON-RPC only: no SSZ-REST container carries the dependency proof yet.
-        jsonLocal[nameof(IEngineRpcModule.engine_newPayloadV7)] = GateWithWarn(spec.IsDependencyProofEnabled);
-        jsonLocal[nameof(IEngineRpcModule.engine_getPayloadV8)] = GateWithWarn(spec.IsDependencyProofEnabled);
+        bool supportsPayloadV5 = ExecutionPayloadV5.SupportsFork(spec);
+        jsonLocal[nameof(IEngineRpcModule.engine_newPayloadV7)] = GateWithWarn(supportsPayloadV5);
+        jsonLocal[nameof(IEngineRpcModule.engine_getPayloadV8)] = GateWithWarn(supportsPayloadV5);
         jsonLocal[nameof(IEngineRpcModule.engine_getPayloadBodiesByHashV3)] = GateWithWarn(spec.IsDependencyProofEnabled);
         jsonLocal[nameof(IEngineRpcModule.engine_getPayloadBodiesByRangeV3)] = GateWithWarn(spec.IsDependencyProofEnabled);
 

@@ -19,7 +19,7 @@ public class GetPayloadV8Handler(
     : GetPayloadHandlerBase<GetPayloadV8Result>(EngineApiVersions.GetPayload.V8, payloadPreparationService, specProvider, logManager, builderOverridePolicy)
 {
     // ExecutionPayloadV5 extends Amsterdam's payload, so a frame fork without Amsterdam has no payload version.
-    protected override bool ValidateFork(IReleaseSpec spec) => spec.IsDependencyProofEnabled && spec.IsAmsterdamEnabled;
+    protected override bool ValidateFork(IReleaseSpec spec) => ExecutionPayloadV5.SupportsFork(spec);
 
     protected override GetPayloadV8Result GetPayloadResultFromBlock(IBlockProductionContext context) => new GetPayloadV8DirectResponse(context.CurrentBestBlock!, context.BlockFees, new BlobsBundleV2(context.CurrentBestBlock!), context.CurrentBestBlock!.ExecutionRequests!, ShouldOverrideBuilder(context.CurrentBestBlock!));
 }
