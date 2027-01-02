@@ -1151,7 +1151,7 @@ public sealed class StoredTraceSource(
         bool canTrustCachedReplay = caps is not null && !caps.State.Disabled && caps.State.OldestBlock is not null && _replay.Value is not null;
         ulong stateFloor = canTrustCachedReplay ? caps!.State.OldestBlock!.Value : ulong.MaxValue;
 
-        List<(ulong Start, ulong End)> gaps = ComputeUncoveredGaps(low, high, canonicalVersion, currentHead, hasFiniteRetention, retentionFloor, canTrustCachedReplay, stateFloor, requireCompleteFrames);
+        List<(ulong Start, ulong End)> gaps = ComputeUncoveredGaps(low, high, canonicalVersion, currentHead, hasFiniteRetention, retentionFloor, canTrustCachedReplay, stateFloor, requireCompleteFrames, cancellationToken);
         foreach ((ulong gapStart, ulong gapEnd) in gaps)
         {
             ulong runFrom = 0;
@@ -1287,7 +1287,8 @@ public sealed class StoredTraceSource(
         ulong retentionFloor,
         bool canTrustCachedReplay,
         ulong stateFloor,
-        bool requireCompleteFrames)
+        bool requireCompleteFrames,
+        CancellationToken cancellationToken)
     {
         RevalidateCacheOnCanonicalChange(canonicalVersion, currentHead, hasFiniteRetention);
 
@@ -1310,11 +1311,7 @@ public sealed class StoredTraceSource(
                 CertifiedRange range = _certifiedRanges[i];
                 if (range.From > high) break;
                 if (range.To < retentionFloor) continue;
-                if (requireCompleteFrames)
-                {
-                    if (range.Level == CertificationLevel.RootOutcomesOnly) continue;
-                    if (range.Level == CertificationLevel.LegacyReplay && (!canTrustCachedReplay || stateFloor >= range.To)) continue;
-                }
+                if (requireCompleteFrames && range.Level == CertificationLevel.RootOutcomesOnly) continue;
                 candidates.Add(range);
             }
         }
@@ -1326,8 +1323,32 @@ public sealed class StoredTraceSource(
         bool done = false;
         foreach (CertifiedRange range in candidates)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             ulong effFrom = Math.Max(range.From, retentionFloor);
-            if (requireCompleteFrames && range.Level == CertificationLevel.LegacyReplay) effFrom = Math.Max(effFrom, stateFloor + 1);
+            if (effFrom > range.To) continue;
+
+            if (requireCompleteFrames && range.Level == CertificationLevel.LegacyReplay)
+            {
+                ulong firstNeeded = Math.Max(effFrom, cursor);
+                if (firstNeeded > range.To) continue;
+                if (!canTrustCachedReplay || stateFloor >= firstNeeded)
+                {
+                    BlockHeader? firstHeader = blockFinder.FindHeader(firstNeeded);
+                    if (firstHeader is not null && CanReplay(firstHeader, cancellationToken))
+                    {
+                        effFrom = firstNeeded;
+                    }
+                    else if (canTrustCachedReplay && stateFloor < range.To)
+                    {
+                        effFrom = Math.Max(effFrom, stateFloor + 1);
+                    }
+                    else
+                    {
+                        continue;
+                    }
+                }
+            }
+
             if (effFrom > range.To) continue;
 
             Hash256? expectedFromHash = effFrom == range.From ? range.FromHash : blockFinder.FindHeader(effFrom)?.Hash;

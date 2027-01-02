@@ -2232,6 +2232,19 @@ public class OtsRpcModuleTests
         }
 
         ulong stateOldest = 0;
+        ulong replayableFrom = 0;
+        IQueryTraceReplayer realReplayer = chain.Container.Resolve<IQueryTraceReplayerFactory>().Create();
+        IQueryTraceReplayer gatedReplayer = Substitute.For<IQueryTraceReplayer>();
+        gatedReplayer.CanReplayForQuery(Arg.Any<BlockHeader>()).Returns(ci =>
+        {
+            BlockHeader hdr = ci.Arg<BlockHeader>();
+            return hdr.Number >= replayableFrom && realReplayer.CanReplayForQuery(hdr);
+        });
+        gatedReplayer.ReplayForQuery(Arg.Any<Block>(), Arg.Any<CancellationToken>())
+            .Returns(ci => realReplayer.ReplayForQuery(ci.ArgAt<Block>(0), ci.ArgAt<CancellationToken>(1)));
+        IQueryTraceReplayerFactory gatedFactory = Substitute.For<IQueryTraceReplayerFactory>();
+        gatedFactory.Create().Returns(gatedReplayer);
+
         IEthCapabilitiesProvider caps = Substitute.For<IEthCapabilitiesProvider>();
         caps.GetCapabilities().Returns(_ => new EthCapabilities(
             new ChainHead(b4.Number, b4.Hash!),
@@ -2247,20 +2260,45 @@ public class OtsRpcModuleTests
             serializer,
             chain.SpecProvider,
             traceStoreConfig: new TraceStoreConfig { Enabled = true, BlocksToKeep = 0, DeserializationParallelization = 1 },
-            replayerFactory: chain.Container.Resolve<IQueryTraceReplayerFactory>(),
+            replayerFactory: gatedFactory,
             capabilitiesProvider: caps);
 
         // Certify all-legacy run b1..b4 while state 0 is available.
         source.EnsureRangeAvailable(b1.Number, b4.Number, CancellationToken.None);
 
-        // Move state floor to b1 so b1's parent is pruned while b2..b4 still have retained parents.
+        // 1. Move state floor to b1 so b1's parent is pruned while b2..b4 still have retained parents.
         stateOldest = b1.Number;
-        int readsBefore = countingDb.SpanReads;
+        replayableFrom = b2.Number;
+        int readsBeforeClip = countingDb.SpanReads;
         source.EnsureRangeAvailable(b2.Number, b4.Number, CancellationToken.None);
         source.EnsureRangeAvailable(b2.Number, b4.Number, CancellationToken.None);
-        int readsAfter = countingDb.SpanReads;
+        int readsAfterClip = countingDb.SpanReads;
 
-        Assert.That(readsAfter, Is.EqualTo(readsBefore), "clipped legacy suffix must stay cached with zero trace re-reads");
+        // 2. FlatDb history case: capabilities reports stateOldest = b4.Number (persisted tip) while
+        // all parents 0..b3 remain replayable; cached legacy range must still be reused with zero trace re-reads.
+        stateOldest = b4.Number;
+        replayableFrom = b1.Number;
+        int readsBeforeFlatDb = countingDb.SpanReads;
+        source.EnsureRangeAvailable(b1.Number, b4.Number, CancellationToken.None);
+        source.EnsureRangeAvailable(b1.Number, b4.Number, CancellationToken.None);
+        source.EnsureRangeAvailable(b2.Number, b4.Number, CancellationToken.None);
+        int readsAfterFlatDb = countingDb.SpanReads;
+
+        // 3. When b1's parent actually stops being replayable while stateOldest = b4.Number, b1..b4 must fail
+        // with -32001 while b2..b4 still reuses the cached legacy range with zero trace re-reads.
+        replayableFrom = b2.Number;
+        int readsBeforePrunedSuffix = countingDb.SpanReads;
+        source.EnsureRangeAvailable(b2.Number, b4.Number, CancellationToken.None);
+        int readsAfterPrunedSuffix = countingDb.SpanReads;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(readsAfterClip, Is.EqualTo(readsBeforeClip), "clipped legacy suffix must stay cached with zero trace re-reads");
+            Assert.That(readsAfterFlatDb, Is.EqualTo(readsBeforeFlatDb), "legacy range below persisted state floor must stay cached when CanReplay still succeeds");
+            Assert.That(readsAfterPrunedSuffix, Is.EqualTo(readsBeforePrunedSuffix), "replayable suffix below persisted state floor must stay cached with zero trace re-reads");
+            Assert.That(() => source.EnsureRangeAvailable(b1.Number, b4.Number, CancellationToken.None),
+                Throws.InstanceOf<ResourceNotFoundException>());
+        }
     }
 
     [Test]
