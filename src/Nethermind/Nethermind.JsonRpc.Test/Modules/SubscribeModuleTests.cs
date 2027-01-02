@@ -623,7 +623,7 @@ namespace Nethermind.JsonRpc.Test.Modules
         }
 
         [TestCase(null)]
-        [TestCase("""{"fromBlock":"latest","toBlock":"latest","address":"0xb7705ae4c6f81b66cdb323c65f4e8133690fc099","topics":"0x03783fac2efed8fbc9ad443e592ee30e61d65f471140c10ca155e937b435b760"}""")]
+        [TestCase("""{"fromBlock":"latest","toBlock":"latest","address":"0xb7705ae4c6f81b66cdb323c65f4e8133690fc099","topics":["0x03783fac2efed8fbc9ad443e592ee30e61d65f471140c10ca155e937b435b760"]}""")]
         public async Task LogsSubscription_opens_at_installed_filter_capacity(string? filter)
         {
             Assert.That(_filterStore.TrySaveFilter(_filterStore.CreateBlockFilter()), Is.True);
@@ -658,6 +658,7 @@ namespace Nethermind.JsonRpc.Test.Modules
 
         [TestCase("{\"address\":\"0xc2d77d118326c33bbe36ebeabf4f7ed6bc2dda\"}", "invalid address: hex has invalid length 19 after decoding; expected 20 for address")]
         [TestCase("{\"topics\":[\"0x03783fac2efed8fbc9ad443e592ee30e61d65f471140c10ca155e937b435b7\"]}", "hex has invalid length 31 after decoding; expected 32 for topic")]
+        [TestCase("{\"topics\":\"0x03783fac2efed8fbc9ad443e592ee30e61d65f471140c10ca155e937b435b760\"}", "expected an array of topics")]
         public async Task LogsSubscription_with_malformed_args_returns_invalid_params_with_reason(string args, string reason)
         {
             string serialized = await RpcTest.TestSerializedRequest(_subscribeRpcModule, "eth_subscribe", "logs", args);

@@ -135,6 +135,16 @@ public class FilterTests
                     FromBlock = blockParam,
                     ToBlock = blockParam,
                 });
+
+            yield return new TestCaseData(
+                $$"""{"blockHash":"{{blockHash}}","fromBlock":null,"toBlock":null}""",
+                new Filter
+                {
+                    FromBlock = blockParam,
+                    ToBlock = blockParam,
+                });
+
+            yield return new TestCaseData("""{"topics":null}""", new Filter());
         }
     }
 
@@ -183,11 +193,24 @@ public class FilterTests
     [TestCase("""{"topics":[["0xe194ef610f9150a2db4110b3db5116fd623175dca3528d7ae7046a1042f84fe7aa"]]}""", typeof(SafePublicMessageFormatException))]
     [TestCase("""{"topics":[[true]]}""", typeof(SafePublicMessageFormatException))]
     [TestCase("""{"topics":[null,null,null,null,null]}""", typeof(JsonException))]
+    [TestCase("""{"topics":"0xe194ef610f9150a2db4110b3db5116fd623175dca3528d7ae7046a1042f84fe7"}""", typeof(SafePublicMessageFormatException))]
+    [TestCase("""{"topics":1}""", typeof(SafePublicMessageFormatException))]
+    [TestCase("""{"topics":false}""", typeof(SafePublicMessageFormatException))]
+    [TestCase("""{"topics":{}}""", typeof(SafePublicMessageFormatException))]
     public void ReadJson_rejects_invalid_address_or_topic(string json, Type expectedException)
     {
         Filter filter = new();
         using JsonDocument doc = JsonDocument.Parse(json);
         Assert.That(() => filter.ReadJson(doc.RootElement, EthereumJsonSerializer.JsonOptions), Throws.TypeOf(expectedException));
+    }
+
+    [Test]
+    public void ReadJson_rejects_block_hash_with_a_bound(
+        [Values("\"fromBlock\":\"0x1\"", "\"fromBlock\":null,\"toBlock\":\"latest\"", "\"fromBlock\":\"0x1\",\"toBlock\":null")] string bounds)
+    {
+        Filter filter = new();
+        using JsonDocument doc = JsonDocument.Parse($$"""{"blockHash":"0x892a8b3ccc78359e059e67ec44c83bfed496721d48c2d1dd929d6e4cd6559d35",{{bounds}}}""");
+        Assert.That(() => filter.ReadJson(doc.RootElement, EthereumJsonSerializer.JsonOptions), Throws.ArgumentException);
     }
 
     [Test]
