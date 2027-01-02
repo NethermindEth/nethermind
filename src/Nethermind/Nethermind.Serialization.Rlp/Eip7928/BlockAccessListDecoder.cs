@@ -17,7 +17,9 @@ public class BlockAccessListDecoder : RlpDecoder<ReadOnlyBlockAccessList>
 {
     public static readonly BlockAccessListDecoder Instance = new();
 
-    internal const int MinParallelPayloadBytes = 64 * 1024;
+    internal const int MinParallelPayloadBytes = 16 * 1024;
+    // Smaller chunks cost more in worker handoff than they save in decode time.
+    private const int MinChunkBytes = 8 * 1024;
     private static readonly RlpLimit _accountsLimit = new(Eip7928Constants.MaxAccounts, "", ReadOnlyMemory<char>.Empty);
 
     public override int GetLength(ReadOnlyBlockAccessList? item, RlpBehaviors rlpBehaviors)
@@ -69,7 +71,7 @@ public class BlockAccessListDecoder : RlpDecoder<ReadOnlyBlockAccessList>
         RlpReader accounts = reader.EnterSequence(out int itemLength);
         int contentLength = accounts.Remaining;
         int contentStart = itemLength - contentLength;
-        int chunkBytes = 1 + (contentLength - 1) / group.Concurrency;
+        int chunkBytes = Math.Max(MinChunkBytes, 1 + (contentLength - 1) / group.Concurrency);
         (int Offset, int FirstAccount)[] boundaries = new (int, int)[Math.Min(group.Concurrency, contentLength) + 1];
         int chunks = 0, count = 0;
         while (accounts.HasNext)
