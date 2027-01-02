@@ -218,7 +218,7 @@ public sealed class QueryRpcModule(
 
                     IReceiptStorage? fastReceiptStorage = useStoredReceiptFastPath ? effectiveReceiptStorage : null;
                     bool needBodies = transactions || size;
-                    ulong storedRetentionFloor = (useStoredReceiptFastPath && caps is not null && !caps.Receipts.Disabled && caps.Receipts.OldestBlock is { } rFloor)
+                    ulong storedRetentionFloor = (useStoredReceiptFastPath && caps is not null && !caps.Logs.Disabled && caps.Logs.OldestBlock is { } rFloor)
                         ? rFloor
                         : 0UL;
                     ulong bodyRetentionFloor = caps is not null && !caps.Blocks.Disabled && caps.Blocks.OldestBlock is { } bFloor
