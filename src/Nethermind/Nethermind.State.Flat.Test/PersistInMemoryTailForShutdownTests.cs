@@ -236,6 +236,76 @@ public class PersistInMemoryTailForShutdownTests
         AssertRecoveredFork(reopened, blocks[1], reorgParent, reorgHead);
     }
 
+    // A StateId is a block number and a state root, so a sibling of the kept head with the same transactions has its StateId.
+    [Test]
+    public async Task A_sibling_with_the_state_of_the_kept_head_does_not_change_the_state_of_its_descendants()
+    {
+        // Both hashes start with the nibble 9 and no other account's does, so the two accounts get a branch of their own.
+        Address first = TestItem.Addresses[1];
+        Address second = TestItem.Addresses[7];
+        using TempPath directory = TempPath.GetTempDirectory();
+        using TempPath referenceDirectory = TempPath.GetTempDirectory();
+        Hash256 expectedStateRoot;
+        await using (IContainer reference = OpenDiskNode(referenceDirectory.Path))
+        {
+            Block parent = ExecuteTransfer(reference, CommitGenesis(reference), first, 10);
+            parent = ExecuteTransfer(reference, parent, TestItem.AddressA, 10);
+            expectedStateRoot = ExecuteTransfer(reference, parent, second, 10).StateRoot!;
+        }
+
+        Block genesis;
+        Block keptHead;
+        await using (IContainer node = OpenDiskNode(directory.Path))
+        {
+            genesis = CommitGenesis(node);
+            keptHead = ExecuteTransfer(node, genesis, first, 10);
+        }
+
+        await using IContainer restarted = OpenDiskNode(directory.Path);
+        Assert.That(KeptStateResumer.Resume(restarted.Resolve<IBlockTree>(), restarted.Resolve<IStateReader>(), LimboLogs.Instance), Is.EqualTo(1));
+        // Changes neither account, so the trie nodes of the first one are still read from the kept state.
+        Block child = ExecuteTransfer(restarted, keptHead, TestItem.AddressA, 10);
+
+        Block sibling = new(keptHead.Header.Clone(), keptHead.Body);
+        sibling.Header.Timestamp++;
+        sibling.Header.Hash = sibling.Header.CalculateHash();
+        Block processedSibling = restarted.Resolve<MainProcessingContext>().BranchProcessor.Process(
+            genesis.Header, [sibling], ProcessingOptions.NoValidation, NullBlockTracer.Instance)[0];
+        Block grandchild = ExecuteTransfer(restarted, child, second, 10);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(processedSibling.StateRoot, Is.EqualTo(keptHead.StateRoot), "the sibling shares the StateId of the kept head");
+            Assert.That(grandchild.StateRoot, Is.EqualTo(expectedStateRoot));
+        }
+    }
+
+    [Test]
+    public async Task A_block_that_repeats_a_persisted_state_is_added_only_when_that_state_is_out_of_reach([Values] bool gap)
+    {
+        using TempPath dir = TempPath.GetTempDirectory();
+        using FlatTestContainer node = Open(dir.Path, new MemDb(), PersistenceAt(Persisted));
+        await using FlatDbManager manager = (FlatDbManager)node.Resolve<IFlatDbManager>();
+        for (int i = gap ? 2 : 1; i <= 2; i++)
+        {
+            using Snapshot snapshot = node.ResourcePool.CreateSnapshot(TailBlock(i - 1), TailBlock(i), ResourcePool.Usage.MainBlockProcessing);
+            WriteBlock(i, snapshot.Content);
+            node.ConvertToPersistedBase(snapshot).Dispose();
+        }
+
+        // With a gap under the persisted block 2, both blocks are executed again.
+        AddBlocks(node, manager, gap ? 1 : 2, 2, WriteBlock);
+
+        bool added = node.Repository.TryLeaseInMemoryState(TailBlock(2), SnapshotTier.InMemoryBase, out Snapshot? inMemory);
+        inMemory?.Dispose();
+        using ReadOnlySnapshotBundle bundle = manager.GatherReadOnlySnapshotBundle(TailBlock(2));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(added, Is.EqualTo(gap));
+            Assert.That(bundle.GetAccount(TestItem.AddressA)?.Balance, Is.EqualTo((UInt256)2));
+        }
+    }
+
     // FlatDb.OnRepair=Resync wipes the flat DB at the start after a RocksDB repair, and a state sync refills it. The tail the
     // last shutdown kept sits on the wiped state: the head's state has to read as missing, which the startup and the tx pool
     // handle, rather than as present but out of reach. "wiped earlier": a start wiped the DB and stopped before the sync.

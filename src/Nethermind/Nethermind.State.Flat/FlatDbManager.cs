@@ -434,7 +434,7 @@ public class FlatDbManager : IFlatDbManager, IAsyncDisposable
             return;
         }
 
-        if (!_snapshotRepository.TryAdd(snapshot, SnapshotTier.InMemoryBase))
+        if (IsSnapshotReadable(endBlock, persistedStateId) || !_snapshotRepository.TryAdd(snapshot, SnapshotTier.InMemoryBase))
         {
             if (_logger.IsWarn) _logger.Warn($"State {snapshot.To} already added");
             transientResource.ReleaseLease();
@@ -487,6 +487,20 @@ public class FlatDbManager : IFlatDbManager, IAsyncDisposable
                 Metrics.CompactorStallTime.Observe(Stopwatch.GetTimestamp() - stallStart);
             }
         }
+    }
+
+    /// <summary>Whether the snapshots of either tier already serve <paramref name="stateId"/> on top of <paramref name="persistedStateId"/>.</summary>
+    /// <remarks>
+    /// Competing blocks with the same number and state root share a <see cref="StateId"/>. Adding the second one in memory while the
+    /// first is in the persisted tier would hide the first: its descendants would load the trie nodes they left unchanged from below
+    /// it. A persisted snapshot with a gap beneath it serves nothing, so the re-executed block still has to be added.
+    /// </remarks>
+    private bool IsSnapshotReadable(in StateId stateId, in StateId persistedStateId)
+    {
+        if (!_snapshotRepository.HasState(stateId)) return false;
+
+        using AssembledSnapshotResult assembled = _snapshotRepository.AssembleSnapshots(stateId, persistedStateId, estimatedSize: 4);
+        return assembled.SnapshotCount > 0;
     }
 
     private async Task RunClearBundleCache(CancellationToken cancellationToken)
