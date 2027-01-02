@@ -252,6 +252,32 @@ public class FlatDbManagerPersistedTests
         await persistence.Received(1).AddToPersistence(next);
     }
 
+    // A persist can publish a newer state and prune below it after AddSnapshot read the persisted state.
+    [Test]
+    public async Task AddSnapshot_of_a_persisted_state_is_refused_when_a_persist_advances_meanwhile([Values(2, 3)] int persistedMeanwhile)
+    {
+        StateId[] states = new StateId[4];
+        for (int i = 0; i < states.Length; i++) states[i] = new((ulong)i, Keccak.Compute(i.ToString()));
+        using FlatTestContainer tier = new(_config, arenaFileSizeBytes: 4096);
+        for (int i = 1; i < states.Length; i++)
+        {
+            using Snapshot snapshot = tier.ResourcePool.CreateSnapshot(states[i - 1], states[i], ResourcePool.Usage.MainBlockProcessing);
+            tier.ConvertToPersistedBase(snapshot).Dispose();
+        }
+        tier.Repository.RemoveStatesUntil(states[persistedMeanwhile].BlockNumber);
+
+        IPersistenceManager persistence = Substitute.For<IPersistenceManager>();
+        using INodeRecordBuffer managerBuffer = FlatTestHelpers.NewTestBuffer();
+        await using FlatDbManager manager = new(tier.ResourcePool, _processExitSource,
+            managerBuffer, Substitute.For<ISnapshotCompactor>(), tier.Repository, persistence,
+            Substitute.For<IPersistedSnapshotLoader>(), _config, new BlocksConfig(), LimboLogs.Instance, false);
+        persistence.GetCurrentPersistedStateId().Returns(states[0], states[persistedMeanwhile]);
+
+        Commit(manager, tier.ResourcePool, states[2], states[3], 1);
+
+        Assert.That(tier.Repository.SnapshotCount, Is.Zero, "the persisted snapshot still serves the state");
+    }
+
     // The head-reset sequence: commit a branch, reset to its base, commit again from the base. The abandoned
     // branch must be gone and the new one served, through the real repository, compactor and persistence manager.
     [Test]
