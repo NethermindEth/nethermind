@@ -18,7 +18,8 @@ namespace Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;
 
 public class GethLikeBlockJavaScriptTracer : BlockTracerBase<GethLikeTxTrace, GethLikeJavaScriptTxTracer>, IDisposable
 {
-    private readonly IReleaseSpec _spec;
+    private IReleaseSpec _spec;
+    private readonly ISpecProvider? _specProvider;
     private readonly GethTraceOptions _options;
     private readonly Func<CancellationToken, JavaScriptTracerWorker>? _startWorker;
     private readonly Context _ctx = new();
@@ -32,16 +33,17 @@ public class GethLikeBlockJavaScriptTracer : BlockTracerBase<GethLikeTxTrace, Ge
     private Address? _coinbase;
     private UInt256 _baseFee;
 
-    public GethLikeBlockJavaScriptTracer(IWorldState worldState, IReleaseSpec spec, GethTraceOptions options)
-        : this(worldState, spec, options, JavaScriptTracerWorker.IsRunnerProcess ? JavaScriptTracerWorker.Start : (Func<CancellationToken, JavaScriptTracerWorker>?)null)
+    public GethLikeBlockJavaScriptTracer(IWorldState worldState, IReleaseSpec spec, GethTraceOptions options, ISpecProvider? specProvider = null)
+        : this(worldState, spec, options, JavaScriptTracerWorker.IsRunnerProcess ? JavaScriptTracerWorker.Start : (Func<CancellationToken, JavaScriptTracerWorker>?)null, specProvider)
     {
     }
 
     /// <param name="startWorker">Starts the worker that runs the script, or null to run it in this process.</param>
     internal GethLikeBlockJavaScriptTracer(IWorldState worldState, IReleaseSpec spec, GethTraceOptions options,
-        Func<CancellationToken, JavaScriptTracerWorker>? startWorker) : base(options.TxHash)
+        Func<CancellationToken, JavaScriptTracerWorker>? startWorker, ISpecProvider? specProvider = null) : base(options.TxHash)
     {
         _spec = spec;
+        _specProvider = specProvider;
         _options = options;
         _startWorker = startWorker;
         _db = new(worldState);
@@ -107,6 +109,7 @@ public class GethLikeBlockJavaScriptTracer : BlockTracerBase<GethLikeTxTrace, Ge
 
     public override void StartNewBlockTrace(Block block)
     {
+        if (_specProvider is not null) _spec = _specProvider.GetSpec(block.Header);
         _ctx.block = block.Number;
         _coinbase = block.Header.GasBeneficiary ?? Address.Zero;
         _blockHash = block.Hash;

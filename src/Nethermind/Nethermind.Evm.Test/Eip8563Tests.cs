@@ -243,6 +243,29 @@ public class Eip8563Tests : VirtualMachineTestsBase
     }
 
     [Test]
+    public void JavaScript_tracer_names_the_opcode_by_the_simulated_block_spec()
+    {
+        const string userTracer = """
+            {
+                events: [],
+                step: function(log) { if (log.op.toNumber() === 0x21) this.events.push(log.op.toString()); },
+                fault: function(log) { },
+                result: function() { return this.events; }
+            }
+            """;
+        (Block block, Transaction transaction) = PrepareTx(Activation, 100000UL, Prepare.EvmCode.PushData(0).Op(Instruction.KECCAKF1600).STOP().Done);
+        using GethLikeBlockJavaScriptTracer tracer = new(TestState, Osaka.Instance, GethTraceOptions.Default with { Tracer = userTracer }, SpecProvider);
+        tracer.StartNewBlockTrace(block);
+        ITxTracer txTracer = ((IBlockTracer)tracer).StartNewTxTrace(transaction);
+        _processor.Execute(transaction, new BlockExecutionContext(block.Header, Spec), txTracer);
+        tracer.EndTxTrace();
+        tracer.EndBlockTrace();
+        using GethLikeTxTrace trace = tracer.BuildResult().First();
+
+        Assert.That(JsonSerializer.Serialize(trace.CustomTracerResult?.Value), Is.EqualTo("[\"KECCAKF1600\"]"));
+    }
+
+    [Test]
     public void Runs_inside_STATICCALL()
     {
         byte[] callee = Prepare.EvmCode.PushData(0).Op(Instruction.KECCAKF1600).Return(StateSize, 0).Done;

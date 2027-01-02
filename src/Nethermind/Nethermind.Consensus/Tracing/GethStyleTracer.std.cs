@@ -614,8 +614,8 @@ public partial class GethStyleTracer(
             { Tracer: GethLikeBlockMuxTracer.TracerName } => CreateMuxTracer(block, options, worldState, specProvider, logIndex),
             { Tracer: var t } when GethLikeNativeTracerFactory.IsNativeTracer(t) => new GethLikeBlockNativeTracer(options.TxHash, CreateNativeTracerFactory(options, worldState, specProvider, logIndex)),
             { Tracer.Length: > 0, CaptureJavaScriptErrors: true } => new RecoveringJavaScriptBlockTracer(
-                () => new GethLikeBlockJavaScriptTracer(worldState, specProvider.GetSpec(block), options), options.TxHash, options.DeadlineScope),
-            { Tracer.Length: > 0 } => new GethLikeBlockJavaScriptTracer(worldState, specProvider.GetSpec(block), options),
+                () => new GethLikeBlockJavaScriptTracer(worldState, specProvider.GetSpec(block), options, specProvider), options.TxHash, options.DeadlineScope),
+            { Tracer.Length: > 0 } => new GethLikeBlockJavaScriptTracer(worldState, specProvider.GetSpec(block), options, specProvider),
             _ => new GethLikeBlockMemoryTracer(options, (long)specProvider.GetSpec(block).GasCosts.DestroyRefund),
         };
 
@@ -628,7 +628,7 @@ public partial class GethStyleTracer(
             child => child.Tracer == GethLikeBlockMuxTracer.TracerName
                 ? CreateMuxTracer(block, child, worldState, specProvider, logIndex, validateWorkerCount: false)
                 : IsJavaScriptTracer(child)
-                    ? new GethLikeBlockJavaScriptTracer(worldState, specProvider.GetSpec(block), child)
+                    ? new GethLikeBlockJavaScriptTracer(worldState, specProvider.GetSpec(block), child, specProvider)
                     : CreateOptionsTracer(block, child, worldState, specProvider, logIndex));
     }
 
