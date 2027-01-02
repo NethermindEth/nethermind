@@ -36,8 +36,8 @@ internal static class BalPrecompileOverrideCases
     public static readonly byte[] AdoptingCode = Prepare.EvmCode
         .SETCODEFROM(new Address(SetCodeSource)).PushData(7).Op(Instruction.MUL).MSTORE(0).Return(32, 0).Done;
 
-    /// <summary>What <see cref="SetCodeDriver"/> returns when <see cref="Origin"/> runs <see cref="AdoptingCode"/> and then the adopted code.</summary>
-    public static readonly string SetCodeFromResult = "0x" + 7.ToString("x64") + 42.ToString("x64");
+    /// <summary>What <see cref="SetCodeDriver"/> returns when <see cref="Origin"/> runs <see cref="AdoptingCode"/> twice: the adoption is written when the top-level call ends, so the second call still runs the old code.</summary>
+    public static readonly string SetCodeFromResult = "0x" + 7.ToString("x64") + 7.ToString("x64");
 
     public static TestSpecProvider CreateSpecProvider() => new(Amsterdam.Instance) { AllowTestChainOverride = false };
 

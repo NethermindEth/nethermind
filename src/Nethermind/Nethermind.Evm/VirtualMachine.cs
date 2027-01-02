@@ -611,6 +611,7 @@ public partial class VirtualMachine<TGasPolicy>(
                 // If the current execution state is the top-level call, finalize tracing and return the result.
                 if (_currentState.IsTopLevel)
                 {
+                    if (!callResult.ShouldRevert) WritePendingCodeHashes(_currentState);
                     bool isCreateSuccess = !callResult.ShouldRevert && _currentState.ExecutionType.IsAnyCreate();
                     bool hasAdoptedCode = isCreateSuccess
                         && CodeDepositHandler.HasAdoptedCode(BlockExecutionContext.Spec, _worldState, _currentState.Env.ExecutingAccount);
@@ -1061,18 +1062,26 @@ public partial class VirtualMachine<TGasPolicy>(
         ref bool previousStateSucceeded)
     {
         IReleaseSpec spec = BlockExecutionContext.Spec;
-        if (CodeDepositHandler.HasAdoptedCode(spec, _worldState, previousState.Env.ExecutingAccount))
+        Address createdAccount = previousState.Env.ExecutingAccount;
+        if (spec.IsEip8298Enabled && previousState.AccessTracker.TryGetPendingCodeHash(createdAccount, out PendingCodeHash pending))
         {
+            if (!callResult.Output.IsEmpty)
+            {
+                TryChargeAndDepositCode(previousState, gasAvailableForCodeDeposit, ref previousStateSucceeded,
+                    executionDepositCost: 0, stateDepositCost: 0, invalidCode: true, callResult.Output);
+                return;
+            }
+
+            WritePendingCodeHash(spec, in pending);
             if (IsTracingActions)
             {
-                Address createdAccount = previousState.Env.ExecutingAccount;
                 _txTracer.ReportActionEnd(TGasPolicy.GetRemainingGas(previousState.Gas), createdAccount, _worldState.GetCode(createdAccount));
             }
             return;
         }
 
-        byte[]? pendingIndicator = SpecFlags.Eip7851(spec) && previousState.AccessTracker.PendingDelegations?.TryGetLatest(previousState.Env.ExecutingAccount, out PendingDelegation? pending) == true
-            ? pending.Code
+        byte[]? pendingIndicator = SpecFlags.Eip7851(spec) && previousState.AccessTracker.PendingDelegations?.TryGetLatest(previousState.Env.ExecutingAccount, out PendingDelegation? pendingDelegation) == true
+            ? pendingDelegation.Code
             : null;
         ReadOnlyMemory<byte> code = CodeDepositHandler.SelectDepositCode(spec, callResult.Output, pendingIndicator, out bool invalidCode);
 
@@ -1122,6 +1131,30 @@ public partial class VirtualMachine<TGasPolicy>(
 
         recorded.Clear();
         return creationIndicator;
+    }
+
+    /// <summary>EIP-8298: writes the latest pending code hash of every account, then clears them, as the top-level frame ends successfully.</summary>
+    private void WritePendingCodeHashes(VmState<TGasPolicy> topLevelState)
+    {
+        PendingCodeHashJournal recorded = topLevelState.AccessTracker.PendingCodeHashes;
+        if (recorded.Count == 0) return;
+
+        IReleaseSpec spec = BlockExecutionContext.Spec;
+        foreach (int index in recorded.LatestIndices)
+        {
+            PendingCodeHash pending = recorded[index];
+            WritePendingCodeHash(spec, in pending);
+        }
+
+        recorded.Clear();
+    }
+
+    private void WritePendingCodeHash(IReleaseSpec spec, in PendingCodeHash pending)
+    {
+        if (_worldState.GetCodeHash(pending.Address) != pending.CodeHash)
+        {
+            _worldState.AdoptCode(pending.Address, pending.CodeHash, pending.Code, spec);
+        }
     }
 
     [SkipLocalsInit]

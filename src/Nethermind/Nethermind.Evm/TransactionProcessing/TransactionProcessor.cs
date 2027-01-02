@@ -1669,7 +1669,12 @@ namespace Nethermind.Evm.TransactionProcessing
                         bool hasInstalledCode = substate.HasAdoptedCode || substate.CreationIndicator is not null;
                         ReadOnlyMemory<byte> depositedCode = default;
                         bool hasEnoughDepositGas = true;
-                        bool deployed = substate.HasAdoptedCode || DeployContract(spec, env.ExecutingAccount, in substate, in accessedItems, ref gasAvailable, out depositedCode, out hasEnoughDepositGas, out deployException);
+                        if (substate.HasAdoptedCode && !substate.Output.IsEmpty)
+                        {
+                            deployException = EvmExceptionType.InvalidCode;
+                        }
+
+                        bool deployed = substate.HasAdoptedCode ? deployException == EvmExceptionType.None : DeployContract(spec, env.ExecutingAccount, in substate, in accessedItems, ref gasAvailable, out depositedCode, out hasEnoughDepositGas, out deployException);
                         if (_tracerFlags.IsTracingActions)
                         {
                             TraceCreationEnd(tracer, spec, env.ExecutingAccount, substate.HasAdoptedCode, depositedCode, in gasAvailable, hasEnoughDepositGas, deployException);
