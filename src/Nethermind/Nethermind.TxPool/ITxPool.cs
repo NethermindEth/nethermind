@@ -173,6 +173,18 @@ namespace Nethermind.TxPool
         bool IsKnown(in ValueHash256 hash);
         bool TryGetPendingTransaction(in ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? transaction);
 
+        /// <summary>Gets the pending transaction of <paramref name="sender"/> that uses its account nonce <paramref name="nonce"/>.</summary>
+        /// <remarks>
+        /// Finds what <see cref="TryGetPendingTransaction(in ValueHash256, out MempoolTransaction?)"/> finds by hash, including a
+        /// transaction that only the persistent broadcast still holds. A keyed EIP-8250 transaction is not matched, as its nonce
+        /// is not the account nonce. The default finds nothing.
+        /// </remarks>
+        bool TryGetPendingTransaction(Address sender, ulong nonce, [NotNullWhen(true)] out MempoolTransaction? transaction)
+        {
+            transaction = null;
+            return false;
+        }
+
         /// <summary>Gets the pending frame transaction that the p2p announcement hash <paramref name="fullHash"/> names (EIPs#12974).</summary>
         bool TryGetPendingTransactionByFullHash(in ValueHash256 fullHash, [NotNullWhen(true)] out MempoolTransaction? transaction)
         {

@@ -11,6 +11,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Evm;
+using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Facade;
 using Nethermind.Facade.Eth;
 using Nethermind.Facade.Eth.RpcTransaction;
@@ -960,17 +961,15 @@ public partial class EthRpcModule(
 
         Transaction transaction = transactionResult.Value.Transaction!;
         RecoverTxSenderIfNeeded(transaction);
-        if (transactionResult.Value.NetworkWrapper is null && BlockJsonWriter.IsWrittenDirectly(transaction.Type))
-        {
-            if (_logger.IsTrace) _logger.Trace($"eth_getTransactionByHash request {transactionHash}, result: {transaction.Hash}");
-            return new DirectTransactionResult(transaction, transactionResult.Value.ExtraData);
-        }
-
-        // The execution-apis spec does not define sidecar fields for this method; they are filled only for a pending blob transaction.
-        TransactionForRpc transactionModel = ToRpcModel(transaction, transactionResult.Value.NetworkWrapper, transactionResult.Value.ExtraData);
-        if (_logger.IsTrace) _logger.Trace($"eth_getTransactionByHash request {transactionHash}, result: {transactionModel.Hash}");
-        return ResultWrapper<TransactionForRpc?>.Success(transactionModel);
+        if (_logger.IsTrace) _logger.Trace($"eth_getTransactionByHash request {transactionHash}, result: {transaction.Hash}");
+        return BuildTransactionResult(transaction, transactionResult.Value.NetworkWrapper, transactionResult.Value.ExtraData);
     }
+
+    // The execution-apis spec does not define sidecar fields for a transaction lookup; they are filled only for a pending blob transaction.
+    private static ResultWrapper<TransactionForRpc?> BuildTransactionResult(Transaction transaction, ShardBlobNetworkWrapper? sidecar, in TransactionForRpcContext extraData) =>
+        sidecar is null && BlockJsonWriter.IsWrittenDirectly(transaction.Type)
+            ? new DirectTransactionResult(transaction, extraData)
+            : ResultWrapper<TransactionForRpc?>.Success(ToRpcModel(transaction, sidecar, extraData));
 
     public ResultWrapper<ArrayPoolList<byte>?> eth_getRawTransactionByHash(Hash256 transactionHash)
     {
@@ -1016,6 +1015,111 @@ public partial class EthRpcModule(
         ResultWrapper<TransactionForRpc?> result = GetTransactionByBlockAndIndex(blockParameter, positionIndex);
         if (_logger.IsTrace && result.Result.ResultType == ResultType.Success) _logger.Trace($"eth_getTransactionByBlockNumberAndIndex request {blockParameter}, index: {positionIndex}, result: {result.Data?.Hash}");
         return result;
+    }
+
+    public ResultWrapper<TransactionForRpc?> eth_getTransactionBySenderAndNonce(Address sender, ulong nonce)
+    {
+        // Read before the head: a block becomes the head before its transactions leave the pool, so a transaction this
+        // read misses because it was just included has its nonce used at the head read next.
+        _txPool.TryGetPendingTransaction(sender, nonce, out MempoolTransaction? pending);
+
+        SearchResult<BlockHeader> searchResult = _blockFinder.SearchForHeader(BlockParameter.Latest);
+        if (searchResult.IsError)
+        {
+            return GetFailureResult<TransactionForRpc?, BlockHeader>(searchResult, _ethSyncingInfo.SyncMode.HaveNotSyncedHeadersYet());
+        }
+
+        BlockHeader head = searchResult.Object!;
+        return IsNonceUsed(head, sender, nonce) switch
+        {
+            null => GetStateFailureResult<TransactionForRpc?>(head),
+            true => GetMinedTransaction(sender, nonce, head),
+            false when pending is null => ResultWrapper<TransactionForRpc?>.Success(null),
+            false => BuildTransactionResult(pending.Transaction, pending.NetworkWrapper, TransactionForRpcContext.ForPending(_specProvider, head, _secondsPerSlot))
+        };
+    }
+
+    /// <summary>Whether the account nonce of <paramref name="sender"/> passed <paramref name="nonce"/> by the end of the block, or null when this node cannot read the account there.</summary>
+    private bool? IsNonceUsed(BlockHeader header, Address sender, ulong nonce)
+    {
+        if (!_blockchainBridge.HasStateForBlock(header)) return null;
+
+        try
+        {
+            return _stateReader.TryGetAccount(header, sender, out AccountStruct account) && account.Nonce > nonce;
+        }
+        catch (StateNotRetainedException)
+        {
+            return null;
+        }
+        catch (MissingTrieNodeException e)
+        {
+            // History kept only for some accounts has state for the block but not for this account. Any other cause can be
+            // a corrupt database, which the caller's result would hide.
+            if (e.InnerException is not StateNotRetainedException && _logger.IsWarn)
+                _logger.Warn($"Missing trie node during {nameof(eth_getTransactionBySenderAndNonce)} at block {header.ToString(BlockHeader.Format.FullHashAndNumber)}: hash {e.Hash:hide}, path {e.Path:hide}");
+            return null;
+        }
+    }
+
+    /// <summary>Finds the block in which the account nonce of <paramref name="sender"/> passed <paramref name="nonce"/> and takes the transaction from it.</summary>
+    /// <remarks>
+    /// A block where the account cannot be read is taken as older than the one searched for, so a node that keeps only
+    /// recent state still finds a recent transaction. The search can then stop above the block that used the nonce, which
+    /// is why a transaction missing from the found block is absent only when the state of the parent confirms it.
+    /// </remarks>
+    private ResultWrapper<TransactionForRpc?> GetMinedTransaction(Address sender, ulong nonce, BlockHeader head)
+    {
+        BlockHeader found = head;
+        BlockHeader? lastUnused = null;
+        BlockHeader? missingState = null;
+        ulong low = 0;
+        while (low < found.Number)
+        {
+            ulong middle = low + (found.Number - low) / 2;
+            BlockHeader? header = _blockFinder.FindHeader(middle);
+            bool? isUsed = header is null ? null : IsNonceUsed(header, sender, nonce);
+            if (header is not null && isUsed is true)
+            {
+                found = header;
+                continue;
+            }
+
+            lastUnused = isUsed is null ? null : header;
+            missingState = isUsed is null ? header ?? found : null;
+            low = middle + 1;
+        }
+
+        // A reorg during the search mixes two branches. The parent is compared too, because a reorg updates the canonical
+        // levels from the lowest up, so for a moment both the new parent and the old block are canonical.
+        if (!_blockFinder.IsMainChain(found) || (lastUnused is not null && lastUnused.Hash != found.ParentHash))
+        {
+            return ResultWrapper<TransactionForRpc?>.Fail("Chain reorganized during the lookup", ErrorCodes.ResourceUnavailable, isTemporary: true);
+        }
+
+        SearchResult<Block> searchResult = _blockFinder.SearchForBlock(new BlockParameter(found.Hash!));
+        if (searchResult.IsError)
+        {
+            return GetBlockSearchErrorResult<TransactionForRpc?>(searchResult);
+        }
+
+        Block block = searchResult.Object!;
+        bool useSignatureChainId = !_specProvider.GetSpec(block.Header).ValidateChainId;
+        for (int i = 0; i < block.Transactions.Length; i++)
+        {
+            Transaction transaction = block.Transactions[i];
+            // The nonce of a keyed EIP-8250 transaction is a sequence of its keys, not the account nonce.
+            if (transaction.Nonce != nonce || KeyedNonceManager.UsesKeyedNonce(transaction)) continue;
+
+            // Not RecoverTxSenders: it can regenerate the receipts, which needs the state of the parent.
+            transaction.SenderAddress ??= _blockchainBridge.RecoverTxSender(transaction, useSignatureChainId);
+            if (transaction.SenderAddress == sender) return BuildMinedTransactionResult(block.Header, transaction, i);
+        }
+
+        // A contract creation or an EIP-7702 authorization can use the nonce without a transaction from the sender.
+        return missingState is null
+            ? ResultWrapper<TransactionForRpc?>.Success(null)
+            : GetStateFailureResult<TransactionForRpc?>(missingState);
     }
 
     public ResultWrapper<ArrayPoolList<byte>?> eth_getRawTransactionByBlockHashAndIndex(Hash256 blockHash, UInt256 positionIndex)
@@ -1087,12 +1191,16 @@ public partial class EthRpcModule(
 
         transaction.SenderAddress ??= FindStoredTxSender(header, transactionCount, (int)positionIndex);
         RecoverTxSenderIfNeeded(transaction);
+        return BuildMinedTransactionResult(header, transaction, (int)positionIndex);
+    }
 
+    private ResultWrapper<TransactionForRpc?> BuildMinedTransactionResult(BlockHeader header, Transaction transaction, int index)
+    {
         TransactionForRpcContext extraData = new(
             chainId: _specProvider.ChainId,
             blockHash: header.Hash!,
             blockNumber: header.Number,
-            txIndex: (int)positionIndex,
+            txIndex: index,
             blockTimestamp: header.Timestamp,
             baseFee: header.BaseFeePerGas,
             receipt: null,

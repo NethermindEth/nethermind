@@ -506,6 +506,18 @@ namespace Nethermind.TxPool
             return false;
         }
 
+        public bool TryGetPersistentTx(Address sender, ulong nonce, [NotNullWhen(true)] out MempoolTransaction? transaction)
+        {
+            transaction = _persistentTxs.FindByAccountNonce(sender, nonce);
+            if (transaction is not null && !transaction.CarriesBlobs)
+            {
+                return true;
+            }
+
+            transaction = null;
+            return false;
+        }
+
         public bool TryGetPersistentTxByFullHash(in ValueHash256 fullHash, [NotNullWhen(true)] out MempoolTransaction? transaction)
         {
             if (_persistentTxs.TryGetValueByFullHash(in fullHash, out transaction) && !transaction.CarriesBlobs)

@@ -1627,6 +1627,44 @@ namespace Nethermind.TxPool.Test
         }
 
         [Test]
+        public void Lookup_by_nonce_should_find_the_replacement_of_a_blob_transaction_replaced_during_the_lookup()
+        {
+            Action? replace = null;
+            IBlobTxStorage storage = Substitute.For<IBlobTxStorage>();
+            storage.TryGet(Arg.Any<ValueHash256>(), Arg.Any<Address>(), Arg.Any<UInt256>(), out Arg.Any<MempoolTransaction?>()).Returns(_ =>
+            {
+                replace!();
+                return false;
+            });
+            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = BlobsSupportMode.Storage, BlobCacheSize = 1 }, GetCancunSpecProvider(), txStorage: storage);
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            EnsureSenderBalance(TestItem.AddressB, UInt256.MaxValue);
+            MempoolTransaction replacement = BuildBlobTransaction(TestItem.PrivateKeyA, 2.GWei);
+#pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
+            Assert.That(_txPool.SubmitTx(BuildBlobTransaction(TestItem.PrivateKeyA, 1.GWei), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            // Takes the only cache entry, so the first transaction is read from the storage.
+            Assert.That(_txPool.SubmitTx(BuildBlobTransaction(TestItem.PrivateKeyB, 1.GWei), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+#pragma warning restore NUnit2045
+            replace = () => Assert.That(_txPool.SubmitTx(replacement, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+
+            bool found = _txPool.TryGetPendingTransaction(TestItem.AddressA, 0, out MempoolTransaction? transaction);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(found, Is.True);
+                Assert.That(transaction?.Hash, Is.EqualTo(replacement.Hash));
+            }
+
+            MempoolTransaction BuildBlobTransaction(PrivateKey sender, UInt256 fee) => Build.A.Transaction
+                .WithShardBlobTxTypeAndFields()
+                .WithNonce(0)
+                .WithMaxFeePerGas(fee)
+                .WithMaxPriorityFeePerGas(fee)
+                .WithMaxFeePerBlobGas(fee)
+                .SignedAndResolved(_ethereumEcdsa, sender).MempoolTestObject;
+        }
+
+        [Test]
         public void should_not_allow_to_replace_blob_tx_by_tx_with_less_blobs([Values(1, 2, 3, 4, 5, 6)] int blobsInFirstTx, [Values(1, 2, 3, 4, 5, 6)] int blobsInSecondTx)
         {
             bool shouldReplace = blobsInFirstTx <= blobsInSecondTx;
