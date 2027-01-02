@@ -296,7 +296,8 @@ namespace Nethermind.Facade
                     BlockHeader callHeader = CreateBundleHeader(header, bundle.BlockOverride, call.NoBaseFee);
                     UInt256? blobBaseFeeOverride = GetBlobBaseFeeOverride(tx, bundle.BlockOverride?.BlobBaseFee);
                     components.RequestState.BlobBaseFeeOverride = blobBaseFeeOverride;
-                    BlockExecutionContext blockContext = PrepareCall(components.WorldState, callHeader, tx, blobBaseFeeOverride, call.FrameRequest);
+                    BlockExecutionContext blockContext = PrepareCall(components.WorldState, callHeader, tx, blobBaseFeeOverride, call.FrameRequest, out string? feeError);
+                    if (feeError is not null) return Result<CallOutput[][]>.Fail($"bundle {i}, transaction {j}: {feeError}");
                     if (GetGasError(components, call, in blockContext, gasBudget, frameGasErrorMargin, cancellationToken) is { } gasError)
                     {
                         outputs[i][j] = new CallOutput { Error = gasError };
@@ -435,8 +436,10 @@ namespace Nethermind.Facade
         {
             txProcessor = callProcessorDecorator.DecorateFor(txProcessor, RpcCallKind.Call);
             CallOutputTracer tracer = new();
-            BlockExecutionContext blockContext = PrepareCall(nonceSource, header, tx, blobBaseFeeOverride, frameRequest);
-            TransactionResult result = TipAboveFeeCap(tx, blockContext.Spec) is { } tipAboveFeeCap
+            BlockExecutionContext blockContext = PrepareCall(nonceSource, header, tx, blobBaseFeeOverride, frameRequest, out string? feeError);
+            TransactionResult result = feeError is not null
+                ? TransactionResult.ErrorType.MalformedTransaction.WithDetail(feeError)
+                : TipAboveFeeCap(tx, blockContext.Spec) is { } tipAboveFeeCap
                 ? tipAboveFeeCap
                 : TryCall(txProcessor, tx, in blockContext, tracer.WithCancellation(cancellationToken));
 
@@ -739,19 +742,24 @@ namespace Nethermind.Facade
             FrameTransactionForRpc? frameRequest,
             ITxTracer tracer)
         {
-            BlockExecutionContext blockExecutionContext = PrepareCall(nonceSource, blockHeader, transaction, blobBaseFeeOverride, frameRequest);
-            return TipAboveFeeCap(transaction, blockExecutionContext.Spec) is { } tipAboveFeeCap
+            BlockExecutionContext blockExecutionContext = PrepareCall(nonceSource, blockHeader, transaction, blobBaseFeeOverride, frameRequest, out string? feeError);
+            return feeError is not null
+                ? TransactionResult.ErrorType.MalformedTransaction.WithDetail(feeError)
+                : TipAboveFeeCap(transaction, blockExecutionContext.Spec) is { } tipAboveFeeCap
                 ? tipAboveFeeCap
                 : txProcessor.CallAndRestore(transaction, in blockExecutionContext, tracer);
         }
 
         /// <summary>Readies <paramref name="transaction"/> to run on top of <paramref name="blockHeader"/>, the call's own copy, and returns that block's execution context.</summary>
-        private BlockExecutionContext PrepareCall(IWorldState nonceSource, BlockHeader blockHeader, Transaction transaction, UInt256? blobBaseFeeOverride, FrameTransactionForRpc? frameRequest = null)
+        private BlockExecutionContext PrepareCall(IWorldState nonceSource, BlockHeader blockHeader, Transaction transaction, UInt256? blobBaseFeeOverride, FrameTransactionForRpc? frameRequest = null) =>
+            PrepareCall(nonceSource, blockHeader, transaction, blobBaseFeeOverride, frameRequest, out _);
+
+        private BlockExecutionContext PrepareCall(IWorldState nonceSource, BlockHeader blockHeader, Transaction transaction, UInt256? blobBaseFeeOverride, FrameTransactionForRpc? frameRequest, out string? feeError)
         {
             transaction.SenderAddress ??= Address.Zero;
 
             IReleaseSpec releaseSpec = specProvider.GetSpec(blockHeader);
-            FrameTransactionForRpc.ResolveCallNonce(transaction, nonceSource, releaseSpec, frameRequest);
+            feeError = FrameTransactionForRpc.ResolveCallNonce(transaction, nonceSource, releaseSpec, frameRequest);
 
             UInt256 blobBaseFee = UInt256.Zero;
 

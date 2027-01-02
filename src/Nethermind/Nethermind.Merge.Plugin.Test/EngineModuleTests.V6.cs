@@ -456,14 +456,14 @@ public partial class EngineModuleTests
     [Test]
     public async Task NewPayload_checks_a_deferred_access_list_against_the_parent_gas_limit_before_decoding([Values] bool posParent, [Values] bool eip8483, [Values] bool overLimit)
     {
-        using MergeTestBlockchain chain = await CreateBlockchain(eip8483 ? Eip8483Prototype.Instance : Amsterdam.Instance);
+        using MergeTestBlockchain chain = await CreateBlockchain(eip8483 ? Bogota.Instance : Amsterdam.Instance);
         if (posParent) await ImportPayloadOnHead(chain);
         ExecutionPayloadV4 payload = await GetPayloadV6OnHead(chain);
         ulong parentGasLimit = chain.BlockTree.Head!.GasLimit;
         ulong maxItems = (parentGasLimit + parentGasLimit / 1024) / Eip7928Constants.ItemCost + (eip8483 ? Eip8483Constants.BalSystemItems : 0);
         payload.GasLimit = 1UL << 50;
         payload.BlockAccessList = EncodeStorageReadsAccessList((int)maxItems + (overLimit ? 1 : 0));
-        payload.BlockHash = payload.CalculateHashWithoutDecoding()!;
+        payload.BlockHash = payload.CalculateHashFromEncodedPayload()!;
 
         PayloadStatusV1 status = await HandleDeferredPayload(chain, payload);
 
@@ -489,12 +489,12 @@ public partial class EngineModuleTests
     [Test]
     public async Task NewPayloadV5_checks_an_access_list_without_parent_against_the_payload_gas_limit([Values] bool eip8483, [Values] bool overLimit)
     {
-        using MergeTestBlockchain chain = await CreateBlockchain(eip8483 ? Eip8483Prototype.Instance : Amsterdam.Instance);
+        using MergeTestBlockchain chain = await CreateBlockchain(eip8483 ? Bogota.Instance : Amsterdam.Instance);
         ExecutionPayloadV4 payload = await GetPayloadV6OnHead(chain);
         payload.ParentHash = TestItem.KeccakF;
         ulong maxItems = payload.GasLimit / Eip7928Constants.ItemCost + (eip8483 ? Eip8483Constants.BalSystemItems : 0);
         payload.BlockAccessList = EncodeStorageReadsAccessList((int)maxItems + (overLimit ? 1 : 0));
-        payload.BlockHash = payload.CalculateHashWithoutDecoding()!;
+        payload.BlockHash = payload.CalculateHashFromEncodedPayload()!;
 
         ResultWrapper<PayloadStatusV1> response = await chain.EngineRpcModule.engine_newPayloadV5(payload, [], TestItem.KeccakE, []);
 
@@ -538,7 +538,7 @@ public partial class EngineModuleTests
         payload.Transactions = Enumerable.Repeat(transaction, (int)(chain.BlockTree.Head!.GasLimit / 5_000)).ToArray();
         payload.GasLimit = ulong.MaxValue;
         if (malformedAccessList) payload.BlockAccessList = [0xC1, 0x80];
-        payload.BlockHash = matchingHash ? payload.CalculateHashWithoutDecoding()! : TestItem.KeccakF;
+        payload.BlockHash = matchingHash ? payload.CalculateHashFromEncodedPayload()! : TestItem.KeccakF;
 
         ResultWrapper<PayloadStatusV1> response = await chain.EngineRpcModule.engine_newPayloadV5(payload, [], TestItem.KeccakE, []);
 

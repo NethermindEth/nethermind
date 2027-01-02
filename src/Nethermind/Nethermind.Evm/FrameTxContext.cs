@@ -78,7 +78,7 @@ public sealed class FrameTxContext(
 
     /// <summary>The signature hash of <paramref name="length"/> bytes, which a proof frame with a zero <c>msg</c> of that
     /// length proves.</summary>
-    /// <remarks>The 32-byte hash is <see cref="SigHash"/>, so only a 40-byte read encodes and hashes the transaction again.</remarks>
+    /// <remarks>The 32-byte hash is <see cref="SigHash"/>, so a 40-byte read encodes and hashes the transaction again only when the transaction holds no cached 40-byte hash that still matches its fields.</remarks>
     /// <param name="length">32 or 40.</param>
     public ReadOnlySpan<byte> SigHashOfLength(int length)
     {
@@ -92,7 +92,7 @@ public sealed class FrameTxContext(
             }
             else
             {
-                FrameTxSigHash.Compute(transaction, prefix);
+                FrameTxSigHash.Get(transaction, prefix);
             }
 
             _sigHashPrefixLength = Math.Max(_sigHashPrefixLength, length);

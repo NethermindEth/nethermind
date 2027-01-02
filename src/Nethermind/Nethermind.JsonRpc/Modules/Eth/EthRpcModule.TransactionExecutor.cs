@@ -81,7 +81,8 @@ namespace Nethermind.JsonRpc.Modules.Eth
                 if (AcceptsZeroBlobFeeCap)
                     call = BlobTransactionForRpc.WithZeroBlobFeeCapOmitted(call);
 
-                Result<Transaction> result = call.ToCallTransaction(spec, gasCap, validateFeeCapOrder: ValidatesFeeCapOrder, checksFork: ChecksFork);
+                Result<Transaction> result = FrameTransactionForRpc.ToCallTransactionAtStateNonce(call, spec, gasCap, ValidatesFeeCapOrder, ChecksFork);
+
                 if (result.IsError) return result;
 
                 Transaction tx = result.Data;
@@ -317,6 +318,9 @@ namespace Nethermind.JsonRpc.Modules.Eth
                     accessList: AccessListForRpc.FromAccessList(result.AccessList ?? tx.AccessList),
                     gasUsed: (UInt256)result.GasSpent,
                     result.Error);
+
+                if (result.InputError && tx.SupportsFrames && !FrameTxValidation.AreFeesBelow2To128(tx))
+                    return ResultWrapper<AccessListResultForRpc?>.Fail(result.Error!, ErrorCodes.InvalidInput);
 
                 if (result.InputError)
                 {

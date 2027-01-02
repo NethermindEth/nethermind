@@ -25,11 +25,11 @@ internal sealed class PayloadTransactions
     {
         Encoded = new byte[transactions.Length][];
         int i = 0;
-        for (; i < Math.Min(transactions.Length, checkpoints.Length) && checkpoints[i].Hash == transactions[i].Hash; i++)
+        for (; i < Math.Min(transactions.Length, checkpoints.Length) && checkpoints[i].MatchesPayload(transactions[i]); i++)
             Encoded[i] = checkpoints[i].Encoded ??= Encode(transactions[i]);
         for (; i < Encoded.Length; i++)
             Encoded[i] = Encode(transactions[i]);
-        _root = TxTrie.CalculateRoot(Encoded);
+        _root = TxTrie.CalculateRoot(Encoded, transactions);
 
         static byte[] Encode(Transaction tx) => Rlp.Encode(tx, RlpBehaviors.SkipTypedWrapping);
     }

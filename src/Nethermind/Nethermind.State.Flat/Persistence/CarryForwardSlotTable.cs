@@ -4,7 +4,6 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Runtime.Intrinsics.X86;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Utils;
@@ -137,9 +136,8 @@ internal sealed unsafe class CarryForwardSlotTable : RefCountingDisposable
             uint entryFound = entry->Found;
             UInt256 entryValue = entry->Value;
 
-            // On x86/x64 (TSO) loads are not reordered with other loads, so the JIT drops this; elsewhere the copy
-            // must complete before the header is read again.
-            if (!Sse.IsSupported) Interlocked.MemoryBarrier();
+            // Keep the trailing header re-read after the payload copy on weak-memory ISAs.
+            Volatile.ReadBarrier();
 
             if (Volatile.Read(ref entry->Header) != header) break;
 

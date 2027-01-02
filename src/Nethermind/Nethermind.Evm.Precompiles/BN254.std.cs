@@ -51,11 +51,11 @@ internal static unsafe partial class BN254
         if (version == 0 || (version & CacheWriteMarker) != 0)
             return;
 
-        // Safety: the copy is used only after the full fence and a matching second version read, a failed copy is discarded, and the native table lives for the process lifetime.
+        // Safety: the copy is used only after the read barrier and a matching second version read, a failed copy is discarded, and the native table lives for the process lifetime.
         point = Unsafe.AsRef<mclBnG2>(slot);
         bool matches = new ReadOnlySpan<byte>(entry->Key, G2Size).SequenceEqual(new ReadOnlySpan<byte>(data, G2Size));
 
-        Interlocked.MemoryBarrier();
+        Volatile.ReadBarrier();
 
         if (matches && Volatile.Read(ref entry->Version) == version)
         {
@@ -90,11 +90,11 @@ internal static unsafe partial class BN254
         uint version = Volatile.Read(ref entry->Version);
         if (version != 0 && (version & CacheWriteMarker) == 0)
         {
-            // Safety: the copy is used only after the full fence and a matching second version read, a failed copy is discarded, and the native table lives for the process lifetime.
+            // Safety: the copy is used only after the read barrier and a matching second version read, a failed copy is discarded, and the native table lives for the process lifetime.
             value = Unsafe.AsRef<mclBnGT>(slot);
             bool matches = new ReadOnlySpan<byte>(entry->Key, PairSize).SequenceEqual(new ReadOnlySpan<byte>(pair, PairSize));
 
-            Interlocked.MemoryBarrier();
+            Volatile.ReadBarrier();
 
             if (matches && Volatile.Read(ref entry->Version) == version)
             {

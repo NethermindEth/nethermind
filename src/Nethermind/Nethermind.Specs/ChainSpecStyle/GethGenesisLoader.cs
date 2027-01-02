@@ -45,6 +45,11 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
         ArgumentNullException.ThrowIfNull(gethGenesisJson);
         GethGenesisConfigJson config = gethGenesisJson.Config
             ?? throw new ArgumentNullException(nameof(gethGenesisJson.Config));
+        if (config.Eip8483PrototypeTime is not null)
+        {
+            throw new InvalidDataException("eip8483PrototypeTime is no longer supported, use bogotaTime; if both are set, check which timestamp is correct");
+        }
+
         ArgumentOutOfRangeException.ThrowIfGreaterThan(config.MinHistoryRetentionEpochs ?? 0, (ulong)uint.MaxValue, nameof(config.MinHistoryRetentionEpochs));
         ValidateForkOrder(config);
 
@@ -277,8 +282,7 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
         // table — same source of truth as the Parity loader, driven by Forks/*.cs.
         HardforkLabels.ExpandAll(chainSpec.Parameters, config);
 
-        // After the fan-out, so every label that schedules EIP-8483 gets the predeploy addresses and the prerequisite
-        // check, not only eip8483PrototypeTime.
+        // After the fan-out, so every label that schedules EIP-8483 gets the predeploy addresses and the prerequisite check.
         if (chainSpec.Parameters.Eip8483TransitionTimestamp is not null)
         {
             chainSpec.Parameters.Eip8483ValidatorContractAddress = config.Eip8483ValidatorContractAddress ?? Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress;

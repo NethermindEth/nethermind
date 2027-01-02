@@ -112,6 +112,39 @@ public class BlockBodyDecoderTests
         }
     }
 
+    [Test]
+    public void Frame_root_matches_only_the_original_encoding()
+    {
+        Transaction frame = FrameTxTestFrames.FrameTx(FrameTxTestFrames.SelfVerify());
+        byte[] bytes = BlockBodyDecoder.Instance.Encode(new BlockBody([frame], []));
+        BlockBody body = BlockBodyDecoder.Instance.DecodeWithEncodedTransactions(bytes) ?? throw new AssertionException("Missing body");
+        Transaction tx = body.Transactions.Single();
+        try
+        {
+            FrameTxRootCache cache = tx.FrameRootCache ?? throw new AssertionException("Missing root");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(cache.Matches(tx), Is.True);
+                Assert.That(tx.Hash, Is.EqualTo(frame.CalculateHash()));
+                Assert.That(TxTrie.CalculateRoot([tx]), Is.EqualTo(TxTrie.CalculateRoot([frame])));
+            }
+            Memory<byte> original = tx.PreHash;
+            tx.SetPreHashMemoryNoLock(original[1..]);
+            Assert.That(cache.Matches(tx), Is.False);
+            tx.SetPreHashMemoryNoLock(original.ToArray());
+            Assert.That(cache.Matches(tx), Is.False);
+            frame.Nonce++;
+            tx.SetPreHashMemoryNoLock(TxDecoder.Instance.Encode(frame, RlpBehaviors.SkipTypedWrapping));
+            Assert.That(TxTrie.CalculateRoot([tx]), Is.EqualTo(TxTrie.CalculateRoot([frame])));
+            tx.ClearPreHash();
+            Assert.That(cache.Matches(tx), Is.False);
+        }
+        finally
+        {
+            TxDecoder.TxObjectPool.Return(tx);
+        }
+    }
+
     [TestCaseSource(nameof(ValidBodies))]
     public void Encoded_transactions_of_a_block_keep_their_hashes(BlockBody body)
     {
@@ -147,16 +180,16 @@ public class BlockBodyDecoderTests
             Is.EqualTo(transactions.Select(static tx => tx.GasLimit)));
     }
 
-    [Test]
-    public void Reads_the_full_gas_budget_of_a_frame_transaction()
+    [TestCase(263UL, 9_000UL + 70 * 64)]
+    [TestCase(4_263UL, 9_000UL + 475 + 4_263)]
+    public void Reads_the_full_gas_budget_of_a_frame_transaction(ulong execution, ulong expected)
     {
         Transaction frameTx = FrameTxTestFrames.FrameTx(
-            new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 263, UInt256.Zero, ReadOnlyMemory<byte>.Empty));
+            new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, execution, UInt256.Zero, ReadOnlyMemory<byte>.Empty));
         Block block = Build.A.Block.WithTransactions(frameTx).TestObject;
 
-        // Intrinsic 9,000 + one frame 475 + frame gas limit 263; the decoded GasLimit is only the 263.
         Assert.That(BlockBodyDecoder.ReadTransactionGasLimits(new BlockDecoder().Encode(block), Eip8141Prototype.Instance),
-            Is.EqualTo(new[] { 9_738UL }));
+            Is.EqualTo(new[] { expected }));
     }
 
     [Test]

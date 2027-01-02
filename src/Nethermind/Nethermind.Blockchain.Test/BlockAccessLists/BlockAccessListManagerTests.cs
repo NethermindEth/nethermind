@@ -287,7 +287,9 @@ public class BlockAccessListManagerTests
     [Test]
     public async Task Parallel_execution_matches_sequential_execution_for_transactions_sharing_accounts_and_slots([Values] bool readOnly)
     {
-        using BasicTestBlockchain chain = await CreateCounterChain(readOnly);
+        byte[] body = readOnly ? Bytes.FromHexString("0x600054506001545000") : ReadAndIncrement;
+        byte[] code = [.. BlockProcessorTests.RunnerWarmup().Op(Instruction.POP).Done, .. body];
+        using BasicTestBlockchain chain = await CreateCounterChain(code, readOnly);
         Transaction[] transactions = SharedAccountTransactions();
         int calls = transactions.Count(static tx => tx.To == Counter);
 
@@ -295,20 +297,32 @@ public class BlockAccessListManagerTests
         BlockHeader parent = chain.BlockTree.FindHeader(block.ParentHash!, BlockTreeLookupOptions.None)!;
         ReadOnlyBlockAccessList bal = chain.Container.Resolve<IBlockAccessListStore>().Get(block.Number, block.Hash!)
             ?? throw new AssertionException($"block {block.Number} has no stored block access list");
-        IBlockAccessListManager balManager = ((MainProcessingContext)chain.MainProcessingContext).LifetimeScope.Resolve<IBlockAccessListManager>();
         IReleaseSpec spec = chain.SpecProvider.GetSpec(block.Header);
         TxReceipt[] produced = chain.ReceiptStorage.Get(block);
 
-        (Block Block, TxReceipt[] Receipts, bool Parallel) parallel = Process(ProcessingOptions.ReadOnlyChain);
-        (Block Block, TxReceipt[] Receipts, bool Parallel) sequential = Process(ProcessingOptions.ReadOnlyChain | ProcessingOptions.ForceSequentialBlockAccessList);
+        (Block Block, TxReceipt[] Receipts, bool Parallel) parallel = Process(chain, ProcessingOptions.ReadOnlyChain);
+        (Block Block, TxReceipt[] Receipts, bool Parallel) sequential = Process(chain, ProcessingOptions.ReadOnlyChain | ProcessingOptions.ForceSequentialBlockAccessList);
         // A second parallel run sets up the pool again, so it releases the readers kept for the first run.
-        (Block Block, TxReceipt[] Receipts, bool Parallel) parallelAgain = Process(ProcessingOptions.ReadOnlyChain);
+        (Block Block, TxReceipt[] Receipts, bool Parallel) parallelAgain = Process(chain, ProcessingOptions.ReadOnlyChain);
         // A list kept undecoded runs sequentially. Outside the guest, equal bytes with an unchecked header hash
         // (a re-processed block that holds its own generated encoding) still get the hash of the generated encoding.
-        (Block Block, TxReceipt[] Receipts, bool Parallel) undecoded = Process(ProcessingOptions.ReadOnlyChain, BlockAccessListDecoder.EncodeToBytes(bal), Keccak.Zero);
+        byte[] encodedBal = BlockAccessListDecoder.EncodeToBytes(bal);
+        (Block Block, TxReceipt[] Receipts, bool Parallel) undecoded = Process(chain, ProcessingOptions.ReadOnlyChain, encodedBal, Keccak.Zero);
         // Other bytes, with a header hash of those bytes, get the hash of the generated encoding instead.
         byte[] otherEncoded = BlockAccessListDecoder.EncodeToBytes(new GeneratedBlockAccessList());
-        (Block Block, TxReceipt[] Receipts, bool Parallel) otherBytes = Process(ProcessingOptions.ReadOnlyChain, otherEncoded, Keccak.Compute(otherEncoded));
+        (Block Block, TxReceipt[] Receipts, bool Parallel) otherBytes = Process(chain, ProcessingOptions.ReadOnlyChain, otherEncoded, Keccak.Compute(otherEncoded));
+
+        // This node never produced the block. Only its parallel validation workers run the counter.
+        using BasicTestBlockchain validator = await CreateCounterChain(code, readOnly, enableBasicBlockRunner: true);
+        ILifetimeScope validationScope = ((MainProcessingContext)validator.MainProcessingContext).LifetimeScope;
+        IBlockAccessListManager validationManager = validationScope.Resolve<IBlockAccessListManager>();
+        // Racing cold misses could give each worker its own copy of the code and its own opcode count.
+        ValueHash256 codeHash = ValueKeccak.Compute(code);
+        ICodeCache validationCache = validationScope.Resolve<ICodeCache>();
+        validationCache.Set(codeHash, new(code));
+        (Block Block, TxReceipt[] Receipts, bool Parallel) optimized = Process(validator, ProcessingOptions.ReadOnlyChain);
+        validationManager.ForceConstructGeneratedBlockAccessList = true;
+        (Block Block, TxReceipt[] Receipts, bool Parallel) optimizedAgain = Process(validator, ProcessingOptions.ReadOnlyChain);
 
         chain.StateReader.GetStorage(block.Header, Counter, UInt256.Zero, out UInt256 count);
         using (Assert.EnterMultipleScope())
@@ -319,26 +333,33 @@ public class BlockAccessListManagerTests
             Assert.That(sequential.Parallel, Is.False, "the second run took the sequential path");
             Assert.That(parallelAgain.Parallel, Is.True, "the third run took the parallel path");
             Assert.That(undecoded.Parallel, Is.False, "the undecoded run took the sequential path");
+            Assert.That(optimized.Parallel, Is.True);
+            Assert.That(optimizedAgain.Parallel, Is.True);
+            Assert.That(BlockProcessorTests.HasProgram(chain.Container.Resolve<ICodeCache>(), codeHash), Is.False);
+            Assert.That(BlockProcessorTests.HasProgram(validationCache, codeHash), Is.True);
+            Assert.That(BlockAccessListDecoder.EncodeToBytes(validationManager.GeneratedBlockAccessList), Is.EqualTo(encodedBal));
 
-            foreach ((Block Block, TxReceipt[] Receipts, bool Parallel) run in new[] { parallel, sequential, parallelAgain, undecoded, otherBytes })
+            foreach ((Block Block, TxReceipt[] Receipts, bool Parallel) run in new[] { parallel, sequential, parallelAgain, undecoded, otherBytes, optimized, optimizedAgain })
             {
                 Assert.That(run.Block.Header.StateRoot, Is.EqualTo(block.Header.StateRoot));
+                Assert.That(run.Block.Header.ReceiptsRoot, Is.EqualTo(block.Header.ReceiptsRoot));
                 Assert.That(run.Block.Header.BlockAccessListHash, Is.EqualTo(block.Header.BlockAccessListHash));
                 Assert.That(run.Block.Header.GasUsed, Is.EqualTo(block.Header.GasUsed));
                 Assert.That(Summarize(run.Receipts), Is.EqualTo(Summarize(produced)));
             }
         }
 
-        (Block Block, TxReceipt[] Receipts, bool Parallel) Process(ProcessingOptions options, byte[]? encoded = null, Hash256? blockAccessListHash = null)
+        (Block Block, TxReceipt[] Receipts, bool Parallel) Process(BasicTestBlockchain node, ProcessingOptions options, byte[]? encoded = null, Hash256? blockAccessListHash = null)
         {
+            IBlockAccessListManager balManager = ((MainProcessingContext)node.MainProcessingContext).LifetimeScope.Resolve<IBlockAccessListManager>();
             Block suggested = block.WithReplacedHeader(block.Header.Clone());
             if (encoded is null)
                 suggested.BlockAccessList = bal;
             else
                 suggested.EncodedBlockAccessList = encoded;
             if (blockAccessListHash is not null) suggested.Header.BlockAccessListHash = blockAccessListHash;
-            using IDisposable scope = chain.MainWorldState.BeginScope(parent);
-            (Block processed, TxReceipt[] receipts) = chain.BlockProcessor.ProcessOne(
+            using IDisposable scope = node.MainWorldState.BeginScope(parent);
+            (Block processed, TxReceipt[] receipts) = node.BlockProcessor.ProcessOne(
                 suggested, options, NullBlockTracer.Instance, spec, CancellationToken.None);
             if (readOnly)
             {
@@ -352,7 +373,7 @@ public class BlockAccessListManagerTests
     [Test]
     public async Task Parallel_validation_rejects_a_surplus_change_while_later_workers_mark_the_account()
     {
-        using BasicTestBlockchain chain = await CreateCounterChain();
+        using BasicTestBlockchain chain = await CreateCounterChain(ReadAndIncrement);
         // Transfers from the third transaction on credit Recipient, so their workers mark it in the generated
         // account bitmap while the validator is still checking earlier rows.
         Block block = await chain.AddBlock(SharedAccountTransactions());
@@ -406,17 +427,22 @@ public class BlockAccessListManagerTests
         return new ReadOnlyBlockAccessList(accounts, bal.ItemCount);
     }
 
-    private static Task<BasicTestBlockchain> CreateCounterChain(bool readOnly = false) => BasicTestBlockchain.Create(builder => builder
+    private static Task<BasicTestBlockchain> CreateCounterChain(byte[] code, bool readOnly = false, bool enableBasicBlockRunner = false) => BasicTestBlockchain.Create(builder => builder
         .AddSingleton<ISpecProvider>(new TestSpecProvider(readOnly
             ? new OverridableReleaseSpec(Amsterdam.Instance) { IsEip7002Enabled = false, IsEip7251Enabled = false, IsEip8282Enabled = false }
             : Amsterdam.Instance))
-        .Intercept<IBlocksConfig>(blocksConfig => blocksConfig.ParallelExecution = true)
+        .AddSingleton<ICodeCache>(new StaticCodeCache(64))
+        .Intercept<IBlocksConfig>(blocksConfig =>
+        {
+            blocksConfig.ParallelExecution = true;
+            blocksConfig.EnableBasicBlockRunner = enableBasicBlockRunner;
+        })
         .WithGenesisPostProcessor((genesis, state, specProvider) =>
         {
             // The transaction count scales with the core count, so the default 4M gas limit can't fit them all on many-core machines.
             genesis.Header.GasLimit = 1_000_000_000;
             state.CreateAccount(Counter, UInt256.Zero);
-            state.InsertCode(Counter, readOnly ? Bytes.FromHexString("0x600054506001545000") : ReadAndIncrement, specProvider.GenesisSpec);
+            state.InsertCode(Counter, code, specProvider.GenesisSpec);
             state.Set(new StorageCell(Counter, UInt256.Zero), InitialCount);
             state.Set(new StorageCell(Counter, UInt256.One), ReadOnlyValue);
         }));
