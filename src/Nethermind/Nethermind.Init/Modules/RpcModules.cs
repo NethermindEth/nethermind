@@ -25,6 +25,7 @@ using Nethermind.JsonRpc.Modules.Admin;
 using Nethermind.JsonRpc.Modules.DebugModule;
 using Nethermind.JsonRpc.Modules.Eth;
 using Nethermind.JsonRpc.Modules.Eth.FeeHistory;
+using Nethermind.JsonRpc.Modules.Eth.Query;
 using Nethermind.JsonRpc.Modules.Evm;
 using Nethermind.JsonRpc.Modules.LogIndex;
 using Nethermind.JsonRpc.Modules.Net;
@@ -103,6 +104,9 @@ public class RpcModules(IJsonRpcConfig jsonRpcConfig) : Module
             .AddSingleton<IBlockTimestampMsProvider>(NullBlockTimestampMsProvider.Instance)
             .AddSingleton<HashesOnlyBlockReader>()
             .AddSingleton<IBatchConcurrencyStrategy, EthCallBatchConcurrency>()
+            .AddSingleton<QueryReceiptCoverageCache>()
+            .RegisterBoundedJsonRpcModule<IQueryRpcModule, AutoRpcModuleFactory<IQueryRpcModule>>(jsonRpcConfig.EthModuleConcurrentInstances ?? Environment.ProcessorCount, jsonRpcConfig.Timeout)
+                .AddScoped<IQueryRpcModule, QueryRpcModule>()
             .RegisterBoundedJsonRpcModule<IEthRpcModule, EthModuleFactory>(jsonRpcConfig.EthModuleConcurrentInstances ?? Environment.ProcessorCount, jsonRpcConfig.Timeout)
                 .AddSingleton<IBlockchainBridgeFactory, ISimulateReadOnlyBlocksProcessingEnvFactory, IOverridableEnvFactory, ILifetimeScope>(
                     (simEnvFactory, overridableEnvFactory, lifetimeScope) =>
@@ -133,6 +137,8 @@ public class RpcModules(IJsonRpcConfig jsonRpcConfig) : Module
             // created on demand up to the capacity, or all at startup with JsonRpc.PreloadRpcModules.
             .RegisterBoundedJsonRpcModule<ITraceRpcModule, TraceModuleFactory>(jsonRpcConfig.GetTraceModuleConcurrentInstances(), jsonRpcConfig.Timeout)
                 .AddScoped<ITraceRpcModule, TraceRpcModule>()
+                .AddScoped<IQueryTraceReplayer, TraceRpcModule>()
+                .AddSingleton<IQueryTraceReplayerFactory>(ctx => ctx.Resolve<TraceModuleFactory>())
 
             // Debug
             .AddSingleton<IBatchConcurrencyStrategy, DebugTraceBatchConcurrency>()

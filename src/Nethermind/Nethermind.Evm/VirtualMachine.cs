@@ -1230,6 +1230,7 @@ public partial class VirtualMachine<TGasPolicy>(
         }
         else if (!chargedCodeDeposit && IsTracingActions)
         {
+            _txTracer.ReportCodeDepositSkipped();
             _txTracer.ReportActionEnd(TGasPolicy.GetRemainingGas(previousState.Gas), callCodeOwner, code);
         }
     }

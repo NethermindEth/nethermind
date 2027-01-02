@@ -515,6 +515,15 @@ public class CancellationTxTracer(ITxTracer innerTracer, CancellationToken token
         }
     }
 
+    public void ReportCodeDepositSkipped()
+    {
+        ThrowIfCancellationRequestedUnlessTracingInstructions();
+        if (innerTracer.IsTracingActions)
+        {
+            innerTracer.ReportCodeDepositSkipped();
+        }
+    }
+
     public void ReportBlockHash(Hash256 blockHash)
     {
         ThrowIfCancellationRequestedUnlessTracingInstructions();

@@ -25,7 +25,9 @@ using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Evm;
 using Nethermind.Serialization.FluentRlp;
+using Nethermind.State;
 using Nethermind.State.OverridableEnv;
+using Nethermind.Trie;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Blockchain.Tracing.ParityStyle;
@@ -37,6 +39,7 @@ using Nethermind.Int256;
 using Nethermind.JsonRpc.Data;
 using Nethermind.JsonRpc.Exceptions;
 using Nethermind.JsonRpc.Modules.Eth;
+using Nethermind.JsonRpc.Modules.Eth.Query;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
 using Nethermind.Serialization.Rlp;
@@ -66,7 +69,7 @@ namespace Nethermind.JsonRpc.Modules.Trace
         IRewardCalculator? rewardCalculator,
         ILogManager logManager,
         IParallelBlockTracer? parallelTracer = null)
-        : ITraceRpcModule, ICancellableBlockTracer
+        : ITraceRpcModule, ICancellableBlockTracer, IQueryTraceReplayer
     {
         public TraceRpcModule(
             IReceiptFinder receiptFinder,
@@ -972,6 +975,26 @@ namespace Nethermind.JsonRpc.Modules.Trace
             return TryExecuteBlockInParallel(parent, block, types, budget, token, out IReadOnlyList<ParityLikeTxTrace>? traces)
                 ? traces
                 : ExecuteBlock(parent, block, new ParityLikeBlockTracer(types, specProvider) { DataBudget = budget }, cancellationToken: token);
+        }
+
+        public bool CanReplayForQuery(BlockHeader header) =>
+            header.ParentHash is { } parentHash
+            && blockFinder.FindHeader(parentHash) is { } parent
+            && blockchainBridge.HasFullStateForBlock(parent);
+
+        public List<ParityLikeTxTrace>? ReplayForQuery(Block block, CancellationToken token)
+        {
+            BlockHeader? parent = blockFinder.FindHeader(block.Header.ParentHash!);
+            if (parent is null || !blockchainBridge.HasFullStateForBlock(parent)) return null;
+            ParityLikeBlockTracer tracer = new(ParityTraceTypes.Trace, specProvider) { MaxRetainedBytes = MaxTraceDataSize, CapturePrecompiles = true };
+            try
+            {
+                return [.. ExecuteBlock(parent, block, tracer, cancellationToken: token)];
+            }
+            catch (Exception e) when (e is StateNotRetainedException or MissingTrieNodeException { InnerException: StateNotRetainedException })
+            {
+                return null;
+            }
         }
 
         private IReadOnlyCollection<ParityLikeTxTrace> ExecuteBlock(BlockHeader baseBlock, Block block, ParityLikeBlockTracer tracer, IReleaseSpec? specOverride = null, int transactionIndex = -1, CancellationToken cancellationToken = default)

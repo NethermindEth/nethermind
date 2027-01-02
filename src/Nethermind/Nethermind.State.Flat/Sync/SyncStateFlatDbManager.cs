@@ -35,6 +35,8 @@ public sealed class SyncStateFlatDbManager(
 
     public bool HasStateForBlock(in StateId stateId) => syncState.HasState(stateId) || inner.HasStateForBlock(stateId);
 
+    public bool HasFullStateForBlock(in StateId stateId) => syncState.HasState(stateId) || inner.HasFullStateForBlock(stateId);
+
     public bool HasStateForBlock(in StateId stateId, ResourcePool.Usage usage) =>
         usage == ResourcePool.Usage.ReadOnlyProcessingEnv && syncState.HasState(stateId) || inner.HasStateForBlock(stateId, usage);
 

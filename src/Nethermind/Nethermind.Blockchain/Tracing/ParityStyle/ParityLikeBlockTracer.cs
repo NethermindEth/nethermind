@@ -19,6 +19,9 @@ public class ParityLikeBlockTracer : BlockTracerBase<ParityLikeTxTrace, ParityLi
     private readonly ParityTraceTypes _types;
     private readonly ISpecProvider? _specProvider;
 
+    /// <summary>Whether to capture zero-value precompile calls and extra execution metadata needed by <c>eth_queryTraces</c>.</summary>
+    public bool CapturePrecompiles { get; init; }
+
     /// <param name="specProvider">Prices an EIP-8141 frame transaction's gas budget for its root; see <see cref="ParityLikeTxTracer"/>.</param>
     public ParityLikeBlockTracer(Hash256 txHash, ParityTraceTypes types, ISpecProvider? specProvider = null)
         : base(txHash)
@@ -72,7 +75,8 @@ public class ParityLikeBlockTracer : BlockTracerBase<ParityLikeTxTrace, ParityLi
                 : _types,
             _specProvider?.GetSpec(block.Header))
         {
-            DataBudget = DataBudget
+            DataBudget = DataBudget,
+            CapturePrecompiles = CapturePrecompiles
         };
     }
 

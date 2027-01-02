@@ -15,6 +15,7 @@ using Nethermind.Evm.Tracing;
 using Nethermind.Logging;
 using Nethermind.State.OverridableEnv;
 using Nethermind.Evm.TransactionProcessing;
+using Nethermind.JsonRpc.Modules.Eth.Query;
 using Nethermind.State;
 
 namespace Nethermind.JsonRpc.Modules.Trace;
@@ -31,7 +32,7 @@ public class TraceModuleFactory(
     ParallelTraceBudgets parallelBudgets,
     ILogManager logManager,
     IReadOnlyQueryModule[] readOnlyQueryModules
-) : ModuleFactoryBase<ITraceRpcModule>
+) : ModuleFactoryBase<ITraceRpcModule>, IQueryTraceReplayerFactory
 {
     /// <summary>A factory whose environments load no read-only query modules.</summary>
     public TraceModuleFactory(
@@ -57,7 +58,11 @@ public class TraceModuleFactory(
             .AddScoped<TransactionProcessorAdapterFactory>(adapterFactory)
             .AddScoped<IBlockValidator>(Always.Valid); // Why?
 
-    public override ITraceRpcModule Create()
+    public override ITraceRpcModule Create() => CreateRpcLifetimeScope().Resolve<ITraceRpcModule>();
+
+    IQueryTraceReplayer IQueryTraceReplayerFactory.Create() => CreateRpcLifetimeScope().Resolve<IQueryTraceReplayer>();
+
+    private ILifetimeScope CreateRpcLifetimeScope()
     {
         IOverridableEnv env = overridableEnvFactory.CreateForTracing();
 
@@ -108,6 +113,6 @@ public class TraceModuleFactory(
         rpcLifetimeScope.Disposer.AddInstanceForAsyncDisposal(tracerLifetimeScope);
         rootLifetimeScope.Disposer.AddInstanceForAsyncDisposal(rpcLifetimeScope);
 
-        return rpcLifetimeScope.Resolve<ITraceRpcModule>();
+        return rpcLifetimeScope;
     }
 }

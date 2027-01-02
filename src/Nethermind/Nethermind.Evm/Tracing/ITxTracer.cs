@@ -494,6 +494,9 @@ public interface ITxTracer : IWorldStateTracer, IDisposable
     /// <remarks>Depends on <see cref="IsTracingActions"/></remarks>
     void ReportActionEnd(ulong gas, Address deploymentAddress, ReadOnlyMemory<byte> deployedCode);
 
+    /// <summary>Reports that a successful Frontier creation skipped depositing returned code due to insufficient deposit gas.</summary>
+    void ReportCodeDepositSkipped() { }
+
     /// <summary>
     ///
     /// </summary>

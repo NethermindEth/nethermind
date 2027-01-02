@@ -53,11 +53,26 @@ namespace Nethermind.Blockchain.Receipts
         ulong LowestIndexedTxBlockNumber => 0;
 
         bool HasBlock(ulong blockNumber, Hash256 hash);
+
+        /// <summary>
+        /// Returns <see langword="true"/> only when the receipts of <paramref name="blockNumber"/>/<paramref name="hash"/>
+        /// are durably stored (or queued for durable persistence), excluding ephemeral in-memory cache-only hits that can
+        /// be evicted without bumping <see cref="RemovalVersion"/>.
+        /// </summary>
+        bool HasDurableBlock(ulong blockNumber, Hash256 hash) => false;
+
         void RemoveReceipts(Block block);
 
         /// <summary>Makes the receipts inserted so far and their transaction index durable, throwing on failure.</summary>
         /// <remarks>Receipts queued by <see cref="InsertDeferred"/> are not waited for.</remarks>
         void Flush();
+
+        /// <summary>
+        /// Monotonically advancing counter bumped before and after any receipt removal, or <c>-1</c> while a removal is
+        /// in progress or when the implementation does not track removals. Callers snapshot this before and after a
+        /// scan or preflight check to detect concurrent pruning or cache invalidation in O(1).
+        /// </summary>
+        long RemovalVersion => -1;
 
         /// <summary>
         /// Receipts for canonical chain changed.

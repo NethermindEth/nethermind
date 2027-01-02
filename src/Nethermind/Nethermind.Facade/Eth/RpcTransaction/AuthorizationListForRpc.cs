@@ -19,10 +19,31 @@ namespace Nethermind.Facade.Eth.RpcTransaction;
 public class AuthorizationListForRpc : IEnumerable<RpcAuthTuple>
 {
     private readonly IEnumerable<RpcAuthTuple> _tuples;
+    private readonly int? _count;
 
-    public AuthorizationListForRpc() => _tuples = Array.Empty<RpcAuthTuple>();
+    public AuthorizationListForRpc()
+    {
+        _tuples = Array.Empty<RpcAuthTuple>();
+        _count = 0;
+    }
 
-    private AuthorizationListForRpc(IEnumerable<RpcAuthTuple> tuples) => _tuples = tuples;
+    private AuthorizationListForRpc(IEnumerable<RpcAuthTuple> tuples, int? count = null)
+    {
+        _tuples = tuples;
+        _count = count;
+    }
+
+    public int Count
+    {
+        get
+        {
+            if (_count is { } count) return count;
+            if (_tuples is ICollection<RpcAuthTuple> collection) return collection.Count;
+            int total = 0;
+            foreach (RpcAuthTuple _ in _tuples) total++;
+            return total;
+        }
+    }
 
     public class RpcAuthTuple
     {
@@ -48,16 +69,22 @@ public class AuthorizationListForRpc : IEnumerable<RpcAuthTuple>
         }
     }
 
-    public static AuthorizationListForRpc FromAuthorizationList(IEnumerable<AuthorizationTuple>? authorizationList) =>
-        authorizationList is null
-        ? new AuthorizationListForRpc([])
-        : new AuthorizationListForRpc(authorizationList.Select(static tuple =>
+    public static AuthorizationListForRpc FromAuthorizationList(IEnumerable<AuthorizationTuple>? authorizationList)
+    {
+        if (authorizationList is null) return new AuthorizationListForRpc([], 0);
+        int? count = authorizationList is IReadOnlyCollection<AuthorizationTuple> roc
+            ? roc.Count
+            : authorizationList is ICollection<AuthorizationTuple> col
+                ? col.Count
+                : null;
+        return new AuthorizationListForRpc(authorizationList.Select(static tuple =>
             new RpcAuthTuple(tuple.ChainId,
                     tuple.Nonce,
                     tuple.CodeAddress,
                     tuple.AuthoritySignature.V - Signature.VOffset,
                     new UInt256(tuple.AuthoritySignature.S.Span, true),
-                    new UInt256(tuple.AuthoritySignature.R.Span, true))));
+                    new UInt256(tuple.AuthoritySignature.R.Span, true))), count);
+    }
 
     public AuthorizationTuple[] ToAuthorizationList() => _tuples
         .Select(static tuple => new AuthorizationTuple(
@@ -84,7 +111,7 @@ public class AuthorizationListForRpc : IEnumerable<RpcAuthTuple>
                         throw new JsonException("missing yParity");
                 }
             }
-            return list is null ? null : new AuthorizationListForRpc(list);
+            return list is null ? null : new AuthorizationListForRpc(list, list.Count);
         }
 
         public override void Write(Utf8JsonWriter writer, AuthorizationListForRpc value, JsonSerializerOptions options) => TypeInfoJsonSerializer.Serialize(writer, value._tuples, options);

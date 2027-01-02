@@ -131,6 +131,8 @@ namespace Nethermind.Blockchain
 
         public bool IsMainChain(Hash256 blockHash, bool throwOnMissingHash = true) => _wrapped.IsMainChain(blockHash, throwOnMissingHash);
 
+        public long CanonicalChainVersion => _wrapped.CanonicalChainVersion;
+
         public BlockHeader? FindBestSuggestedHeader() => _wrapped.FindBestSuggestedHeader();
 
         public bool IsKnownBlock(ulong number, Hash256 blockHash) => _wrapped.IsKnownBlock(number, blockHash);

@@ -608,6 +608,18 @@ public class CompositeTxTracer : ITxTracer, IInstructionTracingFilter, IFrameTxR
         }
     }
 
+    public void ReportCodeDepositSkipped()
+    {
+        for (int index = 0; index < _txTracers.Length; index++)
+        {
+            ITxTracer innerTracer = _txTracers[index];
+            if (innerTracer.IsTracingActions)
+            {
+                innerTracer.ReportCodeDepositSkipped();
+            }
+        }
+    }
+
     public void ReportBlockHash(Hash256 blockHash)
     {
         for (int index = 0; index < _txTracers.Length; index++)

@@ -138,6 +138,27 @@ namespace Nethermind.Blockchain.Find
         /// <returns><value>True</value> if part of the canonical chain, otherwise <value>False</value></returns>
         bool IsMainChain(Hash256 blockHash, bool throwOnMissingHash = true);
 
+        /// <summary>
+        /// Sentinel returned by <see cref="CanonicalChainVersion"/> while a canonical mutation is momentarily in flight,
+        /// distinguishing an active write from an unsupported implementation (<c>-1</c>).
+        /// </summary>
+        const long InFlightCanonicalMutationVersion = -2;
+
+        /// <summary>
+        /// Monotonic version bumped around any committed replacement or removal of canonical chain levels,
+        /// <see cref="InFlightCanonicalMutationVersion"/> while such a mutation is in flight, or <c>-1</c> when the
+        /// finder does not track canonical chain changes. Forward head extensions leave it unchanged.
+        /// </summary>
+        long CanonicalChainVersion => -1;
+
+        /// <summary>
+        /// Returns <see langword="true"/> when every canonical mutation between <paramref name="fromVersion"/> and
+        /// <paramref name="toVersion"/> occurred strictly above <paramref name="maxBlockNumber"/>, leaving canonical
+        /// membership at or below <paramref name="maxBlockNumber"/> untouched.
+        /// </summary>
+        bool IsCanonicalUnchangedThrough(long fromVersion, long toVersion, ulong maxBlockNumber) =>
+            fromVersion >= 0 && fromVersion == toVersion;
+
         public Block? FindBlock(Hash256 blockHash, ulong? blockNumber = null) => FindBlock(blockHash, BlockTreeLookupOptions.None, blockNumber);
 
         public Block? FindBlock(ulong blockNumber) => FindBlock(blockNumber, BlockTreeLookupOptions.RequireCanonical);
