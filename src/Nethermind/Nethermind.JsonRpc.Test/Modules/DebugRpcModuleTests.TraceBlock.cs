@@ -1655,8 +1655,8 @@ public partial class DebugRpcModuleTests
     }
 
     [Test]
-    public async Task Debug_traceCall_javascript_deadline_cancels_execution(
-        [Values("javascript", "mux", "nested-mux", "mux-withlog", "native", "native-mux", "shadowed-mux")] string kind, [Values] bool indexed) =>
+    public async Task Debug_traceCall_deadline_cancels_execution(
+        [Values("javascript", "mux", "nested-mux", "mux-withlog", "native", "native-mux", "shadowed-mux", "opcode", "noop")] string kind, [Values] bool indexed) =>
         await AssertJavaScriptCallCancellation(kind, indexed, bundle: false);
 
     [Test]
@@ -1726,7 +1726,14 @@ public partial class DebugRpcModuleTests
         if (kind == "shadowed-mux") config = JsonSerializer.Deserialize<JsonElement>(
             "{\"muxTracer\":" + JsonSerializer.Serialize(config) + ",\"muxTracer\":{\"callTracer\":{}}}");
         bool javascript = kind is "javascript" or "mux" or "nested-mux" or "mux-withlog";
-        string tracer = kind == "native" ? "callTracer" : kind == "javascript" ? script : "muxTracer";
+        string tracer = kind switch
+        {
+            "native" => "callTracer",
+            "javascript" => script,
+            "opcode" => "",
+            "noop" => "noopTracer",
+            _ => "muxTracer"
+        };
         Dictionary<string, object> options = new() { ["tracer"] = tracer, ["timeout"] = "1s", ["streamMode"] = false };
         if (kind is "mux" or "nested-mux" or "mux-withlog" or "native-mux" or "shadowed-mux") options["tracerConfig"] = config;
         if (indexed) options["txIndex"] = "0x1";
@@ -1737,13 +1744,13 @@ public partial class DebugRpcModuleTests
         JToken json = JToken.Parse(response);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(clock.TargetCancelled, Is.EqualTo(javascript && !bundle), response);
+            Assert.That(clock.TargetCancelled, Is.EqualTo(!bundle), response);
             if (bundle)
             {
                 Assert.That((json["result"] as JArray)?.Count, Is.EqualTo(1), response);
                 if (javascript) Assert.That((bool?)json["result"]?[0]?[0]?["failed"], Is.True, response);
             }
-            if (!javascript || bundle)
+            if (bundle)
                 Assert.That(json["error"], Is.Null, response);
             else
             {
