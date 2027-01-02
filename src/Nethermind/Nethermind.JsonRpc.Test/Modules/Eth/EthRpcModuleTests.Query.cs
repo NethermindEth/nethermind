@@ -1355,12 +1355,14 @@ public partial class EthRpcModuleTests
 
         FullInfoReceiptFinder fullInfoFinder = new(countingReceipts, Substitute.For<IReceiptsRecovery>(), chain.BlockFinder);
         IEthCapabilitiesProvider caps = Substitute.For<IEthCapabilitiesProvider>();
+        // Simulate finite TxLookupLimit: caps.Receipts (tx-hash lookup) floor is head while caps.Logs (block receipts) floor is 0.
         caps.GetCapabilities().Returns(new EthCapabilities(
             new ChainHead(head, chain.BlockTree.Head.Hash!),
             new ResourceAvailability(true),
+            new ResourceAvailability(false, head),
             new ResourceAvailability(false, 0),
-            new ResourceAvailability(false, 0),
-            new ResourceAvailability(true)));
+            new ResourceAvailability(true))
+        { Logs = new ResourceAvailability(false, 0) });
 
         // Page 1 over 1..head certifies stored receipts via IReceiptStorage.HasBlock without loading block bodies.
         IQueryRpcModule module = CreateQueryModule(
@@ -2813,6 +2815,45 @@ public partial class EthRpcModuleTests
             Assert.That(chain.BlockTree.IsMainChain(orig3.Header), Is.True);
             Assert.That(chain.BlockTree.IsMainChain(orig4.Header), Is.True);
             Assert.That(abaResp.RootElement.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.StandardResourceNotFound));
+        }
+
+        // 2c. Beacon-main sibling ABA swap via BeaconHeaderInsert (setAsMain = false) when slot 0 is also beacon-main.
+        //     InsertBlockInfo swaps the beacon sibling into slot 0 without setAsMain, so BlockTree must still track
+        //     the canonical slot-0 mutation and reject the inconsistent miner-filtered page with -32001.
+        Block beaconAlt3 = Build.A.Block.WithParent(orig2).WithBeneficiary(altMiner).WithNonce(1000).WithBloom(Bloom.Empty).WithExtraData([8, 8, 8]).TestObject;
+        Assert.That(chain.BlockTree.Insert(orig3.Header, BlockTreeInsertHeaderOptions.BeaconHeaderInsert), Is.EqualTo(AddBlockResult.Added));
+        bool beaconSwitched = false;
+        bool beaconRestored = false;
+        long versionBeforeBeaconAba = chain.BlockTree.CanonicalChainVersion;
+        IBlockFinder beaconAbaFinder = new CallbackHeaderBlockFinder(chain.BlockTree, bn =>
+        {
+            if (!beaconSwitched && bn == 3)
+            {
+                beaconSwitched = true;
+                chain.BlockTree.Insert(beaconAlt3.Header, BlockTreeInsertHeaderOptions.BeaconHeaderInsert);
+            }
+            else if (beaconSwitched && !beaconRestored && bn == 4)
+            {
+                beaconRestored = true;
+                chain.BlockTree.Insert(orig3.Header, BlockTreeInsertHeaderOptions.BeaconHeaderInsert);
+            }
+        });
+        IQueryRpcModule beaconAbaModule = CreateQueryModule(chain, blockFinder: beaconAbaFinder);
+        using JsonDocument beaconAbaResp = JsonDocument.Parse(await RpcTest.TestSerializedRequest(beaconAbaModule, "eth_queryBlocks", new
+        {
+            fromBlock = "0x1",
+            toBlock = "0x4",
+            filter = new { miner = orig3.Beneficiary!.ToString(true, false) },
+            fields = new { blocks = new[] { "number", "hash" } },
+        }));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(beaconSwitched, Is.True);
+            Assert.That(beaconRestored, Is.True);
+            Assert.That(chain.BlockTree.CanonicalChainVersion, Is.GreaterThan(versionBeforeBeaconAba));
+            Assert.That(chain.BlockTree.IsMainChain(orig3.Header), Is.True);
+            Assert.That(chain.BlockTree.IsMainChain(orig4.Header), Is.True);
+            Assert.That(beaconAbaResp.RootElement.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.StandardResourceNotFound));
         }
 
         // 3. Momentary in-flight canonical mutation at entry (-2) waits briefly for a stable version instead of failing.

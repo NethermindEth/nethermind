@@ -2492,6 +2492,76 @@ public class OtsRpcModuleTests
     }
 
     [Test]
+    public async Task Stored_trace_source_returns_not_found_when_replay_scope_throws_state_not_retained()
+    {
+        using BasicTestBlockchain chain = await CreateExecutionChain(Osaka.Instance, capturePrecompiles: false);
+        Block legacyBlock = await chain.AddBlock(ExecutionTransaction(0, TestItem.AddressC, [], 1));
+
+        IDb traceDb = chain.Container.ResolveKeyed<IDb>(TraceStorePlugin.DbName);
+        ITraceSerializer<ParityLikeTxTrace> serializer = chain.Container.Resolve<ITraceSerializer<ParityLikeTxTrace>>();
+
+        // Simulate history pruning between HasFullStateForBlock (true) and BuildAndOverrideAtTarget (StateNotRetainedException).
+        IBlockchainBridge racingBridge = Substitute.For<IBlockchainBridge>();
+        racingBridge.HasFullStateForBlock(Arg.Any<BlockHeader?>()).Returns(true);
+        Nethermind.State.OverridableEnv.IOverridableEnv<TraceRpcModule.BlockProcessingComponents> prunedEnv =
+            Substitute.For<Nethermind.State.OverridableEnv.IOverridableEnv<TraceRpcModule.BlockProcessingComponents>>();
+        prunedEnv.TryBuildAndOverrideAtTarget(
+                Arg.Any<BlockHeader>(),
+                Arg.Any<Dictionary<Address, AccountOverride>?>(),
+                Arg.Any<IReleaseSpec?>(),
+                out Arg.Any<Nethermind.State.OverridableEnv.Scope<TraceRpcModule.BlockProcessingComponents>?>())
+            .Returns(false);
+        using ILifetimeScope scope = chain.Container.BeginLifetimeScope(b =>
+        {
+            b.RegisterInstance(racingBridge).As<IBlockchainBridge>();
+            b.RegisterInstance(prunedEnv).As<Nethermind.State.OverridableEnv.IOverridableEnv<TraceRpcModule.BlockProcessingComponents>>();
+            b.RegisterType<TraceRpcModule>().AsSelf();
+        });
+        TraceRpcModule racingTraceRpc = scope.Resolve<TraceRpcModule>();
+        IQueryTraceReplayerFactory factory = Substitute.For<IQueryTraceReplayerFactory>();
+        factory.Create().Returns(racingTraceRpc);
+
+        StoredTraceSource source = new(
+            traceDb,
+            chain.BlockFinder,
+            serializer,
+            chain.SpecProvider,
+            traceStoreConfig: new TraceStoreConfig { Enabled = true, BlocksToKeep = 0, DeserializationParallelization = 1 },
+            replayerFactory: factory);
+
+        JsonRpcConfig rpcConfig = new() { Timeout = -1 };
+        IQueryRpcModule queryModule = new QueryRpcModule(
+            chain.BlockFinder,
+            racingBridge,
+            chain.Container.ResolveKeyed<IReceiptFinder>(IReceiptFinder.RegenerableKey),
+            chain.Container.Resolve<ILogFinder>(),
+            chain.Container.Resolve<FilterStore>(),
+            chain.Container.ResolveOptional<IBlockForRpcFactory>() ?? new BlockForRpcFactory(chain.BlockFinder, NullBlockTimestampMsProvider.Instance),
+            chain.SpecProvider,
+            rpcConfig,
+            chain.Container.Resolve<ILogIndexStorage>(),
+            source);
+
+        QueryTraceFilter filter = new(null, null, null, true, false, null);
+        using ResultWrapper<QueryResponse> rpcResult = queryModule.eth_queryTraces(JsonSerializer.SerializeToElement(new
+        {
+            fromBlock = legacyBlock.Number.ToHexString(true),
+            toBlock = legacyBlock.Number.ToHexString(true),
+            fields = new { traces = new[] { "type" } },
+        }, EthereumJsonSerializer.JsonOptions));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(racingTraceRpc.CanReplayForQuery(legacyBlock.Header), Is.True);
+            Assert.That(racingTraceRpc.ReplayForQuery(legacyBlock, CancellationToken.None), Is.Null);
+            Assert.That(() => source.ReadFrames(legacyBlock.Number, legacyBlock.Number, false, filter, CancellationToken.None).ToList(),
+                Throws.InstanceOf<ResourceNotFoundException>());
+            Assert.That(rpcResult.Result.ResultType, Is.EqualTo(ResultType.Failure));
+            Assert.That(rpcResult.ErrorCode, Is.EqualTo(ErrorCodes.StandardResourceNotFound));
+        }
+    }
+
+    [Test]
     public void Query_frame_collect_from_traces_applies_selected_fields_projection()
     {
         byte[] bigInput = new byte[16_384];

@@ -25,7 +25,9 @@ using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Evm;
 using Nethermind.Serialization.FluentRlp;
+using Nethermind.State;
 using Nethermind.State.OverridableEnv;
+using Nethermind.Trie;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Blockchain.Tracing.ParityStyle;
@@ -985,7 +987,14 @@ namespace Nethermind.JsonRpc.Modules.Trace
             BlockHeader? parent = blockFinder.FindHeader(block.Header.ParentHash!);
             if (parent is null || !blockchainBridge.HasFullStateForBlock(parent)) return null;
             ParityLikeBlockTracer tracer = new(ParityTraceTypes.Trace, specProvider) { MaxRetainedBytes = MaxTraceDataSize, CapturePrecompiles = true };
-            return [.. ExecuteBlock(parent, block, tracer, cancellationToken: token)];
+            try
+            {
+                return [.. ExecuteBlock(parent, block, tracer, cancellationToken: token)];
+            }
+            catch (Exception e) when (e is StateNotRetainedException or MissingTrieNodeException { InnerException: StateNotRetainedException })
+            {
+                return null;
+            }
         }
 
         private IReadOnlyCollection<ParityLikeTxTrace> ExecuteBlock(BlockHeader baseBlock, Block block, ParityLikeBlockTracer tracer, IReleaseSpec? specOverride = null, int transactionIndex = -1, CancellationToken cancellationToken = default)

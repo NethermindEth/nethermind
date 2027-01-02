@@ -1984,7 +1984,7 @@ namespace Nethermind.Blockchain
                 }
 
                 ChainLevelInfo? existing = LoadLevel(number, false);
-                if (setAsMain && existing?.MainChainBlock is { } prev && prev.BlockHash != blockInfo.BlockHash)
+                if (WillReplaceMainChainBlock(existing, blockInfo, setAsMain, keepExistingMetadata))
                 {
                     BeginCanonicalMutation(ref mutatedCanonical, number);
                 }
@@ -2028,7 +2028,7 @@ namespace Nethermind.Blockchain
                     }
 
                     ChainLevelInfo? existing = levelsSpan[i];
-                    if (setAsMain && existing?.MainChainBlock is { } prev && prev.BlockHash != blockInfo.BlockHash)
+                    if (WillReplaceMainChainBlock(existing, blockInfo, setAsMain, keepExistingMetadata: false))
                     {
                         BeginCanonicalMutation(ref mutatedCanonical, number);
                     }
@@ -2050,6 +2050,27 @@ namespace Nethermind.Blockchain
             {
                 if (mutatedCanonical.Active) EndCanonicalMutation(in mutatedCanonical);
             }
+        }
+
+        private static bool WillReplaceMainChainBlock(ChainLevelInfo? existing, BlockInfo blockInfo, bool setAsMain, bool keepExistingMetadata)
+        {
+            if (existing?.MainChainBlock is not { } prev || prev.BlockHash == blockInfo.BlockHash)
+            {
+                return false;
+            }
+
+            if (setAsMain)
+            {
+                return true;
+            }
+
+            if (!prev.IsBeaconMainChain)
+            {
+                return false;
+            }
+
+            return blockInfo.IsBeaconMainChain
+                || ((keepExistingMetadata || blockInfo.IsBeaconInfo) && existing.FindBlockInfo(blockInfo.BlockHash)?.IsBeaconMainChain == true);
         }
 
         private ChainLevelInfo StoreInLevel(ulong number, ChainLevelInfo? level, BlockInfo blockInfo, bool setAsMain, bool keepExistingMetadata, BatchWrite? batch)
