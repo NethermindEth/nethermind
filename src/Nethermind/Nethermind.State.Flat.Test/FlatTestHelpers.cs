@@ -472,7 +472,13 @@ internal sealed class ForwardingNodeRecordBuffer(INodeRecordBuffer inner) : INod
     public int CompletedRecords;
     public int OutstandingPins;
 
-    public bool TryLocate(ulong pointer, out NodeRecord record) => inner.TryLocate(pointer, out record);
+    /// <summary>Lookups after which <see cref="TryLocate"/> throws, so an endless walk fails instead of exhausting memory.</summary>
+    public long LocateLimit { get; init; } = long.MaxValue;
+    private long _located;
+
+    public bool TryLocate(ulong pointer, out NodeRecord record) => Interlocked.Increment(ref _located) <= LocateLimit
+        ? inner.TryLocate(pointer, out record)
+        : throw new InvalidOperationException($"More than {LocateLimit} records were looked up");
     public INodeRecordWriteBatch StartWriteBatch(int alignedTotalLength) => new ForwardedWriteBatch(this, inner.StartWriteBatch(alignedTotalLength));
 
     public ulong FindRoot(Hash256? address, in ValueHash256 root, ulong boundary) => inner.FindRoot(address, root, boundary);
