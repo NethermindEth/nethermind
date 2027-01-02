@@ -590,14 +590,15 @@ public class RpcModuleProviderTests
         }
     }
 
-    [Test]
-    public async Task Eth_call_above_the_limit_waits_until_a_call_returns()
+    [TestCase("eth_createAccessList")]
+    [TestCase("eth_callMany")]
+    public async Task Eth_call_above_the_limit_waits_until_a_call_returns(string method)
     {
         using IContainer container = CreateEthCallLimitedContainer(limit: 1);
         IRpcModuleProvider provider = container.Resolve<IRpcModuleProvider>();
         IRpcModule held = await provider.Rent("eth_call", true);
 
-        ValueTask<IRpcModule> waiting = provider.Rent("eth_createAccessList", true);
+        ValueTask<IRpcModule> waiting = provider.Rent(method, true);
         Assert.That(waiting.IsCompleted, Is.False);
 
         provider.Return("eth_call", held);

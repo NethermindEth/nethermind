@@ -206,6 +206,18 @@ namespace Nethermind.JsonRpc.Modules.Eth
         ResultWrapper<HexBytes> eth_call([JsonRpcParameter(ExampleValue = "[{\"from\":\"0x0001020304050607080910111213141516171819\",\"gasPrice\":\"0x100000\", \"data\": \"0x70a082310000000000000000000000006c1f09f6271fbe133db38db9c9280307f5d22160\", \"to\": \"0x0d8775f648430679a709e98d2b0cb6250d2887ef\"}]")] SignableTransactionForRpc transactionCall, BlockParameter? blockParameter = null, Dictionary<Address, AccountOverride>? stateOverride = null, BlockOverride? blockOverride = null, CancellationToken cancellationToken = default);
 
         [JsonRpcMethod(IsImplemented = true,
+            Description = "Executes bundles of calls one after another, each on the state the previous one left (does not create transactions)."
+                + " The calls run after the block of `stateContext`, or before its transaction at `transactionIndex`, and share the gas cap of one `eth_call`."
+                + " The transactions replayed for `transactionIndex` do not count against it."
+                + " A call without `gas` gets the gas limit of its block, or what is left of the gas cap when that is less."
+                + " A call that reverts, fails or needs more than what is left of the gas cap returns its error and does not stop the ones after it.",
+            IsSharable = true,
+            ExampleResponse = "[[{\"value\":\"0x\"}]]")]
+        ResultWrapper<CallManyResult[][]> eth_callMany(
+            [JsonRpcParameter(ExampleValue = "[[{\"transactions\":[{\"from\":\"0x0001020304050607080910111213141516171819\",\"to\":\"0x0d8775f648430679a709e98d2b0cb6250d2887ef\"}]}],{\"blockNumber\":\"latest\",\"transactionIndex\":-1}]")] CallManyBundle[] bundles,
+            CallManyStateContext? stateContext = null, Dictionary<Address, AccountOverride>? stateOverride = null, CancellationToken cancellationToken = default);
+
+        [JsonRpcMethod(IsImplemented = true,
             Description = "Executes a simulation across multiple blocks (does not create a transaction or block)."
                 + " A non-null `input` takes precedence over `data`."
                 + " Blob versioned hashes are decoded as byte arrays; invalid lengths are rejected during Blob transaction conversion, not JSON decoding. For duplicate fields, the last value is used.",

@@ -209,13 +209,15 @@ public interface IJsonRpcConfig : IConfig
             This limits the load on the CPU and I/O to reasonable levels. If the limit is exceeded,
             HTTP 503 is returned along with the JSON-RPC error. Also acts as the hard active
             concurrency cap on the override-path env pool used by sharable `eth_call` /
-            `eth_estimateGas` / `eth_createAccessList` when called with state or blob-base-fee
-            overrides: calls beyond this cap fail with a `LimitExceeded` JSON-RPC error. Defaults
+            `eth_estimateGas` / `eth_createAccessList` / `eth_callMany` when called with state, block
+            or blob-base-fee overrides, and on the separate env pool of `eth_callMany` requests that
+            run before a transaction of a block: calls beyond this cap fail with a `LimitExceeded`
+            JSON-RPC error, even while `JsonRpc.EthCallMaxConcurrentRequests` has free slots. Defaults
             to the number of logical processors.
             """)]
     int? EthModuleConcurrentInstances { get; set; }
 
-    [ConfigItem(Description = "The maximum number of `eth_call`, `eth_estimateGas` and `eth_createAccessList` requests that execute at a time, with or without overrides. A request above this number waits for a free slot for up to `JsonRpc.Timeout` and then fails with a `ModuleTimeout` JSON-RPC error. Waiting requests do not hold a thread and count toward `JsonRpc.RequestQueueLimit`; a request that would exceed it fails at once with a `LimitExceeded` JSON-RPC error. `0` or negative disables the limit. Defaults to four times the number of logical processors.")]
+    [ConfigItem(Description = "The maximum number of `eth_call`, `eth_callMany`, `eth_estimateGas` and `eth_createAccessList` requests that execute at a time, with or without overrides. A request above this number waits for a free slot for up to `JsonRpc.Timeout` and then fails with a `ModuleTimeout` JSON-RPC error. Waiting requests do not hold a thread and count toward `JsonRpc.RequestQueueLimit`; a request that would exceed it fails at once with a `LimitExceeded` JSON-RPC error. `0` or negative disables the limit. Defaults to four times the number of logical processors.")]
     int? EthCallMaxConcurrentRequests { get; set; }
 
     /// <summary>Whether read-only calls run hot code in basic blocks. Defaults to false.</summary>
@@ -271,10 +273,10 @@ public interface IJsonRpcConfig : IConfig
     [ConfigItem(Description = "The max block count limit for the `eth_simulate` JSON-RPC method.", DefaultValue = "256")]
     long? MaxSimulateBlocksCap { get; set; }
 
-    [ConfigItem(Description = "The max total call count, across all blocks, for `eth_simulateV1`, `debug_simulateV1`, `trace_simulateV1` and, with bundle overrides, `debug_traceCallMany`.", DefaultValue = "10000")]
+    [ConfigItem(Description = "The max total call count, across all blocks, for `eth_simulateV1`, `eth_callMany`, `debug_simulateV1`, `trace_simulateV1` and, with bundle overrides, `debug_traceCallMany`.", DefaultValue = "10000")]
     long? MaxSimulateCallsCap { get; set; }
 
-    [ConfigItem(Description = "The max call count per block (per bundle for `debug_traceCallMany`) for the methods that `MaxSimulateCallsCap` covers.", DefaultValue = "5000")]
+    [ConfigItem(Description = "The max call count per block (per bundle for `eth_callMany` and `debug_traceCallMany`) for the methods that `MaxSimulateCallsCap` covers.", DefaultValue = "5000")]
     long? MaxSimulateCallsPerBlockCap { get; set; }
 
     [ConfigItem(Description = "The error margin used in the `eth_estimateGas` JSON-RPC method, in basis points.", DefaultValue = "150")]
