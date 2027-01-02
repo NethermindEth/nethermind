@@ -349,7 +349,7 @@ public class FrameTxProducerRetryMeasurement
         // exceeding blocksOffered, the way the single flat counter this replaced would have caught it.
         int evictionCalls = 0;
         ITxPool txPool = Substitute.For<ITxPool>();
-        txPool.EvictTransaction(Arg.Any<Transaction>()).Returns(_ =>
+        txPool.EvictTransaction(Arg.Any<MempoolTransaction>()).Returns(_ =>
         {
             evictionCalls++;
             if (lastCountedGeneration != headGeneration)

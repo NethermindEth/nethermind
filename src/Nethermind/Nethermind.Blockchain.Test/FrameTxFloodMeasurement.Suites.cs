@@ -158,7 +158,7 @@ public partial class FrameTxFloodMeasurement
         SkipUnlessSingleCore();
         await BuildChain(shape, ceiling);
 
-        using ProducerRig rig = ProducerRig.Create(_chain, kRetry: 1, [FrameTx(0, ceiling, shape)], BlockGasLimit);
+        using ProducerRig rig = ProducerRig.Create(_chain, kRetry: 1, VictimTxs(ceiling, shape), BlockGasLimit);
         rig.RunFor(WarmupWindow);
         Func<long>? rejectionCounter = RejectionCounterFor(shape);
         GossipSubmitter submitter = new(_chain, scheduled: false, static () => false);
@@ -186,7 +186,7 @@ public partial class FrameTxFloodMeasurement
         AssertComputeBlockDoesRealWork();
         WarmComputePath();
 
-        using ProducerRig rig = ProducerRig.Create(_chain, kRetry: 1, [FrameTx(0, ceiling, shape)], BlockGasLimit);
+        using ProducerRig rig = ProducerRig.Create(_chain, kRetry: 1, VictimTxs(ceiling, shape), BlockGasLimit);
         rig.RunFor(WarmupWindow);
         Func<long>? rejectionCounter = RejectionCounterFor(shape);
         GossipSubmitter submitter = new(_chain, scheduled: false, static () => false);
@@ -556,10 +556,11 @@ public partial class FrameTxFloodMeasurement
 
         int spamCount = PoolSizeFor(spamRate, span);
         Transaction[] spam = BuildFloodTransactions(_saltCursor, spamCount);
-        _saltCursor += spamCount;
         using FloodGenerator spamGenerator = new(tx => outcome.RecordSpam(_chain.TxPool.SubmitTx(tx, TxHandlingOptions.None)), spam, spamRate);
         start = Stopwatch.GetTimestamp();
         honestGenerator.Run(() => spamGenerator.Run(() => { Slots(); return 0; }));
+        Assert.That(spamGenerator.Stop(), Is.True, "the spam generator is still submitting, so the next flood could reuse its signers");
+        _saltCursor += spamGenerator.Submitted;
         outcome.Finish(Stopwatch.GetElapsedTime(start), honestGenerator.MaxLagUs, spamGenerator.MaxLagUs);
         return outcome;
     }
