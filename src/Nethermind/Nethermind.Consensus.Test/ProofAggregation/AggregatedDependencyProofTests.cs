@@ -37,6 +37,7 @@ using Nethermind.Init.Modules;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin.BlockProduction;
+using Nethermind.Merge.Plugin.Data;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
@@ -254,6 +255,28 @@ public class AggregatedDependencyProofTests
     }
 
     [Test]
+    public void Production_BuilderOnly_CommitsTheStrippedPayload()
+    {
+        Transaction complete = MixedTx();
+        BlockToProduce candidate = new(Build.A.BlockHeader.TestObject)
+        {
+            CommittedTransactions = new([complete])
+        };
+        candidate.SetTransactions([complete], [complete]);
+        candidate.Header.TxRoot = candidate.CommittedTransactions.Root;
+
+        Block produced = Produce(candidate, DependencyProofAggregation.BuilderOnly, new FakeLeanProofVerifier(), false, null);
+        byte[][] payload = ExecutionPayloadV5.Create(produced).Transactions;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(produced.DependencyProof, Is.Not.Empty);
+            Assert.That(TxTrie.CalculateRoot(payload), Is.EqualTo(produced.Header.TxRoot));
+            Assert.That(payload.Single(), Is.EqualTo(Rlp.Encode(produced.Transactions.Single(), RlpBehaviors.SkipTypedWrapping)));
+        }
+    }
+
+    [Test]
     public void Production_BuilderOnly_StripsTheProofsAReceivingNodeAccepts()
     {
         FakeLeanProofVerifier verifier = new();
@@ -455,6 +478,11 @@ public class AggregatedDependencyProofTests
     {
         // A copy, as each build takes its own transactions from the pool: stripping replaces the block's entries.
         Block block = Build.A.Block.WithTransactions(transactions.Length == 0 ? [MixedTx()] : [.. transactions]).TestObject;
+        return Produce(block, mode, verifier, deadline, cache);
+    }
+
+    private static Block Produce(Block block, DependencyProofAggregation mode, FakeLeanProofVerifier verifier, bool deadline, DependencyProofCache? cache)
+    {
         IBlockProcessor inner = Substitute.For<IBlockProcessor>();
         inner.ProcessOne(default!, default, default!, default!, default).ReturnsForAnyArgs(call =>
         {
