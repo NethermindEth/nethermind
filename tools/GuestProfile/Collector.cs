@@ -277,9 +277,26 @@ internal static class Collector
         }
     }
 
-    /// <remarks>The client takes no token, so a cancelled request is left behind, for the client's disposal to end.</remarks>
-    private static Task<T?> Post<T>(BasicJsonRpcClient client, CancellationToken cancellationToken, string method, params object?[] parameters) =>
-        client.Post<T>(method, parameters).WaitAsync(cancellationToken);
+    /// <remarks>The client takes no token, so a cancelled request is left behind, for the client's disposal to end. One that
+    /// completes all the same has its result disposed, as a witness holds pooled lists.</remarks>
+    private static async Task<T?> Post<T>(BasicJsonRpcClient client, CancellationToken cancellationToken, string method, params object?[] parameters)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Task<T?> request = client.Post<T>(method, parameters);
+        try
+        {
+            return await request.WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            _ = request.ContinueWith(static completed =>
+            {
+                if (completed.IsCompletedSuccessfully) (completed.Result as IDisposable)?.Dispose();
+                else _ = completed.Exception; // Observed, so it is not reported as unhandled.
+            }, TaskScheduler.Default);
+            throw;
+        }
+    }
 
     private static async Task<long> Head(BasicJsonRpcClient client, CancellationToken cancellationToken) =>
         await Post<string>(client, cancellationToken, "eth_blockNumber") is { Length: > 2 } hex
