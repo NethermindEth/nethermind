@@ -77,10 +77,8 @@ internal static class AccessListExecutor
     private static CallOutput BuildCallOutput(TransactionResult result, CallOutputTracer outputTracer, AccessList? accessList)
     {
         bool executionReverted = result.EvmExceptionType == EvmExceptionType.Revert;
-        // Geth always surfaces plain "execution reverted" for eth_createAccessList,
-        // regardless of whether the revert payload carries a decoded reason.
         string? error = executionReverted
-            ? "execution reverted"
+            ? TransactionSubstate.BuildRevertMessage(result.ErrorDescription)
             : result.GetErrorMessage(outputTracer.Error);
 
         return new CallOutput

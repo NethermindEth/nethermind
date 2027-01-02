@@ -4,7 +4,6 @@
 using System;
 using System.Numerics;
 using System.Runtime.InteropServices;
-using System.Runtime.Intrinsics.X86;
 using System.Threading;
 using Nethermind.Core.Crypto;
 
@@ -51,10 +50,9 @@ internal sealed class TransactionHashCache
             long generation = Volatile.Read(ref entry.Generation);
             if (generation == 0 || (generation & 1) != 0 || Volatile.Read(ref entry.HashCode) != hashCode) continue;
 
-            // Match the core caches' seqlock read ordering on ARM64; the 256-bit key can tear.
-            if (!Sse.IsSupported) Interlocked.MemoryBarrier();
+            // Keep the trailing generation re-read after the 256-bit key load on weak-memory ISAs.
             ValueHash256 storedHash = entry.Hash;
-            if (!Sse.IsSupported) Interlocked.MemoryBarrier();
+            Volatile.ReadBarrier();
             if (Volatile.Read(ref entry.Generation) != generation || !storedHash.Equals(in hash)) continue;
 
             Refresh(ref entry);

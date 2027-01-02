@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -50,8 +51,11 @@ public partial class TrieStoreScopeProvider(
     // Used as is: the stateless witness' store serves code as executable memory, which the EVM runs without a copy.
     private readonly IWorldStateScopeProvider.ICodeDb _codeDb = codeDb as IWorldStateScopeProvider.ICodeDb ?? new KeyValueWithBatchingBackedCodeDb(codeDb, codeDbIsPersistent);
 
-    protected StateTree BackingStateTree =>
-        _backingStateTree ?? throw new InvalidOperationException("A state tree is only available within a world-state scope.");
+    protected StateTree BackingStateTree => _backingStateTree ?? ThrowOutsideScope();
+
+    [DoesNotReturn, StackTraceHidden]
+    private static StateTree ThrowOutsideScope() =>
+        throw new InvalidOperationException("A state tree is only available within a world-state scope.");
 
     protected virtual StateTree CreateStateTree() => new(_trieStore.GetTrieStore(null), _logManager);
 

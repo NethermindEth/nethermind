@@ -227,28 +227,14 @@ public class Eth72ProtocolHandler(
                         throw new SubprotocolException($"Could not read request ID from {nameof(PooledTransactionsMessage66)}.");
                     }
 
-                    if (Volatile.Read(ref _sentPooledTransactionRequests)?.TryClaim(requestId, out PooledTransactionRequests.Request? requestedHashes, message.ReceivedAt) != true)
+                    if (Volatile.Read(ref _sentPooledTransactionRequests) is not { } requests
+                        || !requests.TryClaim(requestId, out PooledTransactionRequests.Request? requestedHashes, message.ReceivedAt))
                     {
                         if (Logger.IsTrace || NetworkDiagTracer.IsEnabled) ReportIn($"Uncorrelated {nameof(PooledTransactionsMessage66)} response ID {requestId} ignored", size);
                         return true;
                     }
 
-                    using PooledTransactionRequests.Request snapshot = requestedHashes!;
-                    if (!TryDeserializeTransactions(message, out PooledTransactionsMessage66? pooledTransactions, static txMessage => txMessage.EthMessage, pooledResponse: true))
-                        return true;
-                    ReportIn(pooledTransactions, size);
-                    if (!MatchesPooledTransactionRequest(pooledTransactions.EthMessage.Transactions.AsSpan(), snapshot.Hashes))
-                    {
-                        ReturnUnsubmittedTransactions(pooledTransactions.EthMessage.Transactions.AsSpan());
-                        pooledTransactions.Dispose();
-                        IgnorePooledTransactionResponse();
-                        throw new SubprotocolException($"Mismatched {nameof(PooledTransactionsMessage66)} response ID {pooledTransactions.RequestId}.");
-                    }
-
-                    RecordOmittedBodies(snapshot, pooledTransactions.EthMessage.Transactions.AsSpan());
-                    HandlePooledTransactions(pooledTransactions.EthMessage, solicited: true, snapshot.Reservation,
-                        snapshot.CreateResponseContext(pooledTransactions.EthMessage.Transactions.AsSpan(),
-                            message.ReceivedAt ?? _timestamper.UtcNowOffset));
+                    HandleClaimedPooledTransactions(message, requestedHashes, message.ReceivedAt ?? _timestamper.UtcNowOffset);
                 }
                 else
                 {
@@ -695,7 +681,7 @@ public class Eth72ProtocolHandler(
         if (message is GetPooledTransactionsMessage66 request) _sentPooledTransactionRequests?.Cancel(request.RequestId);
     }
 
-    private void RecordOmittedBodies(PooledTransactionRequests.Request snapshot, ReadOnlySpan<MempoolTransaction> received)
+    private protected override void RecordOmittedBodies(PooledTransactionRequests.Request snapshot, ReadOnlySpan<MempoolTransaction> received)
     {
         int receivedIndex = 0;
         foreach (ValueHash256 hash in snapshot.Hashes)
@@ -1092,7 +1078,7 @@ public class Eth72ProtocolHandler(
 
                 if (cancellationToken.IsCancellationRequested)
                 {
-                    if (currentIdx == request.StartIndex)
+                    if (currentIdx == request.StartIndex && !request.MadeHashingProgress)
                     {
                         return ValueTask.CompletedTask;
                     }

@@ -97,6 +97,7 @@ public class RpcModules(IJsonRpcConfig jsonRpcConfig) : Module
                 .AddScoped<IAdminRpcModule>(CreateAdminRpcModule)
 
             // Eth and its dependencies
+            .RegisterBasicBlockRunner(jsonRpcConfig)
             .AddSingleton<IBlockForRpcFactory, BlockForRpcFactory>()
             .AddSingleton<ICallTransactionProcessorDecorator>(NullCallTransactionProcessorDecorator.Instance)
             .AddSingleton<IBlockTimestampMsProvider>(NullBlockTimestampMsProvider.Instance)

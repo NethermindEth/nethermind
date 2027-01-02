@@ -7816,8 +7816,11 @@ public class Eth72ProtocolHandlerTests
     // head's own proof version, and the per-blob proof count it must check differs between them.
     [TestCase(ProofVersion.V0)]
     [TestCase(ProofVersion.V1)]
-    public void should_carry_a_blob_bearing_frame_tx_over_the_plain_announcement_path(ProofVersion proofVersion)
+    public async Task should_carry_a_blob_bearing_frame_tx_over_the_plain_announcement_path(ProofVersion proofVersion)
     {
+        V62.Eth62ProtocolHandlerTests.CapturingSerializer<PooledTransactionsMessage66> serializer = new(new PooledTransactionsMessageSerializer());
+        RecordingBackgroundTaskScheduler scheduler = new() { Defer = true };
+        RecreateHandler(backgroundTaskScheduler: scheduler, serializer: Build.A.SerializationService().WithEth72(_specProvider).With(serializer).TestObject);
         IReleaseSpec spec = Substitute.For<IReleaseSpec>();
         spec.IsEip8141Enabled.Returns(true);
         _specProvider.GetCurrentHeadSpec().Returns(spec);
@@ -7859,6 +7862,7 @@ public class Eth72ProtocolHandlerTests
         _deliveredMessages.Clear();
         using GetPooledTransactionsMessage serveRequest = new(new[] { FrameTxHash.GetFullHash(tx.Transaction).ValueHash256 }.ToPooledList());
         HandleZeroMessage(serveRequest, Eth66MessageCode.GetPooledTransactions);
+        await scheduler.Drain(CancellationToken.None);
 
         MempoolTransaction servedTx = _deliveredMessages.OfType<PooledTransactionsMessage>().Single().EthMessage.Transactions[0];
         Assert.That(servedTx.NetworkWrapper, Is.TypeOf<ShardBlobNetworkWrapper>());
@@ -7874,6 +7878,7 @@ public class Eth72ProtocolHandlerTests
         using NewPooledTransactionHashesMessage72 announcement = new(
             [(byte)TxType.FrameTx], [announcedSize], [FrameTxHash.GetFullHash(tx.Transaction)], BlobCellMask.Empty.ToBytes());
         HandleZeroMessage(announcement, Eth72MessageCode.NewPooledTransactionHashes);
+        await scheduler.Drain(CancellationToken.None);
 
         using (Assert.EnterMultipleScope())
         {
@@ -7886,12 +7891,16 @@ public class Eth72ProtocolHandlerTests
         using PooledTransactionsMessage66 response = new(
             requestId, new PooledTransactionsMessage65(new[] { servedTx }.ToPooledList()));
         HandleZeroMessage(response, Eth66MessageCode.PooledTransactions);
+        IOwnedReadOnlyList<MempoolTransaction> pending = serializer.Decoded.EthMessage.Transactions;
+        V62.Eth62ProtocolHandlerTests.AssertPendingFrame(pending);
+        await scheduler.RunNext(CancellationToken.None);
+        Assert.That(pending, Is.Empty);
 
         using (Assert.EnterMultipleScope())
         {
             _session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
             _transactionPool.Received(1).SubmitTx(
-                Arg.Is<MempoolTransaction>(submitted => submitted.Hash == tx.Hash && submitted.Transaction.CarriesBlobs),
+                Arg.Is<MempoolTransaction>(submitted => submitted.Hash == tx.Hash && submitted.Transaction.FullHash == tx.Transaction.FullHash && submitted.Transaction.CarriesBlobs),
                 Arg.Any<TxHandlingOptions>());
         }
     }
@@ -9738,6 +9747,19 @@ public class Eth72ProtocolHandlerTests
             m.Hashes.Count == 1 &&
             m.Hashes[0] == tx.Hash &&
             m.CellMask.SequenceEqual(expandedMask.ToBytes())));
+    }
+
+    [Test]
+    public Task Cancellation_after_frame_hashing_before_submission([Values] V62.Eth62ProtocolHandlerTests.FrameContinuation continuation)
+    {
+        V62.Eth62ProtocolHandlerTests.FrameHashCancellation scenario = new();
+        _svc = Build.A.SerializationService().WithEth72(_specProvider).With(scenario.Serializer).TestObject;
+        RecreateHandler(backgroundTaskScheduler: scenario.Scheduler);
+        IReleaseSpec spec = Substitute.For<IReleaseSpec>();
+        spec.IsEip8141Enabled.Returns(true);
+        _specProvider.GetCurrentHeadSpec().Returns(spec);
+        HandleIncomingStatusMessage();
+        return scenario.Verify(_session, _transactionPool, message => HandleZeroMessage(message, Eth62MessageCode.Transactions), continuation);
     }
 
     [Test, NonParallelizable]

@@ -905,14 +905,8 @@ namespace Nethermind.Synchronization.Blocks
                         continue;
                     }
 
-                    Block block = new(entry.Header, body);
-
-                    if (_logger.IsTrace) _logger.Trace($"Adding block to requests map {entry.Header.Number}");
-                    entry.Block = block;
-                    entry.PeerInfo = peer;
-                    blocks.Add(block);
+                    blocks.Add(AcceptBody(entry, body, peer));
                     bodiesCount++;
-                    peer?.RecordHistoryData(AllocationContexts.Bodies, block.Number);
                 }
             }
 
@@ -969,14 +963,8 @@ namespace Nethermind.Synchronization.Blocks
                     continue;
                 }
 
-                Block block = new(entry.Header, body);
-
-                if (_logger.IsTrace) _logger.Trace($"Adding block to requests map {entry.Header.Number}");
-                entry.Block = block;
-                entry.PeerInfo = peer;
-                blocks.Add(block);
+                blocks.Add(AcceptBody(entry, body, peer));
                 bodiesCount++;
-                peer?.RecordHistoryData(AllocationContexts.Bodies, block.Number);
             }
 
             if (undecodableBodyFits)
@@ -1139,6 +1127,17 @@ namespace Nethermind.Synchronization.Blocks
             HandleSyncRequestResult(response.DownloadTask, peer);
 
             return result;
+        }
+
+        private Block AcceptBody(BlockEntry entry, BlockBody body, PeerInfo? peer)
+        {
+            Block block = new(entry.Header, body);
+
+            if (_logger.IsTrace) _logger.Trace($"Adding block to requests map {entry.Header.Number}");
+            entry.Block = block;
+            entry.PeerInfo = peer;
+            peer?.RecordHistoryData(AllocationContexts.Bodies, block.Number);
+            return block;
         }
 
         private bool TryHandleBlockAccessListResponse(

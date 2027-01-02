@@ -60,6 +60,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages
         /// <summary>
         /// Lets <paramref name="gate"/> refuse frame transactions by their type byte, so they are skipped undecoded and
         /// unhashed, for any transaction list deserialized on this thread until the scope is disposed.
+        /// The background handler must compute both hashes of each supported frame transaction before submission.
         /// </summary>
         internal static FrameTransactionGateScope SkipUnsupportedFrameTransactions(IFrameTransactionGate gate)
         {
@@ -89,8 +90,8 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages
         public TransactionsMessage Deserialize(ReadOnlySpan<byte> data)
         {
             RlpReader ctx = new(data);
-            IOwnedReadOnlyList<MempoolTransaction> transactions = DeserializeTxs(ref ctx, _maxTxSize, t_knownTransactionFilter, out int skippedCount);
-            return new TransactionsMessage(transactions) { SkippedCount = skippedCount };
+            IOwnedReadOnlyList<MempoolTransaction> transactions = DeserializeTxs(ref ctx, _maxTxSize, t_knownTransactionFilter, out int skippedCount, out bool hasDeferredFrameHashes);
+            return new TransactionsMessage(transactions) { SkippedCount = skippedCount, HasDeferredFrameHashes = hasDeferredFrameHashes };
         }
 
         public int GetLength(TransactionsMessage message) => Rlp.LengthOfSequence(GetContentLength(message));
@@ -112,8 +113,8 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages
         }
 
         /// <summary>Decodes a transaction list that takes all of <paramref name="ctx"/>.</summary>
-        internal static IOwnedReadOnlyList<MempoolTransaction> DeserializeTxs(ref RlpReader ctx) =>
-            DeserializeTxs(ref ctx, long.MaxValue, knownFilter: null, out _);
+        internal static IOwnedReadOnlyList<MempoolTransaction> DeserializeTxs(ref RlpReader ctx, out bool hasDeferredFrameHashes) =>
+            DeserializeTxs(ref ctx, long.MaxValue, knownFilter: null, out _, out hasDeferredFrameHashes);
 
         internal static int ReadTransactionCount(ref RlpReader ctx) => ctx.EnterSequence(out _).CountItems(RlpLimit);
 
@@ -122,7 +123,9 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages
         /// <param name="maxTxSize">The size cap, or <see cref="long.MaxValue"/> to decode every item without measuring it.</param>
         /// <param name="knownFilter">Settles already-known items, which are then skipped; <see langword="null"/> decodes every item.</param>
         /// <param name="skippedCount">The number of items skipped for exceeding the cap.</param>
-        private static IOwnedReadOnlyList<MempoolTransaction> DeserializeTxs(ref RlpReader reader, long maxTxSize, IKnownTransactionFilter? knownFilter, out int skippedCount)
+        /// <param name="hasDeferredFrameHashes">Whether the list includes a frame transaction decoded without hashes.</param>
+        private static IOwnedReadOnlyList<MempoolTransaction> DeserializeTxs(ref RlpReader reader, long maxTxSize,
+            IKnownTransactionFilter? knownFilter, out int skippedCount, out bool hasDeferredFrameHashes)
         {
             RlpReader ctx = reader.EnterSequence(out int itemLength);
             int length = ctx.CountItems(RlpLimit);
@@ -144,10 +147,15 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages
                         continue;
                     }
 
-                    if (frameGate is not null && IsFrameTransaction(ref ctx) && !(areFramesSupported ??= frameGate.AreFrameTransactionsSupported()))
+                    if (frameGate is not null && IsFrameTransaction(ref ctx))
                     {
-                        ctx.SkipItem();
-                        frameGate.ReportUnsupportedFrameTransaction();
+                        if (areFramesSupported ??= frameGate.AreFrameTransactionsSupported())
+                            result.Add(TxDecoder.DecodeGuardNotNull(ref ctx, RlpBehaviors.PoolBlobBuffers | RlpBehaviors.ExcludeHashes));
+                        else
+                        {
+                            ctx.SkipItem();
+                            frameGate.ReportUnsupportedFrameTransaction();
+                        }
                         continue;
                     }
 
@@ -170,6 +178,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages
                 reader.ExitSequence(ctx, itemLength);
                 reader.CheckEnd();
                 skippedCount = skipped;
+                hasDeferredFrameHashes = areFramesSupported is true;
                 return result;
             }
             catch

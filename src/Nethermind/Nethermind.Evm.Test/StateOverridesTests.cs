@@ -83,6 +83,28 @@ public class StateOverridesTests
     }
 
     [Test]
+    public void Mutating_caller_code_after_applying_an_override_does_not_change_installed_code()
+    {
+        byte[] original = [0x60, 0x2a, 0x00, .. Guid.NewGuid().ToByteArray()];
+        byte[] code = (byte[])original.Clone();
+        AccountOverride account = new() { Code = code };
+        Dictionary<Address, AccountOverride> overrides = new() { [TestItem.AddressA] = account };
+
+        _state.ApplyStateOverridesNoCommit(_codeRepo, overrides, Shanghai.Instance);
+        code[1]++;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_state.GetCode(TestItem.AddressA).ToArray(), Is.EqualTo(original));
+            Assert.That(_state.GetCodeHash(TestItem.AddressA), Is.EqualTo(ValueKeccak.Compute(original)));
+
+            _state.ApplyStateOverridesNoCommit(_codeRepo, overrides, Shanghai.Instance);
+            Assert.That(_state.GetCode(TestItem.AddressA).ToArray(), Is.EqualTo(code));
+            Assert.That(_state.GetCodeHash(TestItem.AddressA), Is.EqualTo(ValueKeccak.Compute(code)));
+        }
+    }
+
+    [Test]
     public void storage_only_override_preserves_synthetic_account_on_commit()
     {
         UInt256 slot = 1;

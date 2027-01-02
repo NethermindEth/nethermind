@@ -2475,9 +2475,9 @@ public partial class EngineModuleTests
             return false;
         }
 
-        public ValueTask WaitUntilRemovedAsync(Hash256 blockHash, bool executedOnly = false)
+        public ValueTask WaitUntilRemovedAsync(Hash256 blockHash)
         {
-            ValueTask wait = inner.WaitUntilRemovedAsync(blockHash, executedOnly);
+            ValueTask wait = inner.WaitUntilRemovedAsync(blockHash);
             if (IsCalledFromHandler()) probe.OnRemovalWait(blockHash, !wait.IsCompleted);
             return wait;
         }
@@ -2493,6 +2493,8 @@ public partial class EngineModuleTests
         public ValueTask Enqueue(Block block, ProcessingOptions processingOptions) => inner.Enqueue(block, processingOptions);
 
         public Task<BlockVerdict> EnqueueAndWaitForVerdictAsync(Block block, ProcessingOptions processingOptions) => inner.EnqueueAndWaitForVerdictAsync(block, processingOptions);
+
+        public bool TryGetPendingVerdict(Block block, [NotNullWhen(true)] out Task<BlockVerdict>? verdict) => inner.TryGetPendingVerdict(block, out verdict);
 
         public int Count => inner.Count;
 

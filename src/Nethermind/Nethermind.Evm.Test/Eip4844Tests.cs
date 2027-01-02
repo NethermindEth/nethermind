@@ -20,18 +20,21 @@ public class Eip4844Tests : VirtualMachineTestsBase
     [TestCase(2, 1, Description = "Should return 0 when way out of range")]
     [TestCase(0, 1, Description = "Should return hash, when exists")]
     [TestCase(1, 3, Description = "Should return hash, when exists")]
-    public void Test_blobhash_index_in_range(int index, int blobhashesCount)
+    [TestCase(1L << 32, 1, Description = "A wide index must not alias the first hash")]
+    [TestCase(0, 1, 31, Description = "A short hash is left padded")]
+    public void Test_blobhash_index_in_range(long index, int blobhashesCount, int hashLength = 32)
     {
         byte[][] hashes = new byte[blobhashesCount][];
         for (int i = 0; i < blobhashesCount; i++)
         {
-            hashes[i] = new byte[32];
+            hashes[i] = new byte[hashLength];
             for (int n = 0; n < blobhashesCount; n++)
             {
                 hashes[i][n] = (byte)((i * 3 + 10 * 7) % 256);
             }
         }
-        byte[] expectedOutput = blobhashesCount > index ? hashes[index] : new byte[32];
+        byte[] expectedOutput = new byte[32];
+        if (index < blobhashesCount) hashes[index].CopyTo(expectedOutput, 32 - hashLength);
 
         // Cost of transaction call + PUSH1 x4 + MSTORE (entry cost + 1 memory cell used)
         const ulong gasCostOfCallingWrapper = GasCostOf.Transaction + GasCostOf.VeryLow * 5 + GasCostOf.Memory;

@@ -23,7 +23,7 @@ using DispatchState = Nethermind.Evm.VirtualMachine<Nethermind.Evm.GasPolicy.Eth
 
 namespace Nethermind.Evm.Test;
 
-/// <summary>Runs bytecode through the host's untraced tables, whose MLOAD, MSTORE, MSTORE8 and MCOPY try a fast path first.</summary>
+/// <summary>Runs bytecode through the host's untraced dispatch tables with and without fast paths.</summary>
 /// <remarks>
 /// Each run is compared with a plain untraced table built without fast paths and with the traced table: the fault, gas
 /// left, program counter, stack, memory, its size and the opcode count must agree. The cases sit where a fast path
@@ -36,9 +36,15 @@ public class HostMemoryFastPathTests
 {
     private const byte STOP = (byte)Instruction.STOP;
     private const byte ADD = (byte)Instruction.ADD;
+    private const byte MUL = (byte)Instruction.MUL;
     private const byte SUB = (byte)Instruction.SUB;
+    private const byte DIV = (byte)Instruction.DIV;
+    private const byte MOD = (byte)Instruction.MOD;
     private const byte KECCAK256 = (byte)Instruction.KECCAK256;
     private const byte CALLDATALOAD = (byte)Instruction.CALLDATALOAD;
+    private const byte CALLDATACOPY = (byte)Instruction.CALLDATACOPY;
+    private const byte CODECOPY = (byte)Instruction.CODECOPY;
+    private const byte RETURNDATACOPY = (byte)Instruction.RETURNDATACOPY;
     private const byte POP = (byte)Instruction.POP;
     private const byte MLOAD = (byte)Instruction.MLOAD;
     private const byte MSTORE = (byte)Instruction.MSTORE;
@@ -86,10 +92,6 @@ public class HostMemoryFastPathTests
     [ThreadStatic] private static ulong _capturedGas;
     [ThreadStatic] private static nint _capturedPc;
     [ThreadStatic] private static nint _capturedOpCodeCount;
-    [ThreadStatic] private static nint _fastLoad;
-    [ThreadStatic] private static nint _fastStore;
-    [ThreadStatic] private static nint _fastStoreByte;
-    [ThreadStatic] private static nint _fastCopy;
 
     private static readonly unsafe delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] CaptureTable = CreateCaptureTable();
 
@@ -145,6 +147,9 @@ public class HostMemoryFastPathTests
             foreach (ushort offset in (ushort[])[1, 224, 225, 992])
                 yield return Case($"MLOAD at {offset} after a store at 0", setup, [PUSH32, .. WordA, PUSH1, 0, MSTORE, .. Push2(offset), MLOAD, PUSH1, 0, MSTORE, MSIZE, STOP]);
 
+            yield return Case("MLOAD of a gap and a store boundary after expansion", setup,
+                [PUSH1, 96, MLOAD, PUSH32, .. WordA, PUSH1, 64, MSTORE, PUSH0, MLOAD, PUSH1, 95, MLOAD, STOP]);
+
             // The end of the inline memory and the spill into a pooled array.
             foreach (ushort offset in (ushort[])[960, 992, 993, 1000, 1024, 1056])
             {
@@ -166,6 +171,11 @@ public class HostMemoryFastPathTests
             yield return Case("MSTORE leaving a gap", setup, [PUSH32, .. WordA, PUSH1, 0x80, MSTORE, PUSH1, 0x40, MLOAD, PUSH1, 0x60, MLOAD, MSIZE, STOP]);
             yield return Case("MSTORE8 then MLOAD across it", setup, [PUSH1, 0xa5, PUSH1, 40, MSTORE8, PUSH1, 9, MLOAD, PUSH1, 40, MLOAD, MSIZE, STOP]);
             yield return Case("MSTORE8 inside active memory", setup, [.. twoWords, PUSH1, 0xab, PUSH1, 0, MSTORE8, PUSH1, 0xcd, PUSH1, 31, MSTORE8, PUSH1, 0xef, PUSH1, 63, MSTORE8, PUSH1, 0, MLOAD, PUSH1, 32, MLOAD, STOP]);
+
+            yield return Case("KECCAK256 of unaligned and repeated words", setup,
+                [.. twoWords, PUSH1, 32, PUSH1, 1, KECCAK256, .. Repeated(2, PUSH1, 64, PUSH1, 0, KECCAK256), STOP]);
+            yield return Case("KECCAK256 across the end of active memory", setup,
+                [.. twoWords, PUSH1, 64, PUSH1, 1, KECCAK256, MSIZE, STOP]);
 
             // MCOPY inside active memory, overlapping either way, up to and past its end, and longer than the fast path takes.
             yield return Case("MCOPY of 2 KiB", setup, [.. Push2(4096), MLOAD, .. Push2(2048), PUSH1, 0, .. Push2(2048), MCOPY, PUSH1, 0, MLOAD, MSIZE, STOP]);
@@ -197,12 +207,70 @@ public class HostMemoryFastPathTests
             yield return Case("MSTORE8 with one operand", setup, [.. twoWords, PUSH1, 0, MSTORE8]);
             yield return Case("MLOAD at the end of the code", setup, [.. twoWords, PUSH1, 0, MLOAD]);
         }
+
+        yield return Case("CALLDATACOPY from empty input", Setup.ActiveWord, [PUSH1, 32, PUSH0, PUSH0, CALLDATACOPY, STOP]);
+        yield return Case("CALLDATACOPY with two operands", Setup.ActiveWord, [PUSH0, PUSH0, CALLDATACOPY]);
+        yield return Case("CODECOPY unaligned word", Setup.Fresh, [.. twoWords, PUSH1, 32, PUSH1, 1, PUSH1, 1, CODECOPY, STOP]);
+        foreach (byte source in (byte[])[7, 8, 38, 39, 255])
+            yield return Case($"CODECOPY source {source} of 39 bytes", Setup.ActiveWord, [PUSH1, 32, PUSH1, source, PUSH0, CODECOPY, STOP, .. WordA]);
+        yield return Case("CODECOPY high source limb", Setup.ActiveWord, [PUSH1, 32, PUSH32, 1, .. new byte[31], PUSH0, CODECOPY, STOP]);
+        yield return Case("CODECOPY high destination bits", Setup.ActiveWord, [PUSH1, 32, PUSH0, PUSH5, 1, 0, 0, 0, 0, CODECOPY, STOP, .. WordA]);
+        yield return Case("CODECOPY high length limb", Setup.ActiveWord, [PUSH32, 1, .. new byte[30], 32, PUSH0, PUSH0, CODECOPY, STOP]);
+        yield return Case("CODECOPY with two operands", Setup.ActiveWord, [PUSH0, PUSH0, CODECOPY]);
+        yield return Case("RETURNDATACOPY from empty output", Setup.ActiveWord, [PUSH1, 32, PUSH0, PUSH0, RETURNDATACOPY, STOP]);
+
+        yield return Case("MSTORE clearing the initial two words", Setup.DirtyInline,
+            [PUSH1, 0x80, PUSH1, 0x40, MSTORE, PUSH0, MLOAD, PUSH1, 32, MLOAD, MSIZE, STOP]);
+        yield return Case("MSTORE preserving the first word before a gap", Setup.DirtyInline,
+            [PUSH32, .. WordA, PUSH0, MSTORE, PUSH1, 0x80, PUSH1, 0x40, MSTORE, STOP]);
+        foreach (byte offset in (byte[])[2, 33, 34, 65, 66, 255])
+            yield return Case($"MSTORE at {offset} after a one-byte prefix", Setup.DirtyInline,
+                [PUSH1, 0x42, PUSH0, MSTORE8, PUSH32, .. WordA, PUSH1, offset, MSTORE, MSIZE, STOP]);
+        yield return Case("MSTORE clearing an unaligned gap in already active memory", Setup.GrownDirtyArray,
+            [PUSH1, 0x42, PUSH0, MSTORE8, PUSH32, .. WordA, PUSH1, 34, MSTORE, MSIZE, STOP]);
+
+        byte[] highCondition = [PUSH32, 0x80, .. new byte[31]];
+        yield return Case("JUMP to bit 63", Setup.Fresh, [PUSH1, 63, JUMP, .. new byte[60], JUMPDEST, STOP]);
+        // Narrowing the destination or its bitmap word index to uint can alias the marker at byte 34.
+        foreach (int bit in (int[])[32, 38, 63])
+        {
+            UInt256 destination = (1UL << bit) | 34UL;
+            yield return Case($"JUMP rejects a {bit + 1}-bit destination", Setup.Fresh, [PUSH32, .. destination.ToBigEndian(), JUMP, JUMPDEST]);
+        }
+        yield return Case("JUMPI with only bit 255 set", Setup.Fresh, [.. highCondition, PUSH1, 37, JUMPI, STOP, JUMPDEST]);
+        yield return Case("Taken JUMPI rejects a destination at 2^32 + 9", Setup.Fresh, [PUSH1, 1, PUSH5, 1, 0, 0, 0, 9, JUMPI, JUMPDEST]);
+        yield return Case("JUMPI ignores a wide destination", Setup.Fresh, [PUSH0, PUSH32, .. WordA, JUMPI, STOP]);
+        yield return Case("PUSH2 JUMP to bit 64", Setup.Fresh, [PUSH2, 0, 64, JUMP, .. new byte[60], JUMPDEST, STOP]);
+        yield return Case("PUSH2 JUMPI with only bit 255 set", Setup.Fresh, [.. highCondition, PUSH2, 0, 38, JUMPI, STOP, JUMPDEST]);
+        yield return Case("PUSH2 JUMPI ignores an invalid target", Setup.Fresh, [PUSH1, 42, PUSH0, PUSH2, 0xff, 0xff, JUMPI, STOP]);
+        yield return Case("PUSH2 JUMPI without a condition", Setup.Fresh, [PUSH2, 0, 4, JUMPI, JUMPDEST]);
+
+        byte[] miss = [DUP1, PUSH4, 0, 0, 0, 1, (byte)Instruction.EQ, PUSH2, 0xff, 0xff, JUMPI];
+        yield return Case("Four untaken selector arms", Setup.Fresh, [PUSH0, .. Repeated(4, miss), STOP]);
+        yield return Case("Selector chain interrupted by STOP", Setup.Fresh, [PUSH0, .. miss, .. miss, STOP, .. miss[1..], .. miss, STOP]);
+        yield return Case("Selector match at the end of a three-arm batch", Setup.Fresh,
+            [PUSH0, .. miss, .. miss, .. miss, DUP1, PUSH4, 0, 0, 0, 0, (byte)Instruction.EQ, PUSH2, 0, 46, JUMPI, STOP, JUMPDEST, GAS, STOP]);
+        foreach (ushort target in (ushort[])[1, 64, ushort.MaxValue])
+            yield return Case($"Selector after a missed batch rejects target {target}", Setup.Fresh,
+                [PUSH1, JUMPDEST, .. Repeated(4, miss), DUP1, PUSH4, 0, 0, 0, JUMPDEST, (byte)Instruction.EQ, .. Push2(target), JUMPI, STOP]);
+
+        foreach (byte op in (byte[])[MUL, DIV, MOD])
+        {
+            yield return Case($"Narrow {(Instruction)op}", Setup.Fresh, [PUSH1, 7, PUSH1, 23, op, GAS]);
+            yield return Case($"Wide {(Instruction)op}", Setup.Fresh, [PUSH1, 7, .. highCondition, op, GAS]);
+            yield return Case($"{(Instruction)op} with one operand", Setup.Fresh, [PUSH0, op]);
+        }
+        yield return Case("Narrow MUL followed by ADD", Setup.Fresh, [PUSH1, 7, PUSH1, 8, PUSH1, 9, MUL, ADD, GAS]);
+
+        const int full = EvmStack.MaxStackSize - 1;
+        foreach (byte jump in (byte[])[JUMP, JUMPI])
+            yield return Case($"PUSH2 {(Instruction)jump} on a full stack", Setup.Fresh, [.. Repeated(full, PUSH0), .. Push2(full + 4), jump, JUMPDEST]);
     }
 
     [TestCaseSource(nameof(Cases))]
     public void Fast_tables_match_the_plain_handlers_on_every_amount_of_gas(byte[] code, Setup setup)
     {
-        Harness harness = new();
+        using Harness harness = new();
         Outcome ample = harness.Run(code, AmpleGas, Table.PlainNoTrace, setup);
         ulong gasUsed = IsFault(ample.Exception) ? 0 : AmpleGas - ample.GasLeft;
         List<string> mismatches = [];
@@ -213,24 +281,137 @@ public class HostMemoryFastPathTests
         Assert.That(mismatches, Is.Empty);
     }
 
+    [Test]
+    public void Retained_return_source_requires_the_same_backing_and_offset()
+    {
+        ReturnDataScratch scratch = new();
+        byte[] output = scratch.Stage([.. WordA, .. WordB], allowReuse: true);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(scratch.GetRetainedSource(output.AsMemory(0, 32)), Is.SameAs(output));
+            Assert.That(scratch.GetRetainedSource(output.AsMemory(1, 32)), Is.Null);
+            Assert.That(scratch.GetRetainedSource(output[..32]), Is.Null);
+        }
+    }
+
+    [Test]
+    public void Return_data_copy_respects_the_logical_output_slice(
+        [Values(0, 1, 31, 32, 33, 129, EvmPooledMemory.InlineCapacity - 1, EvmPooledMemory.InlineCapacity)] int length,
+        [Values] bool useMemoryManager)
+    {
+        byte[] data = Enumerable.Range(1, EvmPooledMemory.InlineCapacity + 1).Select(static i => (byte)i).ToArray();
+        using Harness harness = new();
+        harness.SetReturnDataSlice(data, useMemoryManager);
+        int source = data.Length - 1 - length;
+        byte[] code = Copy(source);
+        Outcome plain = harness.Run(code, AmpleGas, Table.PlainNoTrace, Setup.ActiveWord);
+        ulong gas = AmpleGas - plain.GasLeft;
+        byte[] expected = new byte[(int)plain.MemorySize];
+        data.AsSpan(data.Length - length).CopyTo(expected.AsSpan(1));
+
+        Outcome actual = harness.Run(code, gas, Table.NoTrace, Setup.ActiveWord, countFallbacks: true);
+        int fallbacks = _fallbacks;
+        List<string> mismatches = [];
+        harness.Compare(code, gas, Setup.ActiveWord, [], mismatches);
+        harness.Compare(code, gas - 1, Setup.ActiveWord, [], mismatches);
+        Outcome pastEnd = harness.Run(Copy(source + 1), gas, Table.NoTrace, Setup.ActiveWord);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fallbacks, Is.EqualTo(length + 1 > EvmPooledMemory.InlineCapacity ? 1 : 0));
+            Assert.That(actual.Exception, Is.EqualTo(EvmExceptionType.Stop));
+            Assert.That(actual.GasLeft, Is.Zero);
+            Assert.That(actual.Memory, Is.EqualTo(Convert.ToHexString(expected)));
+            Assert.That(pastEnd.Exception, Is.EqualTo(EvmExceptionType.AccessViolation));
+            Assert.That(mismatches, Is.Empty);
+        }
+
+        byte[] Copy(int offset) => [.. Push2((ushort)length), .. Push2((ushort)offset), PUSH1, 1, RETURNDATACOPY, STOP];
+    }
+
     private static IEnumerable<TestCaseData> FallbackCases()
     {
         byte[] twoWords = [PUSH32, .. WordA, PUSH1, 0, MSTORE, PUSH32, .. WordB, PUSH1, 32, MSTORE];
+        byte[] input = [.. WordA, .. WordB, .. WordA, .. WordB, 1];
+        byte[] callDataCopy = [PUSH1, 68, PUSH1, 61, PUSH0, CALLDATACOPY];
+        yield return Fallbacks("CALLDATACOPY to the exact input boundary", Setup.DirtyInline, callDataCopy, 0, 3 + 3 + 2 + 12 + 9, input);
+        yield return Fallbacks("CALLDATACOPY short of expansion gas", Setup.DirtyInline, callDataCopy, 1, 3 + 3 + 2 + 12 + 8, input);
+        yield return Fallbacks("CALLDATACOPY reaches the first quadratic memory charge", Setup.Fresh,
+            [PUSH1, 129, PUSH0, .. Push2(576), CALLDATACOPY], 0, 3 + 2 + 3 + 18 + 70, input);
+        yield return Fallbacks("CALLDATACOPY requiring padding", Setup.DirtyInline, [PUSH1, 68, PUSH1, 62, PUSH0, CALLDATACOPY], 1, input: input);
+        yield return Fallbacks("CALLDATACOPY leaving a gap", Setup.DirtyInline, [PUSH1, 68, PUSH0, PUSH1, 1, CALLDATACOPY], 1, input: input);
+        yield return Fallbacks("CALLDATACOPY growing the backing", Setup.Fresh, [PUSH1, 129, PUSH0, .. Push2(896), CALLDATACOPY], 1, input: input);
+        yield return Fallbacks("CALLDATACOPY after initial MSTORE", Setup.DirtyInline,
+            [PUSH1, 0x80, PUSH1, 0x40, MSTORE, PUSH1, 129, PUSH0, PUSH1, 96, CALLDATACOPY], 0, input: input);
+        yield return Fallbacks("CALLDATACOPY of zero bytes", Setup.ActiveWord, [PUSH0, PUSH0, PUSH0, CALLDATACOPY], 1, input: input);
+        yield return Fallbacks("CALLDATACOPY at 2^32", Setup.ActiveWord, [PUSH1, 1, PUSH0, PUSH5, 1, 0, 0, 0, 0, CALLDATACOPY], 1, input: input);
+        yield return Fallbacks("CALLDATACOPY with high source limb", Setup.ActiveWord, [PUSH1, 1, PUSH32, 1, .. new byte[31], PUSH0, CALLDATACOPY], 1, input: input);
+        yield return Fallbacks("CALLDATACOPY with high length limb", Setup.ActiveWord, [PUSH32, 1, .. new byte[30], 1, PUSH0, PUSH0, CALLDATACOPY], 1, input: input);
+
+        byte[] copy = [PUSH1, 32, PUSH1, 7, PUSH0, CODECOPY, STOP, .. WordA];
+        yield return Fallbacks("CODECOPY to the exact code boundary", Setup.ActiveWord, copy, 0, gas: 3 + 3 + 2 + 6);
+        yield return Fallbacks("CODECOPY short of gas", Setup.ActiveWord, copy, 1, gas: 3 + 3 + 2 + 5);
+        yield return Fallbacks("CODECOPY into uninitialized memory", Setup.GrownDirtyArray, copy, 1);
+        foreach (byte source in (byte[])[8, 38, 39, 255])
+            yield return Fallbacks($"CODECOPY padding from offset {source}", Setup.ActiveWord,
+                [PUSH1, 32, PUSH1, source, PUSH0, CODECOPY, STOP, .. WordA], 0);
+        yield return Fallbacks("CODECOPY with a wide length ending in 32", Setup.ActiveWord, [PUSH32, 1, .. new byte[30], 32, PUSH0, PUSH0, CODECOPY], 1);
+        yield return Fallbacks("RETURNDATACOPY past the current output", Setup.ActiveWord, [PUSH1, 32, PUSH0, PUSH0, RETURNDATACOPY], 1);
+        byte[] wide = [PUSH32, 0x80, .. new byte[31]];
+        yield return Fallbacks("Empty RETURNDATACOPY ignores a wide destination", Setup.Fresh, [PUSH0, PUSH0, .. wide, RETURNDATACOPY], 0, gas: 2 + 2 + 3 + 3);
+        yield return Fallbacks("Empty RETURNDATACOPY checks a wide source", Setup.Fresh, [PUSH0, .. wide, PUSH0, RETURNDATACOPY], 1);
+        yield return Fallbacks("RETURNDATACOPY length with only bit 255 set", Setup.Fresh, [.. wide, PUSH0, PUSH0, RETURNDATACOPY], 1);
+
+        foreach (byte length in (byte[])[32, 64])
+        {
+            byte[] hash = [.. twoWords, PUSH1, length, PUSH1, 0, KECCAK256];
+            ulong gas = 2 * 12 + 3 + 3 + (length == 32 ? 36UL : 42UL);
+            yield return Fallbacks($"KECCAK256 of {length} bytes", Setup.Fresh, hash, 0, gas);
+            yield return Fallbacks($"KECCAK256 of {length} bytes short of gas", Setup.Fresh, hash, 1, gas - 1);
+        }
+        yield return Fallbacks("KECCAK256 past initialized memory", Setup.GrownDirtyArray, [PUSH1, 32, PUSH0, KECCAK256], 1);
+        yield return Fallbacks("KECCAK256 past active memory", Setup.ActiveWord, [PUSH1, 64, PUSH0, KECCAK256], 1);
+        yield return Fallbacks("KECCAK256 of 0 bytes", Setup.Fresh, [.. twoWords, PUSH1, 0, PUSH0, KECCAK256], 0);
+        foreach (byte length in (byte[])[31, 33, 63, 65, 96])
+            yield return Fallbacks($"KECCAK256 of {length} bytes", Setup.Fresh, [.. twoWords, PUSH1, length, PUSH0, KECCAK256], 1);
+        yield return Fallbacks("KECCAK256 of nothing at a wide offset", Setup.ActiveWord, [PUSH0, PUSH32, .. WordA, KECCAK256], 0);
+        yield return Fallbacks("KECCAK256 of nothing short of gas", Setup.ActiveWord, [PUSH0, PUSH32, .. WordA, KECCAK256], 1, gas: 2 + 3 + 29);
+        yield return Fallbacks("KECCAK256 at 2^32", Setup.ActiveWord, [PUSH1, 32, PUSH5, 1, 0, 0, 0, 0, KECCAK256], 1);
+        yield return Fallbacks("KECCAK256 with a wide offset", Setup.ActiveWord, [PUSH1, 32, PUSH32, 1, .. new byte[31], KECCAK256], 1);
+        yield return Fallbacks("KECCAK256 with a wide length", Setup.ActiveWord, [PUSH32, 1, .. new byte[30], 32, PUSH0, KECCAK256], 1);
+        yield return Fallbacks("KECCAK256 with one operand", Setup.ActiveWord, [PUSH0, KECCAK256], 1);
+
         // The two stores grow fresh memory within its initialized inline tier.
         yield return Fallbacks("Stores growing fresh memory", Setup.Fresh, twoWords, 0);
         // A reused frame initializes nothing, so the first store at 0 extends the initialized prefix without a gap.
         yield return Fallbacks("Stores growing reused memory", Setup.DirtyInline, twoWords, 0);
         yield return Fallbacks("MLOAD of the last active word", Setup.DirtyInline, [.. twoWords, PUSH1, 32, MLOAD], 0);
-        yield return Fallbacks("MLOAD reaching past the active size", Setup.Fresh, [.. twoWords, PUSH1, 33, MLOAD], 1);
+        yield return Fallbacks("MLOAD reaching past the active size", Setup.Fresh, [.. twoWords, PUSH1, 33, MLOAD], 0);
+        yield return Fallbacks("MLOAD crossing into dirty memory on expansion", Setup.DirtyInline, [.. twoWords, PUSH1, 63, MLOAD], 1);
         yield return Fallbacks("MLOAD reaching past the initialized size", Setup.GrownDirtyArray, [.. twoWords, PUSH1, 33, MLOAD], 1);
         yield return Fallbacks("MLOAD inside the chunk the slow path zeroed", Setup.GrownDirtyArray, [.. twoWords, PUSH1, 33, MLOAD, PUSH1, 224, MLOAD], 1);
+        yield return Fallbacks("Repeated MLOAD of an untouched inline word", Setup.DirtyInline, Repeated(2, PUSH1, 64, MLOAD), 1);
+        yield return Fallbacks("MLOAD spilling then reading an untouched pooled word twice", Setup.DirtyArray,
+            [.. Push2(1024), MLOAD, .. Push2(2048), MLOAD, .. Push2(2048), MLOAD], 2);
+        byte[] expandingLoad = [.. Push2(704), MLOAD];
+        yield return Fallbacks("MLOAD at the first quadratic charge", Setup.DirtyInline, expandingLoad, 0, gas: 3 + 3 + 70);
+        yield return Fallbacks("MLOAD short of expansion gas", Setup.DirtyInline, expandingLoad, 1, gas: 3 + 3 + 69);
         yield return Fallbacks("MLOAD at 2^32", Setup.Fresh, [.. twoWords, PUSH5, 1, 0, 0, 0, 0, MLOAD], 1);
         yield return Fallbacks("MLOAD short of gas", Setup.Fresh, [PUSH1, 0, MLOAD], 1, gas: 5);
-        yield return Fallbacks("MSTORE leaving a gap in reused memory", Setup.DirtyInline, [PUSH1, 1, PUSH1, 0x80, MSTORE], 1);
+        byte[] initialStore = [PUSH1, 0x80, PUSH1, 0x40, MSTORE];
+        yield return Fallbacks("Initial MSTORE at 64 in reused memory", Setup.DirtyInline, initialStore, 0, gas: 3 + 3 + 3 + 9);
+        yield return Fallbacks("Initial MSTORE at 64 short of gas", Setup.DirtyInline, initialStore, 1, gas: 3 + 3 + 3 + 8);
+        yield return Fallbacks("MSTORE clearing an eight-word gap", Setup.DirtyInline, [PUSH1, 1, PUSH2, 1, 0, MSTORE], 0);
+        yield return Fallbacks("MSTORE beyond an eight-word gap", Setup.DirtyInline, [PUSH1, 1, PUSH2, 1, 1, MSTORE], 1);
         yield return Fallbacks("MSTORE leaving a gap in fresh memory", Setup.Fresh, [PUSH1, 1, PUSH1, 0x80, MSTORE], 0);
         yield return Fallbacks("MSTORE of the last inline word", Setup.Fresh, [PUSH1, 1, PUSH2, 0x03, 0xe0, MSTORE], 0);
         yield return Fallbacks("MSTORE past the inline memory", Setup.Fresh, [PUSH1, 1, PUSH2, 0x03, 0xe1, MSTORE], 1);
         yield return Fallbacks("MSTORE growing memory a word at a time", Setup.DirtyInline, Repeated(40, MSIZE, MSIZE, MSTORE), 1);
+        byte[] crossBoundary = [PUSH0, .. Push2(672), MSTORE, PUSH0, .. Push2(673), MSTORE];
+        // Rounding each endpoint costs four gas for word 23. Rounding the difference would charge three.
+        yield return Fallbacks("MSTORE crossing into word 23", Setup.Fresh, crossBoundary, 0, gas: 2 * (2 + 3 + 3) + 66 + 4);
+        yield return Fallbacks("MSTORE short of the first quadratic charge", Setup.Fresh, crossBoundary, 1, gas: 2 * (2 + 3 + 3) + 66 + 3);
         yield return Fallbacks("MSTORE short of expansion gas", Setup.Fresh, [PUSH1, 1, PUSH1, 0, MSTORE], 1, gas: 3 + 3 + 3 + 2);
         yield return Fallbacks("MSTORE overwriting an unaligned active word", Setup.DirtyInline,
             [.. twoWords, PUSH32, .. WordA, PUSH1, 1, MSTORE], 0, gas: 33);
@@ -247,7 +428,11 @@ public class HostMemoryFastPathTests
         // The MLOAD grows memory past its inline tier, so it falls back; the copies differ only in length.
         yield return Fallbacks("MCOPY of 1 KiB", Setup.Fresh, [.. Push2(2048), MLOAD, .. Push2(1024), PUSH1, 0, PUSH1, 0, MCOPY], 1);
         yield return Fallbacks("MCOPY of 1025 bytes", Setup.Fresh, [.. Push2(2048), MLOAD, .. Push2(1025), PUSH1, 0, PUSH1, 0, MCOPY], 2);
-        yield return Fallbacks("MCOPY of nothing", Setup.Fresh, [.. twoWords, PUSH1, 0, PUSH1, 0, PUSH1, 0, MCOPY], 1);
+        yield return Fallbacks("MCOPY of nothing", Setup.Fresh, [.. twoWords, PUSH1, 0, PUSH1, 0, PUSH1, 0, MCOPY], 0);
+        byte[] emptyCopy = [PUSH1, 0, PUSH32, .. WordA, PUSH32, .. WordB, MCOPY];
+        yield return Fallbacks("Empty MCOPY ignores wide offsets", Setup.Fresh, emptyCopy, 0, gas: 3 + 3 + 3 + 3);
+        yield return Fallbacks("Empty MCOPY short of gas", Setup.Fresh, emptyCopy, 1, gas: 3 + 3 + 3 + 2);
+        yield return Fallbacks("MCOPY length with only bit 255 set", Setup.Fresh, [PUSH32, 0x80, .. new byte[31], PUSH0, PUSH0, MCOPY], 1);
         yield return Fallbacks("MCOPY reading past the active size", Setup.Fresh, [.. twoWords, PUSH1, 32, PUSH1, 48, PUSH1, 0, MCOPY], 1);
         yield return Fallbacks("MCOPY writing past the active size", Setup.Fresh, [.. twoWords, PUSH1, 32, PUSH1, 0, PUSH1, 48, MCOPY], 1);
         yield return Fallbacks("MCOPY past the initialized size", Setup.GrownDirtyArray, [.. twoWords, PUSH1, 32, PUSH1, 0, PUSH1, 64, MCOPY], 1);
@@ -257,12 +442,12 @@ public class HostMemoryFastPathTests
 
     /// <summary>Pins which cases the production fast paths finish themselves, by observing entries into the plain handlers.</summary>
     [TestCaseSource(nameof(FallbackCases))]
-    public void Fast_paths_fall_back_only_outside_their_common_case(byte[] code, Setup setup, int fallbacks, ulong gas)
+    public void Fast_paths_fall_back_only_outside_their_common_case(byte[] code, Setup setup, int fallbacks, ulong gas, byte[]? input)
     {
-        Harness harness = new();
-        Outcome plain = harness.Run(code, gas, Table.PlainNoTrace, setup);
-        Outcome fast = harness.Run(code, gas, Table.NoTrace, setup);
-        Outcome counted = harness.Run(code, gas, Table.NoTrace, setup, countFallbacks: true);
+        using Harness harness = new();
+        Outcome plain = harness.Run(code, gas, Table.PlainNoTrace, setup, input);
+        Outcome fast = harness.Run(code, gas, Table.NoTrace, setup, input);
+        Outcome counted = harness.Run(code, gas, Table.NoTrace, setup, input, countFallbacks: true);
 
         using (Assert.EnterMultipleScope())
         {
@@ -339,7 +524,7 @@ public class HostMemoryFastPathTests
             runGas = gas;
         }
 
-        Harness harness = new();
+        using Harness harness = new();
         Outcome plain = harness.Run(code, runGas, Table.PlainNoTrace, Setup.Fresh, input);
         Outcome fast = harness.Run(code, runGas, Table.NoTrace, Setup.Fresh, input);
 
@@ -378,7 +563,7 @@ public class HostMemoryFastPathTests
             Assert.That(plainNoTraceCancelable.Length, Is.EqualTo(expectedTableLength));
             Assert.That(traced.Length, Is.EqualTo(expectedTableLength));
 
-            foreach (byte opcode in (byte[])[MLOAD, MSTORE, MSTORE8, MCOPY, CALLDATALOAD])
+            foreach (byte opcode in (byte[])[MLOAD, MSTORE, MSTORE8, MCOPY, CALLDATALOAD, CALLDATACOPY, CODECOPY, RETURNDATACOPY, KECCAK256, JUMP, JUMPI, PUSH2, PUSH4, MUL, DIV, MOD])
             {
                 nint cachedNoTraceEntry = (nint)noTrace[opcode];
                 nint rawNoTraceEntry = (nint)rawNoTrace[opcode];
@@ -395,11 +580,28 @@ public class HostMemoryFastPathTests
         }
     }
 
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    public unsafe void Jump_handlers_stay_plain_with_hooks_or_call_destinations(bool opcodeHooks, bool eip7979)
+    {
+        Osaka spec = new() { IsEip7979Enabled = eip7979 };
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] table =
+            VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OffFlag, OffFlag>(spec, opcodeHooks);
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] plain =
+            VirtualMachine<EthereumGasPolicy>.GeneratePlainOpcodeHandlers<OffFlag>(spec);
+
+        using (Assert.EnterMultipleScope())
+        {
+            foreach (byte opcode in (byte[])[JUMP, JUMPI, PUSH2, PUSH4])
+                Assert.That((nint)table[opcode], Is.EqualTo((nint)plain[opcode]), ((Instruction)opcode).ToString());
+        }
+    }
+
     /// <summary>A stale pooled array must reach memory only once it has been initialized.</summary>
     [Test]
     public void Grown_dirty_array_scenario_spills_into_the_stale_array()
     {
-        Harness harness = new();
+        using Harness harness = new();
         Outcome outcome = harness.Run([PUSH2, 0x04, 0x00, MLOAD, PUSH2, 0x04, 0x20, MLOAD, STOP], AmpleGas, Table.NoTrace, Setup.GrownDirtyArray,
             inspect: static (ref EvmPooledMemory memory) =>
             {
@@ -423,7 +625,7 @@ public class HostMemoryFastPathTests
     [Test]
     public void Jump_counts_landed_destination_once_across_tables_and_runs()
     {
-        Harness harness = new();
+        using Harness harness = new();
         byte[] code = [PUSH1, 3, JUMP, JUMPDEST, STOP];
 
         foreach (Table table in Tables)
@@ -447,7 +649,7 @@ public class HostMemoryFastPathTests
     [TestCase(16UL, EvmExceptionType.OutOfGas, 7, 4, TestName = "Unfused_taken_JumpI_runs_out_of_gas_on_landed_JumpDest")]
     public void Unfused_taken_jumpi_counts_landed_destination_across_tables(ulong gas, EvmExceptionType exception, int pc, int opCodeCount)
     {
-        Harness harness = new();
+        using Harness harness = new();
         byte[] code = [PUSH1, 1, PUSH1, 6, JUMPI, STOP, JUMPDEST, STOP];
 
         foreach (Table table in Tables)
@@ -506,9 +708,45 @@ public class HostMemoryFastPathTests
     }
 
     [Test]
+    public void Push_discards_bytes_from_the_next_instruction([Range(3, 32)] int width)
+    {
+        byte[] code = [(byte)(PUSH0 + width), .. WordA[..width], PUSH32, .. WordB];
+        byte[] expected = [.. WordA.Take(width).Reverse(), .. new byte[EvmStack.WordSize - width], .. WordB.AsEnumerable().Reverse()];
+
+        using Harness harness = new();
+        Outcome outcome = harness.Run(code, 2 * GasCostOf.VeryLow, Table.NoTrace, Setup.Fresh);
+
+        Assert.That(outcome.Stack, Is.EqualTo(Convert.ToHexString(expected)));
+    }
+
+    [Test]
+    public void Truncated_push_zero_pads_missing_immediate_bytes([Range(3, 32)] int width, [Values] bool hasData)
+    {
+        byte opcode = (byte)(PUSH0 + width);
+        byte[] code = hasData ? [opcode, 0xab, 0xcd] : [opcode];
+        byte[] expected = new byte[EvmStack.WordSize];
+        if (hasData)
+        {
+            expected[width - 1] = 0xab;
+            expected[width - 2] = 0xcd;
+        }
+
+        using Harness harness = new();
+        Outcome outcome = harness.Run(code, GasCostOf.VeryLow, Table.NoTrace, Setup.Fresh);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(outcome.Exception, Is.EqualTo(EvmExceptionType.None));
+            Assert.That(outcome.Stack, Is.EqualTo(Convert.ToHexString(expected)));
+            Assert.That(outcome.GasLeft, Is.Zero);
+            Assert.That(outcome.OpCodeCount, Is.EqualTo((nint)1));
+        }
+    }
+
+    [Test]
     public void Fixed_dispatch_stops_at_the_first_unaffordable_opcode()
     {
-        Harness harness = new();
+        using Harness harness = new();
         byte[] code = [PUSH1, 1, PUSH1, 2, ADD, PUSH1, 3, STOP];
         Outcome outcome = harness.Run(code, 10, Table.NoTrace, Setup.Fresh);
 
@@ -532,7 +770,7 @@ public class HostMemoryFastPathTests
         stack[0] = 1;
         stack[EvmStack.WordSize] = 2;
         byte[] code = [ADD, STOP];
-        Harness harness = new();
+        using Harness harness = new();
 
         Outcome plain = harness.Run(code, gas, Table.PlainNoTrace, Setup.Fresh, stack: stack);
         Outcome fast = harness.Run(code, gas, Table.NoTrace, Setup.Fresh, stack: stack);
@@ -552,12 +790,30 @@ public class HostMemoryFastPathTests
         }
     }
 
+    [Test]
+    public void Gas_pushes_the_execution_balance_after_its_own_charge([Values(2UL, 3UL, ulong.MaxValue)] ulong gas)
+    {
+        EthereumGasPolicy initial = SentinelPolicy(gas, outOfGas: false);
+        using Harness harness = new(StateGasSpec);
+        Outcome outcome = harness.Run([GAS, STOP], initial, Table.NoTrace, Setup.Fresh);
+        ulong remaining = gas - GasCostOf.Base;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(outcome.Exception, Is.EqualTo(EvmExceptionType.Stop));
+            Assert.That(outcome.Policy, Is.EqualTo(initial with { Value = remaining }));
+            Assert.That(outcome.Head, Is.EqualTo((nint)1));
+            Assert.That(new UInt256(Convert.FromHexString(outcome.Stack), isBigEndian: false), Is.EqualTo((UInt256)remaining));
+        }
+    }
+
     [TestCase(EvmStack.MaxStackSize - 2, EvmExceptionType.Stop, EvmStack.MaxStackSize - 1, 2)]
     [TestCase(EvmStack.MaxStackSize - 1, EvmExceptionType.StackOverflow, EvmStack.MaxStackSize - 1, 1)]
     public void Fixed_stack_growth_checks_the_strict_upper_boundary(int depth, EvmExceptionType exception, int head, int opCodeCount)
     {
         byte[] stack = new byte[depth * EvmStack.WordSize];
-        Outcome outcome = new Harness().Run([PUSH0, STOP], AmpleGas, Table.NoTrace, Setup.Fresh, stack: stack);
+        using Harness harness = new();
+        Outcome outcome = harness.Run([PUSH0, STOP], AmpleGas, Table.NoTrace, Setup.Fresh, stack: stack);
 
         using (Assert.EnterMultipleScope())
         {
@@ -600,7 +856,7 @@ public class HostMemoryFastPathTests
     private static (Outcome Fast, Outcome Plain) RunFastAndPlain(byte[] code, EthereumGasPolicy initial, bool withWorldState)
     {
         Assert.That(StateGasSpec.IsEip8037Enabled, Is.True);
-        Harness harness = new(StateGasSpec);
+        using Harness harness = new(StateGasSpec);
         return (Run(Table.NoTrace), Run(Table.PlainNoTrace));
 
         Outcome Run(Table table)
@@ -644,7 +900,7 @@ public class HostMemoryFastPathTests
     [TestCaseSource(nameof(Forks))]
     public void Random_programs_match_the_plain_handlers(IReleaseSpec fork, int seed)
     {
-        Harness harness = new(fork);
+        using Harness harness = new(fork);
         List<string> mismatches = [];
         for (int i = 0; i < ProgramsPerFork && mismatches.Count < 5; i++)
         {
@@ -721,6 +977,7 @@ public class HostMemoryFastPathTests
                 case < 89: code.AddRange([PUSH1, (byte)random.Next(0, Math.Max(1, code.Count + 4)), random.Next(2) == 0 ? JUMP : JUMPI]); break;
                 case < 91: code.Add(GAS); break;
                 case < 93: code.AddRange([PUSH1, (byte)random.Next(0, 100), CALLDATALOAD]); break;
+                case < 94: PushLength(code, random); PushOffset(code, random); PushOffset(code, random); code.Add(CALLDATACOPY); break;
                 case < 96: code.Add(PUSH0); break;
                 case < 99: PushValue(code, random); break;
                 default: code.Add(STOP); break;
@@ -805,8 +1062,8 @@ public class HostMemoryFastPathTests
     private static TestCaseData Case(string name, Setup setup, byte[] code) =>
         new TestCaseData(code, setup).SetName($"{{m}}({name}, {setup})");
 
-    private static TestCaseData Fallbacks(string name, Setup setup, byte[] code, int fallbacks, ulong gas = AmpleGas) =>
-        new TestCaseData(code, setup, fallbacks, gas).SetName($"{{m}}({name})");
+    private static TestCaseData Fallbacks(string name, Setup setup, byte[] code, int fallbacks, ulong gas = AmpleGas, byte[]? input = null) =>
+        new TestCaseData(code, setup, fallbacks, gas, input).SetName($"{{m}}({name})");
 
     private static byte[] Push2(ushort value) => [PUSH2, (byte)(value >> 8), (byte)value];
 
@@ -836,14 +1093,16 @@ public class HostMemoryFastPathTests
 
     /// <summary>Runs the production fast handler for one opcode and reports whether it fell back to the plain handler.</summary>
     /// <remarks>
-    /// Invokes <paramref name="fastHandler"/> against a sentinel <see cref="DispatchState.Gas"/> and a capture
-    /// continuation table. Fast paths keep gas local and never touch <see cref="DispatchState.Gas"/>, whereas all four
+    /// Invokes the original table entry against a sentinel <see cref="DispatchState.Gas"/> and a capture
+    /// continuation table. Fast paths keep gas local and never touch <see cref="DispatchState.Gas"/>, whereas the
     /// plain memory handlers synchronize scalar gas into <see cref="DispatchState.Gas"/> before executing (or via
     /// <c>ExitOpcode</c> on fault), so an overwritten sentinel or direct return observes a real production fallback.
     /// </remarks>
     private static unsafe EvmExceptionType ObserveProductionFallback(
-        nint fastHandler, ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount)
+        ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount)
     {
+        byte op = Unsafe.Add(ref stack.Code, pc);
+        nint fastHandler = (nint)state.Vm.GetOpcodeHandlers<OffFlag, OffFlag>()[op];
         ulong sentinel = gas == ulong.MaxValue ? ulong.MaxValue - 1 : gas + 1;
         EthereumGasPolicy scratchGas = state.Gas;
         scratchGas.Value = sentinel;
@@ -882,24 +1141,8 @@ public class HostMemoryFastPathTests
             ref stack, _capturedGas, ref state, _capturedPc, _capturedOpCodeCount);
     }
 
-    private static unsafe EvmExceptionType ObserveLoadHandler(
-        ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount) =>
-        ObserveProductionFallback(_fastLoad, ref stack, gas, ref state, pc, opCodeCount);
-
-    private static unsafe EvmExceptionType ObserveStoreHandler(
-        ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount) =>
-        ObserveProductionFallback(_fastStore, ref stack, gas, ref state, pc, opCodeCount);
-
-    private static unsafe EvmExceptionType ObserveStoreByteHandler(
-        ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount) =>
-        ObserveProductionFallback(_fastStoreByte, ref stack, gas, ref state, pc, opCodeCount);
-
-    private static unsafe EvmExceptionType ObserveCopyHandler(
-        ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount) =>
-        ObserveProductionFallback(_fastCopy, ref stack, gas, ref state, pc, opCodeCount);
-
     /// <summary>Runs code through the dispatch tables of one virtual machine and one aligned stack.</summary>
-    private sealed unsafe class Harness
+    private sealed unsafe class Harness : IDisposable
     {
         public const int DirtyArrayLength = 8192;
         public const byte StaleByte = 0xa5;
@@ -920,6 +1163,11 @@ public class HostMemoryFastPathTests
             int alignment = (int)((nuint)Unsafe.AsPointer(ref _stackBytes[0]) & (EvmStack.WordSize - 1));
             _stackStart = alignment == 0 ? 0 : EvmStack.WordSize - alignment;
         }
+
+        public void SetReturnDataSlice(ReadOnlySpan<byte> data, bool useMemoryManager) =>
+            _vm.ReturnDataBuffer = useMemoryManager ? ExecutableCodeMemory.Copy(data)[1..] : _vm.CopyToPrecompileScratch(data)[1..];
+
+        public void Dispose() => _vm.Dispose();
 
         /// <summary>Runs <paramref name="code"/> through every table and records how each differs from the plain untraced one.</summary>
         public void Compare(byte[] code, ulong gas, Setup setup, byte[] input, List<string> mismatches, byte[]? stack = null)
@@ -978,24 +1226,14 @@ public class HostMemoryFastPathTests
             if (countFallbacks)
             {
                 handlers = (delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[])handlers.Clone();
-                _fastLoad = (nint)handlers[MLOAD];
-                _fastStore = (nint)handlers[MSTORE];
-                _fastStoreByte = (nint)handlers[MSTORE8];
-                handlers[MLOAD] =
-                    (delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>)(
-                        delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&ObserveLoadHandler;
-                handlers[MSTORE] =
-                    (delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>)(
-                        delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&ObserveStoreHandler;
-                handlers[MSTORE8] =
-                    (delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>)(
-                        delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&ObserveStoreByteHandler;
-                if (_vm.Spec.MCopyIncluded)
+                Assert.That(table, Is.EqualTo(Table.NoTrace));
+                foreach (byte op in (byte[])[KECCAK256, CALLDATACOPY, CODECOPY, RETURNDATACOPY, MLOAD, MSTORE, MSTORE8, MCOPY])
                 {
-                    _fastCopy = (nint)handlers[MCOPY];
-                    handlers[MCOPY] =
+                    if (op == MCOPY && !_vm.Spec.MCopyIncluded) continue;
+                    if (op == RETURNDATACOPY && !_vm.Spec.ReturnDataOpcodesEnabled) continue;
+                    handlers[op] =
                         (delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>)(
-                            delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&ObserveCopyHandler;
+                            delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&ObserveProductionFallback;
                 }
                 _fallbacks = 0;
             }

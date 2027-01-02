@@ -204,7 +204,7 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
     /// <inheritdoc/>
     public async Task<BlockVerdict> EnqueueAndWaitForVerdictAsync(Block block, ProcessingOptions processingOptions)
     {
-        VerdictSource verdict = new(block.Hash!);
+        VerdictSource verdict = new(block.Hash!, block.InclusionListTransactions);
         _pendingVerdicts.TryAdd(verdict, 0);
         try
         {
@@ -220,6 +220,20 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
         return await verdict.Task;
     }
 
+    /// <inheritdoc/>
+    public bool TryGetPendingVerdict(Block block, [NotNullWhen(true)] out Task<BlockVerdict>? verdict)
+    {
+        foreach (KeyValuePair<VerdictSource, byte> pending in _pendingVerdicts)
+        {
+            if (!pending.Key.IsPendingFor(block)) continue;
+            verdict = pending.Key.Task;
+            return true;
+        }
+
+        verdict = null;
+        return false;
+    }
+
     private void AnswerRemoval(VerdictSource? verdict, BlockRemovedEventArgs e)
     {
         if (verdict is null) return;
@@ -228,8 +242,8 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
     }
 
     /// <inheritdoc/>
-    public ValueTask WaitUntilRemovedAsync(Hash256 blockHash, bool executedOnly = false)
-        => _inFlight.TryGetValue(blockHash, out InFlightBlock? inFlight) && (!executedOnly || inFlight.Executed)
+    public ValueTask WaitUntilRemovedAsync(Hash256 blockHash)
+        => _inFlight.TryGetValue(blockHash, out InFlightBlock? inFlight)
             ? new ValueTask(inFlight.Removed)
             : ValueTask.CompletedTask;
 
@@ -303,9 +317,7 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
 
         static InFlightBlock() => Done.SetResult();
 
-        /// <summary>Whether a copy has had its verdict: from here to removal the block is committing.</summary>
-        public bool Executed => _executed;
-
+        /// <summary>Records that a copy has had its verdict: from here to removal the block is committing.</summary>
         public void MarkExecuted() => _executed = true;
 
         public Task Removed
@@ -404,7 +416,7 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
     }
 
     /// <summary>The verdict on one queued copy, answered by its execution or by its removal, whichever comes first.</summary>
-    private sealed class VerdictSource(Hash256 blockHash)
+    private sealed class VerdictSource(Hash256 blockHash, Transaction[]? inclusionList)
     {
         private readonly TaskCompletionSource<BlockVerdict> _verdict = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource<ProcessingResult> _removed = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -412,6 +424,23 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
         public Hash256 BlockHash { get; } = blockHash;
 
         public Task<BlockVerdict> Task => _verdict.Task;
+
+        /// <summary>Whether this copy is of <paramref name="block"/> with the same inclusion list and has not had its verdict.</summary>
+        public bool IsPendingFor(Block block) =>
+            !_verdict.Task.IsCompleted
+            && BlockHash == block.Hash
+            && HasSameInclusionList(block.InclusionListTransactions ?? []);
+
+        private bool HasSameInclusionList(Transaction[] otherList)
+        {
+            Transaction[] ownList = inclusionList ?? [];
+            if (ownList.Length != otherList.Length) return false;
+            for (int i = 0; i < ownList.Length; i++)
+            {
+                if (ownList[i].Hash != otherList[i].Hash) return false;
+            }
+            return true;
+        }
 
         public void Executed(ProcessingResult result) => _verdict.TrySetResult(new BlockVerdict(result, null, null, _removed.Task));
 
@@ -466,6 +495,12 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
             try
             {
                 BlockAdded?.Invoke(this, new BlockEventArgs(block));
+                if (verdict is not null && blockRef.IsInDb)
+                {
+                    // Reading the block back must not hold up a caller that bounds its wait for the verdict.
+                    await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+                }
+
                 if (blockRef.Resolve(_blockTree))
                 {
                     if (_logger.IsTrace) _logger.Trace($"A new block {block.ToString(Block.Format.Short)} enqueued for processing.");

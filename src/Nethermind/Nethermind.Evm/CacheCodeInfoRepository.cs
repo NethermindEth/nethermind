@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Frozen;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
@@ -27,19 +28,20 @@ public partial class CacheCodeInfoRepository : ICodeInfoRepository
         _inner = new CachingCodeInfoRepository(worldState, precompileProvider, this);
     }
 
-    /// <summary>The code most recently resolved, so a repeat skips the shared cache's probe.</summary>
+    /// <summary>The two most recent stamped bodies from shared lookups, so alternating calls skip the shared cache probe.</summary>
     /// <remarks>
-    /// A single reference is self-validating: a storing <see cref="ICodeCache"/> assigns <c>CodeHash</c> when it
+    /// Each reference is self-validating. A storing <see cref="ICodeCache"/> assigns <c>CodeHash</c> when it
     /// stores, so matching against the hash re-read from the world state costs no allocation, and a stale
     /// read can only miss (a partially-written hash has no keccak preimage), never answer with the wrong
-    /// body. Anything that changes an account's code — including a reverted deployment — produces a
-    /// different hash and misses; there is nothing to invalidate. Under <c>NoopCodeCache</c> (witness
+    /// body. A reverted deployment can match the other entry by restoring its hash. Each entry keeps
+    /// its own hit count between ticker refreshes. Under <c>NoopCodeCache</c> (witness
     /// generation) the hash stays default and the memo never fires, which is exactly the
     /// every-lookup-through-the-world-state behaviour that mode requires.
     /// </remarks>
     private CodeInfo? _lastResolved;
-
+    private CodeInfo? _previousResolved;
     private int _memoHits;
+    private int _previousMemoHits;
 
     private CodeInfo GetOrCacheCodeInfo(Address address, in ValueHash256 codeHash)
     {
@@ -48,16 +50,28 @@ public partial class CacheCodeInfoRepository : ICodeInfoRepository
             return CodeInfo.Empty;
         }
 
-        CodeInfo? lastResolved = _lastResolved;
-        if (lastResolved is not null && lastResolved.CodeHash == codeHash
-            && (MemoHitsPerTickerRefresh == int.MaxValue || ++_memoHits < MemoHitsPerTickerRefresh))
+        CodeInfo? resolved = _lastResolved;
+        if (resolved is not null && resolved.CodeHash == codeHash)
         {
-            // A memo hit is a cache hit: keep cache.code.hits and the cached-contracts-used stats counting.
-            Metrics.IncrementCodeDbCache();
-            return lastResolved;
+            if (MemoHitsPerTickerRefresh != int.MaxValue && ++_memoHits >= MemoHitsPerTickerRefresh)
+                return ProbeCache(address, in codeHash, rotate: false);
+        }
+        else
+        {
+            resolved = _previousResolved;
+            if (resolved is null || resolved.CodeHash != codeHash
+                || (MemoHitsPerTickerRefresh != int.MaxValue && ++_previousMemoHits >= MemoHitsPerTickerRefresh))
+                return ProbeCache(address, in codeHash, rotate: true);
         }
 
-        _memoHits = 0;
+        // A memo hit is a cache hit: keep cache.code.hits and the cached-contracts-used stats counting.
+        Metrics.IncrementCodeDbCache();
+        return resolved;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private CodeInfo ProbeCache(Address address, in ValueHash256 codeHash, bool rotate)
+    {
         CodeInfo? cachedCodeInfo = _codeCache.Get(in codeHash);
         if (cachedCodeInfo is null)
         {
@@ -69,7 +83,16 @@ public partial class CacheCodeInfoRepository : ICodeInfoRepository
             Metrics.IncrementCodeDbCache();
         }
 
-        _lastResolved = cachedCodeInfo;
+        if (cachedCodeInfo.CodeHash != default)
+        {
+            if (rotate)
+            {
+                _previousResolved = _lastResolved;
+                _previousMemoHits = _memoHits;
+            }
+            _lastResolved = cachedCodeInfo;
+            _memoHits = 0;
+        }
         return cachedCodeInfo;
     }
 

@@ -179,5 +179,6 @@ public sealed class SwitchingRunner : FrameCodeRunner<EthereumGasPolicy>
         scoped ref EvmStack stack, scoped ref EthereumGasPolicy gas, ref nint programCounter, ref int opCodesSincePoll, FrameRunFlags flags) =>
         Inner is { } inner ? inner.Run(vm, codeInfo, bodies, ref stack, ref gas, ref programCounter, ref opCodesSincePoll, flags) : Declined;
 
-    protected internal override void OnInterpreted(CodeInfo codeInfo, int opCodes) => Inner?.OnInterpreted(codeInfo, opCodes);
+    internal override void ReportInterpreted(CodeInfo codeInfo, int opCodes, OpcodeBodySet bodies) =>
+        Inner?.ReportInterpreted(codeInfo, opCodes, bodies);
 }

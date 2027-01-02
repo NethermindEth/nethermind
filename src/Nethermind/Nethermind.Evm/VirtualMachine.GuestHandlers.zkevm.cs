@@ -3080,7 +3080,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         /// <summary>SSTORE under EIP-2200 and EIP-2929, with the key and value read in their stack slots.</summary>
         /// <remarks>
-        /// The shared handler copies both words off the stack and reads the fork's costs through the spec on every write.
+        /// The shared handler copies both words off the stack.
         /// The costs and refunds are those of <see cref="EvmInstructions.InstructionSStoreMetered{TGasPolicy, TTracingInst, TUseNetGasStipendFix, TEip8037, Eip8038, Eip2929, Eip8279}"/>
         /// for the same flags, with EIP-8037 following <typeparamref name="TEip8038"/> as the guest's fork range has it.
         /// A static frame, a short stack, gas at or below the stipend sentry and traced refunds, storage
@@ -3741,7 +3741,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         internal readonly struct CodeSource : ICopySource
         {
             public static nint SharedHandler =>
-                Entry(&ExecuteOpcode<CodeCopyOpcode<OffFlag>, OffFlag, OffFlag, OnFlag>);
+                Entry(&ExecuteOpcode<CodeCopyOpcode<OffFlag, OffFlag>, OffFlag, OffFlag, OnFlag>);
 
             public static bool ZeroExtends => true;
 
@@ -3756,7 +3756,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         internal readonly struct ReturnDataSource : ICopySource
         {
             public static nint SharedHandler =>
-                Entry(&ExecuteOpcode<ReturnDataCopyOpcode<OffFlag>, OffFlag, OffFlag, OnFlag>);
+                Entry(&ExecuteOpcode<ReturnDataCopyOpcode<OffFlag, OffFlag>, OffFlag, OffFlag, OnFlag>);
 
             public static bool ZeroExtends => false;
 

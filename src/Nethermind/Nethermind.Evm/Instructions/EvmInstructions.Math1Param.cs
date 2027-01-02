@@ -76,7 +76,7 @@ public static partial class EvmInstructions
                 return EvmExceptionType.StackUnderflow;
 
             ref byte slot = ref stack.PeekBytesByRefUnchecked();
-            WriteSmallWordToSlot(ref slot, EvmStack.IsSlotZero(ref slot) ? 1UL : 0UL);
+            EvmStack.WriteSmallWordToSlot(ref slot, EvmStack.IsSlotZero(ref slot) ? 1UL : 0UL);
             if (TTracingInst.IsActive) stack.ReportPushWord(ref slot);
             return EvmExceptionType.None;
         }
@@ -157,7 +157,7 @@ public static partial class EvmInstructions
         ref byte slot = ref stack.PeekBytesByRefUnchecked();
         // The counter already answers 256 for a zero word, so no special case is needed for it.
         ulong count = (ulong)CountLeadingZeroBitsOfLimbs(ref slot);
-        WriteSmallWordToSlot(ref slot, count);
+        EvmStack.WriteSmallWordToSlot(ref slot, count);
         if (TTracingInst.IsActive) stack.ReportPushWord(ref slot);
         return EvmExceptionType.None;
     }
@@ -186,20 +186,16 @@ public static partial class EvmInstructions
         if (TCheckDepth.IsActive && !stack.EnsureDepth(2)) return EvmExceptionType.StackUnderflow;
         ref byte topRef = ref stack.Pop1Peek32BytesUnchecked();
 
-        ref ulong result = ref As<byte, ulong>(ref topRef);
-        ref ulong position = ref Add(ref result, EvmStack.WordSize / sizeof(ulong));
+        ref ulong position = ref As<byte, ulong>(ref Add(ref topRef, EvmStack.WordSize));
         // Limb layout: the index is limb 0, and big-endian byte `index` is slot byte `31 - index`.
-        // The limb is ranged unsigned: read as signed, any index with bit 63 set would pass the check
-        // as a negative offset and address outside the value slot.
-        ulong index = position;
-        byte selected = (Add(ref position, 1) | Add(ref position, 2) | Add(ref position, 3)) == 0
-            && index < EvmStack.WordSize
-            ? Add(ref topRef, EvmStack.WordSize - 1 - (nint)index)
-            : (byte)0;
-        result = selected;
-        Add(ref result, 1) = 0;
-        Add(ref result, 2) = 0;
-        Add(ref result, 3) = 0;
+        // Test all 256 bits unsigned so any index >= 32 (including bit 63 set) yields zero.
+        bool inRange = Vector256.IsHardwareAccelerated
+            ? (Vector256.LoadUnsafe(ref position) & ~Vector256.CreateScalar(31UL)) == Vector256<ulong>.Zero
+            : ((position >> 5) | Add(ref position, 1) | Add(ref position, 2) | Add(ref position, 3)) == 0;
+        ulong selected = inRange
+            ? Add(ref topRef, EvmStack.WordSize - 1 - (nint)position)
+            : 0UL;
+        EvmStack.WriteSmallWordToSlot(ref topRef, selected);
 
         if (TTracingInst.IsActive) stack.ReportPushWord(ref topRef);
         return EvmExceptionType.None;
@@ -231,45 +227,78 @@ public static partial class EvmInstructions
         if (TCheckDepth.IsActive && !stack.EnsureDepth(2)) return EvmExceptionType.StackUnderflow;
         ref byte bytesRef = ref stack.Pop1Peek32BytesUnchecked();
 
-        // Only an index below 32 extends anything, so test the index where it lies. Decoding it as
-        // a 256-bit value reverses 32 bytes to reach one, and the word has to go to the frame and
-        // come back to be read as scalars.
         // Limb layout: the index is limb 0; big-endian byte `31 - index` is slot byte `index`, which
-        // carries the sign, and every byte above it takes the fill.
+        // carries the sign, and every byte above it takes the fill. Position 31 shifts by 0 and leaves
+        // no limb above limb 3, so testing <= 31 with a power-of-two mask preserves the word unchanged.
         ref ulong index = ref As<byte, ulong>(ref Add(ref bytesRef, EvmStack.WordSize));
-        // Ranged unsigned for the same reason as BYTE above.
-        ulong position = index;
-        if ((Add(ref index, 1) | Add(ref index, 2) | Add(ref index, 3)) != 0 || position >= EvmStack.WordSize - 1)
+        bool inRange = Vector256.IsHardwareAccelerated
+            ? (Vector256.LoadUnsafe(ref index) & ~Vector256.CreateScalar(31UL)) == Vector256<ulong>.Zero
+            : ((index >> 5) | Add(ref index, 1) | Add(ref index, 2) | Add(ref index, 3)) == 0;
+        if (!inRange)
         {
-            // Nothing to do: an index past the word extends nothing, and the last byte in it has no
-            // byte above to fill, so extending from there leaves the value as it is.
             if (TTracingInst.IsActive) stack.ReportPushWord(ref bytesRef);
             return EvmExceptionType.None;
         }
-        // The sign byte is read out of its limb, and the limb is extended in place with an
-        // arithmetic shift down and up: no byte load, no mask. The limbs above it take the fill.
-        ref ulong word = ref As<byte, ulong>(ref bytesRef);
-        int wordIndex = (int)(position >> 3);
-        int keep = (int)(position & (sizeof(ulong) - 1)) * 8 + 8;
-        ref ulong partialWord = ref Add(ref word, wordIndex);
-        long extended = ((long)partialWord << (64 - keep)) >> (64 - keep);
-        partialWord = (ulong)extended;
-        ulong fillWord = (ulong)(extended >> 63);
-        switch (wordIndex)
+
+        ulong position = index;
+        if (!Vector128.IsHardwareAccelerated && position == EvmStack.WordSize - 1)
         {
-            case 0:
-                Add(ref word, 1) = fillWord;
-                Add(ref word, 2) = fillWord;
-                Add(ref word, 3) = fillWord;
-                break;
-            case 1:
-                Add(ref word, 2) = fillWord;
-                Add(ref word, 3) = fillWord;
-                break;
-            case 2:
-                Add(ref word, 3) = fillWord;
-                break;
+            if (TTracingInst.IsActive) stack.ReportPushWord(ref bytesRef);
+            return EvmExceptionType.None;
         }
+
+        long limbIndex = (long)(position >> 3);
+        ref byte limb = ref Add(ref bytesRef, (nint)(position & ~(sizeof(ulong) - 1UL)));
+        int shift = (int)(~position & (sizeof(ulong) - 1UL)) << 3;
+        long extended = (ReadUnaligned<long>(ref limb) << shift) >> shift;
+        long fill = extended >> 63;
+
+        if (Vector256.IsHardwareAccelerated)
+        {
+            Vector256<long> orig = Vector256.LoadUnsafe(ref As<byte, long>(ref bytesRef));
+            Vector256<long> idx = Vector256.Create(limbIndex);
+            Vector256<long> lanes = Vector256.Create(0L, 1L, 2L, 3L);
+            Vector256<long> res = Vector256.ConditionalSelect(
+                Vector256.Equals(lanes, idx),
+                Vector256.Create(extended),
+                Vector256.ConditionalSelect(Vector256.GreaterThan(lanes, idx), Vector256.Create(fill), orig));
+            res.AsByte().StoreUnsafe(ref bytesRef);
+        }
+        else if (Vector128.IsHardwareAccelerated)
+        {
+            ref long word = ref As<byte, long>(ref bytesRef);
+            Vector128<long> idx = Vector128.Create(limbIndex);
+            Vector128<long> extVec = Vector128.Create(extended);
+            Vector128<long> fillVec = Vector128.Create(fill);
+            Vector128<long> loLanes = Vector128.Create(0L, 1L);
+            Vector128<long> hiLanes = Vector128.Create(2L, 3L);
+            Vector128<long> lo = Vector128.ConditionalSelect(
+                Vector128.Equals(loLanes, idx),
+                extVec,
+                Vector128.ConditionalSelect(Vector128.GreaterThan(loLanes, idx), fillVec, Vector128.LoadUnsafe(ref word)));
+            Vector128<long> hi = Vector128.ConditionalSelect(
+                Vector128.Equals(hiLanes, idx),
+                extVec,
+                Vector128.ConditionalSelect(Vector128.GreaterThan(hiLanes, idx), fillVec, Vector128.LoadUnsafe(ref word, 2)));
+            lo.AsByte().StoreUnsafe(ref bytesRef);
+            hi.AsByte().StoreUnsafe(ref bytesRef, 16);
+        }
+        else
+        {
+            WriteUnaligned(ref limb, extended);
+            ref long word = ref As<byte, long>(ref bytesRef);
+            if (position < 16)
+            {
+                if (position < 8) Add(ref word, 1) = fill;
+                Add(ref word, 2) = fill;
+                Add(ref word, 3) = fill;
+            }
+            else if (position < 24)
+            {
+                Add(ref word, 3) = fill;
+            }
+        }
+
         if (TTracingInst.IsActive) stack.ReportPushWord(ref bytesRef);
         return EvmExceptionType.None;
     }
@@ -287,14 +316,14 @@ public static partial class EvmInstructions
     internal static int CountLeadingZeroBitsOfLimbs(ref byte slot)
     {
         ref ulong limbs = ref As<byte, ulong>(ref slot);
-        // CLZ's usual operand fits limb 0, so one test for the limbs above it replaces three rungs.
-        ulong above = Add(ref limbs, 1) | Add(ref limbs, 2) | Add(ref limbs, 3);
-        if (above == 0) return limbs != 0 ? 192 + Bytes.LeadingZeroBits(limbs) : 256;
+        ulong upper = Add(ref limbs, 2) | Add(ref limbs, 3);
+        if (upper == 0)
+        {
+            ulong limb1 = Add(ref limbs, 1);
+            return limb1 != 0 ? 128 + Bytes.LeadingZeroBits(limb1) : 192 + Bytes.LeadingZeroBits(limbs);
+        }
 
-        ulong part = Add(ref limbs, 3);
-        if (part != 0) return Bytes.LeadingZeroBits(part);
-        part = Add(ref limbs, 2);
-        // One of the limbs above limb 0 is set, so limb 1 carries the count once 3 and 2 are clear.
-        return part != 0 ? 64 + Bytes.LeadingZeroBits(part) : 128 + Bytes.LeadingZeroBits(Add(ref limbs, 1));
+        ulong limb3 = Add(ref limbs, 3);
+        return limb3 == 0 ? 64 + Bytes.LeadingZeroBits(upper) : Bytes.LeadingZeroBits(limb3);
     }
 }

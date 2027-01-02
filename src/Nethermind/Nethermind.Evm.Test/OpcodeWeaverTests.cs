@@ -161,12 +161,23 @@ public class OpcodeWeaverTests
 
     /// <remarks>A build may install its own dispatch handlers over named ones, but only exact code, never a template.</remarks>
     [Test]
-    public void Opcode_weaver_accepts_build_handlers_that_are_exact_code([Values("Plain", "ValueTypeGeneric", "Generic", "Template")] string entry)
+    public void Opcode_weaver_accepts_build_handlers_that_are_exact_code(
+        [Values("Plain", "ValueTypeGeneric", "Generic", "Template")] string entry, [Values] bool blockTable)
     {
         using ModuleDefinition module = ModuleDefinition.CreateModule("Test", ModuleKind.Dll);
         (_, MethodDefinition table) = SetUpOpcodeTable(module, ["BadInstructionOpcode"], nestedDispatch: true);
         module.Types.Add(new TypeDefinition("Nethermind.Evm", "Instruction", TypeAttributes.Class, module.TypeSystem.Object));
-        TypeDefinition dispatch = module.GetType("Nethermind.Evm.VirtualMachine`1").NestedTypes[0];
+        TypeDefinition vm = table.DeclaringType;
+        TypeDefinition dispatch = vm.NestedTypes[0];
+        if (blockTable)
+        {
+            TypeDefinition owner = new("", "OpcodeTable", TypeAttributes.NestedPrivate | TypeAttributes.Class, module.TypeSystem.Object);
+            vm.NestedTypes.Add(owner);
+            MethodDefinition blocks = new("CreateBlockHandlers", MethodAttributes.Static, module.TypeSystem.Void);
+            owner.Methods.Add(blocks);
+            blocks.Body.Instructions.Add(CilInstruction.Create(OpCodes.Call, table));
+            table = blocks;
+        }
         MethodReference target = dispatch.Methods[0];
         if (entry != "Template")
         {
@@ -288,10 +299,11 @@ public class OpcodeWeaverTests
     }
 
     [Test]
-    public void Guest_dispatch_marker_becomes_a_direct_tail_call([Values("Direct", "Branch", "Debug")] string epilogue)
+    public void Tail_dispatch_marker_becomes_a_direct_tail_call(
+        [Values(5, 8)] int parameterCount, [Values("Direct", "Branch", "Debug")] string epilogue)
     {
         using ModuleDefinition module = ModuleDefinition.CreateModule("Test", ModuleKind.Dll);
-        (MethodDefinition marker, MethodDefinition caller, CilInstruction call) = SetUpGuestDispatch(module);
+        (MethodDefinition marker, MethodDefinition caller, CilInstruction call) = SetUpTailDispatch(module, parameterCount);
         ILProcessor il = caller.Body.GetILProcessor();
         if (epilogue == "Branch") il.InsertAfter(call, il.Create(OpCodes.Br_S, call.Next));
         if (epilogue == "Debug")
@@ -306,8 +318,48 @@ public class OpcodeWeaverTests
         CilInstruction branch = il.Create(OpCodes.Br, caller.Body.Instructions[0]);
         il.InsertBefore(caller.Body.Instructions[0], branch);
 
-        GuestDispatchRewriter.Rewrite(marker.DeclaringType);
+        TailDispatchRewriter.Rewrite(marker.DeclaringType);
 
+        Assert.That(caller.DeclaringType.Methods, Does.Not.Contain(marker));
+        AssertTailDispatch(caller, call);
+    }
+
+    [Test]
+    public void Basic_block_handlers_tail_call_their_successors_in_the_woven_assembly()
+    {
+        using ModuleDefinition module = ModuleDefinition.ReadModule(typeof(VirtualMachine<>).Assembly.Location);
+        TypeDefinition vm = module.GetType("Nethermind.Evm.VirtualMachine`1");
+        TypeDefinition dispatch = vm.NestedTypes.Single(t => t.Name == "RawCalliHelper");
+        MethodDefinition factory = vm.NestedTypes.Single(t => t.Name == "OpcodeTable").Methods.Single(m => m.Name == "CreateBlockHandlers");
+        string[] handlers = factory.Body.Instructions.Where(i => i.OpCode == OpCodes.Ldftn)
+            .Select(i => ((MethodReference)i.Operand).Name).Distinct().ToArray();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(dispatch.Methods.Select(m => m.Name), Does.Not.Contain("TailDispatch"));
+            Assert.That(handlers, Does.Contain("DecodeBlock"));
+            foreach (string name in handlers)
+            {
+                MethodDefinition handler = dispatch.Methods.Single(m => m.Name == name);
+                CilInstruction[] calls = handler.Body.Instructions.Where(i => i.OpCode == OpCodes.Calli).ToArray();
+                Assert.That(handler.Parameters, Has.Count.EqualTo(5), name);
+                Assert.That(calls, Has.Length.GreaterThanOrEqualTo(name == "DecodeBlock" ? 1 : 2), name);
+                foreach (CilInstruction call in calls) AssertTailDispatch(handler, call.Previous);
+            }
+            foreach (MethodDefinition method in dispatch.Methods.Where(m => m.HasBody && m.Name is not ("ExecuteOpcode" or "ExecuteJumpIfOpcode")))
+            {
+                foreach (CilInstruction tail in method.Body.Instructions.Where(i => i.OpCode == OpCodes.Tail && i.Next?.OpCode == OpCodes.Call))
+                {
+                    MethodReference directTarget = (MethodReference)tail.Next.Operand;
+                    Assert.That(directTarget.Name, Is.Not.EqualTo("ExecuteOpcode").And.Not.EqualTo("ExecuteJumpIfOpcode"), method.Name);
+                    Assert.That(tail.Next.Next.OpCode, Is.EqualTo(OpCodes.Ret), method.Name);
+                }
+            }
+        }
+    }
+
+    private static void AssertTailDispatch(MethodDefinition caller, CilInstruction call)
+    {
         using (Assert.EnterMultipleScope())
         {
             Assert.That(call.OpCode, Is.EqualTo(OpCodes.Tail));
@@ -320,19 +372,18 @@ public class OpcodeWeaverTests
             Assert.That(signature.Parameters.Count, Is.EqualTo(caller.Parameters.Count));
             for (int i = 0; i < caller.Parameters.Count; i++)
                 Assert.That(signature.Parameters[i].ParameterType.FullName, Is.EqualTo(caller.Parameters[i].ParameterType.FullName));
-            Assert.That(caller.DeclaringType.Methods, Does.Not.Contain(marker));
         }
     }
 
     /// <remarks>
-    /// Each rewrite grows its call site by three bytes, so a short branch over three sites that reaches its target
-    /// with a few bytes to spare no longer does once they are rewritten, and must not be written with a wrapped offset.
+    /// Each rewrite grows its call site by three bytes. A branch at the limit of its short form must still
+    /// reach the same target after the calls are rewritten.
     /// </remarks>
     [Test]
-    public void Guest_dispatch_keeps_short_branches_over_rewritten_calls_on_their_targets()
+    public void Tail_dispatch_keeps_short_branches_over_rewritten_calls_on_their_targets([Values(5, 8)] int parameterCount)
     {
         using ModuleDefinition module = ModuleDefinition.CreateModule("Test", ModuleKind.Dll);
-        (MethodDefinition marker, MethodDefinition caller, _) = SetUpGuestDispatch(module);
+        (MethodDefinition marker, MethodDefinition caller, _) = SetUpTailDispatch(module, parameterCount);
         ILProcessor il = caller.Body.GetILProcessor();
         CilInstruction[] site = caller.Body.Instructions.ToArray();
         const int sites = 4;
@@ -342,10 +393,12 @@ public class OpcodeWeaverTests
                 il.Append(instruction.Operand is null ? il.Create(instruction.OpCode) : CloneWithOperand(il, instruction));
         }
         CilInstruction target = caller.Body.Instructions[(sites - 1) * site.Length];
+        int distance = (sites - 1) * site.Sum(instruction => instruction.GetSize());
+        for (int i = distance; i < sbyte.MaxValue; i++) il.InsertBefore(target, il.Create(OpCodes.Nop));
         il.InsertBefore(caller.Body.Instructions[0], il.Create(OpCodes.Br_S, target));
         int targetIndex = caller.Body.Instructions.IndexOf(target);
 
-        GuestDispatchRewriter.Rewrite(marker.DeclaringType);
+        TailDispatchRewriter.Rewrite(marker.DeclaringType);
         using ModuleDefinition roundTripped = WriteAndRead(module);
         MethodDefinition written = roundTripped.GetType(caller.DeclaringType.FullName).Methods.Single(m => m.Name == caller.Name);
 
@@ -353,17 +406,69 @@ public class OpcodeWeaverTests
     }
 
     [Test]
-    public void Guest_dispatch_rejects_unsupported_marker_uses(
+    public void Host_fallback_preserves_exact_target_and_rejects_work_after_the_call(
+        [Values("ExecuteOpcode", "ExecuteJumpIfOpcode", "ExecuteSelectorChain", "ReadPaddedInput", "FailCheckedOpcode", "ExecuteKeccakMemoMiss", "ImmediateKeccakMiss", "ExecuteWidePowerOfTwo")] string name,
+        [Values] bool tailPosition)
+    {
+        using ModuleDefinition module = ModuleDefinition.CreateModule("Test", ModuleKind.Dll);
+        (MethodDefinition marker, MethodDefinition caller, _) = SetUpTailDispatch(module, 5);
+        MethodDefinition template = marker.DeclaringType.Methods.Single(m => m.Name == "ExecuteOpcode");
+        if (name != template.Name)
+        {
+            template = new MethodCloner(template, _ => { }).Clone(name);
+            marker.DeclaringType.Methods.Add(template);
+        }
+        template.GenericParameters.Add(new GenericParameter("T", template));
+        GenericInstanceMethod target = new(template) { GenericArguments = { module.TypeSystem.Int32 } };
+
+        ILProcessor il = caller.Body.GetILProcessor();
+        CilInstruction first = caller.Body.Instructions[0];
+        foreach (ParameterDefinition parameter in caller.Parameters)
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg, parameter));
+        CilInstruction call = il.Create(OpCodes.Call, target);
+        il.InsertBefore(first, call);
+        if (!tailPosition) il.InsertBefore(first, il.Create(OpCodes.Neg));
+        il.InsertBefore(first, il.Create(OpCodes.Ret));
+
+        if (!tailPosition)
+        {
+            Assert.That(() => TailDispatchRewriter.Rewrite(marker.DeclaringType), Throws.TypeOf<WeavingException>());
+            return;
+        }
+
+        TailDispatchRewriter.Rewrite(marker.DeclaringType);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(call.OpCode, Is.EqualTo(OpCodes.Tail));
+            Assert.That(call.Next.OpCode, Is.EqualTo(OpCodes.Call));
+            Assert.That(call.Next.Operand, Is.SameAs(target));
+            Assert.That(call.Next.Next.OpCode, Is.EqualTo(OpCodes.Ret));
+        }
+    }
+
+    [Test]
+    public void Tail_dispatch_rejects_unsupported_parameter_counts([Values(4, 6, 7)] int parameterCount)
+    {
+        using ModuleDefinition module = ModuleDefinition.CreateModule("Test", ModuleKind.Dll);
+        (MethodDefinition marker, _, _) = SetUpTailDispatch(module, parameterCount);
+
+        Assert.That(() => TailDispatchRewriter.Rewrite(marker.DeclaringType), Throws.TypeOf<WeavingException>());
+    }
+
+    [Test]
+    public void Tail_dispatch_rejects_unsupported_marker_uses(
+        [Values(5, 8)] int parameterCount,
         [Values("Signature", "Target", "Generic", "Instance", "Pointer", "Result", "WrongLocal", "Exception", "Outside", "Unused")] string invalid)
     {
         using ModuleDefinition module = ModuleDefinition.CreateModule("Test", ModuleKind.Dll);
-        (MethodDefinition marker, MethodDefinition caller, CilInstruction call) = SetUpGuestDispatch(module);
+        (MethodDefinition marker, MethodDefinition caller, CilInstruction call) = SetUpTailDispatch(module, parameterCount);
         TypeDefinition dispatch = marker.DeclaringType;
         ILProcessor il = caller.Body.GetILProcessor();
         switch (invalid)
         {
             case "Signature": marker.Parameters[0].ParameterType = module.TypeSystem.Int32; break;
-            case "Target": marker.Parameters[8].ParameterType = module.TypeSystem.Int64; break;
+            case "Target": marker.Parameters[parameterCount].ParameterType = module.TypeSystem.Int64; break;
             case "Generic": marker.GenericParameters.Add(new GenericParameter("T", marker)); break;
             case "Instance": marker.HasThis = true; break;
             case "Pointer": call.OpCode = OpCodes.Ldftn; break;
@@ -384,7 +489,7 @@ public class OpcodeWeaverTests
             case "Unused": il.Remove(call); break;
         }
 
-        Assert.That(() => GuestDispatchRewriter.Rewrite(dispatch), Throws.TypeOf<WeavingException>());
+        Assert.That(() => TailDispatchRewriter.Rewrite(dispatch), Throws.TypeOf<WeavingException>());
     }
 
     private static CilInstruction CloneWithOperand(ILProcessor il, CilInstruction instruction) => instruction.Operand switch
@@ -402,7 +507,7 @@ public class OpcodeWeaverTests
         return ModuleDefinition.ReadModule(stream);
     }
 
-    private static (MethodDefinition Marker, MethodDefinition Caller, CilInstruction Call) SetUpGuestDispatch(ModuleDefinition module)
+    private static (MethodDefinition Marker, MethodDefinition Caller, CilInstruction Call) SetUpTailDispatch(ModuleDefinition module, int parameterCount)
     {
         MethodDefinition template = CreateWeaverMethod(module, "ExecuteOpcode");
         template.ReturnType = module.TypeSystem.Int32;
@@ -414,7 +519,7 @@ public class OpcodeWeaverTests
         MethodDefinition caller = new("ExecuteBuildHandler", MethodAttributes.Static, template.ReturnType);
         template.DeclaringType.Methods.Add(marker);
         template.DeclaringType.Methods.Add(caller);
-        foreach (TypeReference argument in arguments)
+        foreach (TypeReference argument in arguments.Take(parameterCount))
         {
             template.Parameters.Add(new ParameterDefinition(argument));
             marker.Parameters.Add(new ParameterDefinition(argument));

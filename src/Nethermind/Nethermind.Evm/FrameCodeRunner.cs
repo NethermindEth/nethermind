@@ -32,7 +32,8 @@ namespace Nethermind.Evm;
 /// machines and threads.
 /// </para>
 /// <para>
-/// Register a runner only through an <c>IReadOnlyQueryModule</c>, which scopes it to the read-only query environments.
+/// Register plugin runners only through an <c>IReadOnlyQueryModule</c>, which scopes them to the read-only query environments.
+/// The built-in basic block runner can also be enabled in the main processing and block production scopes.
 /// The machine takes a runner wherever the container can resolve one, so a runner registered in any other module is
 /// attached to block processing, prewarming and block validation as well. Only <see cref="VirtualMachine{TGasPolicy}"/>,
 /// <see cref="EthereumVirtualMachine"/> and <see cref="VirtualMachine"/> accept a runner; a subclass that does not pass

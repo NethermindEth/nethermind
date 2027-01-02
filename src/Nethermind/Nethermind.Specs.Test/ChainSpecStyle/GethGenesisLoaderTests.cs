@@ -468,11 +468,14 @@ public class GethGenesisLoaderTests
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"cancunTime\": 10, \"pragueTime\": 10, \"osakaTime\": 10", null)]
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, \"byzantiumBlock\": 0, \"constantinopleBlock\": 0, \"petersburgBlock\": 0, \"istanbulBlock\": 0, \"berlinBlock\": 100, \"londonBlock\": 100, \"shanghaiTime\": 5", null)]
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"amsterdamTime\": 20, \"eip8141PrototypeTime\": 10", null)]
-    [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"eip8483PrototypeTime\": 10", "Cancun (EIP-4844) not enabled, but EIP-8483 enabled at timestamp 10")]
-    [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"cancunTime\": 20, \"eip8483PrototypeTime\": 10", "Cancun (EIP-4844) enabled at timestamp 20, but EIP-8483 enabled at timestamp 10")]
-    [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, \"byzantiumBlock\": 0, \"constantinopleBlock\": 0, \"petersburgBlock\": 0, \"istanbulBlock\": 0, \"berlinBlock\": 0, \"londonBlock\": 0, \"shanghaiTime\": 20, \"cancunTime\": 20, \"eip8483PrototypeTime\": 10", "Shanghai (EIP-3855) enabled at timestamp 20, but EIP-8483 enabled at timestamp 10")]
-    [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"cancunTime\": 10, \"eip8483PrototypeTime\": 10", null)]
+    [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"cancunTime\": 20, \"bogotaTime\": 10", "cancunTime enabled at timestamp 20, but bogotaTime enabled at timestamp 10")]
+    [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, \"byzantiumBlock\": 0, \"constantinopleBlock\": 0, \"petersburgBlock\": 0, \"istanbulBlock\": 0, \"berlinBlock\": 0, \"londonBlock\": 0, \"shanghaiTime\": 20, \"cancunTime\": 20, \"bogotaTime\": 10", "cancunTime enabled at timestamp 20, but bogotaTime enabled at timestamp 10")]
+    [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"cancunTime\": 10, \"bogotaTime\": 10", null)]
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"bpo2Time\": 20, \"amsterdamTime\": 10", "bpo2Time enabled at timestamp 20, but amsterdamTime enabled at timestamp 10")]
+    [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"bogotaTime\": 10", "Cancun (EIP-4844) not enabled, but EIP-8483 enabled at timestamp 10")]
+    [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"cancunTime\": 0, \"amsterdamTime\": 20, \"bogotaTime\": 10", "amsterdamTime enabled at timestamp 20, but bogotaTime enabled at timestamp 10")]
+    [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"cancunTime\": 0, \"amsterdamTime\": 10, \"bogotaTime\": 10", null)]
+    [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"cancunTime\": 0, \"amsterdamTime\": 10, \"bogotaTime\": 20", null)]
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"amsterdamTime\": 0, \"eip7805PrototypeTime\": 10, \"bpo3Time\": 20", null)]
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"amsterdamTime\": 20, \"eip7805PrototypeTime\": 10", "eip7805PrototypeTime enabled at timestamp 10, but amsterdamTime enabled at timestamp 20")]
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"eip7805PrototypeTime\": 10", "eip7805PrototypeTime enabled, but amsterdamTime is not enabled")]
@@ -486,6 +489,11 @@ public class GethGenesisLoaderTests
             ? Throws.Nothing
             : Throws.InstanceOf<InvalidDataException>().With.Message.Contains($"Unsupported fork ordering: {expectedError}"));
     }
+
+    [Test]
+    public void Rejects_retired_eip8483_prototype_time([Values("\"eip8483PrototypeTime\": 0", "\"bogotaTime\": 10, \"EIP8483PrototypeTime\": 10")] string config) =>
+        Assert.That(() => LoadStandardGethGenesis(configExtra: config),
+            Throws.InstanceOf<InvalidDataException>().With.Message.Contains("eip8483PrototypeTime is no longer supported, use bogotaTime; if both are set, check which timestamp is correct"));
 
     private static readonly string[] RequiredForks =
     [
@@ -587,7 +595,7 @@ public class GethGenesisLoaderTests
         Address builderContract = new("0x2000000000000000000000000000000000008483");
         string addresses = configured ? $", \"eip8483ValidatorContractAddress\": \"{validatorContract}\", \"eip8483BuilderContractAddress\": \"{builderContract}\"" : string.Empty;
 
-        IReleaseSpec spec = new ChainSpecBasedSpecProvider(LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"cancunTime\": 0, \"eip8483PrototypeTime\": 0{addresses}", timestamp: 0)).GenesisSpec;
+        IReleaseSpec spec = new ChainSpecBasedSpecProvider(LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"cancunTime\": 0, \"bogotaTime\": 0{addresses}", timestamp: 0)).GenesisSpec;
 
         using (Assert.EnterMultipleScope())
         {
@@ -635,8 +643,7 @@ public class GethGenesisLoaderTests
     [TestCase("eip8141PrototypeTime", false, true)]
     public void Genesis_fork_label_picks_one_of_the_two_amsterdam_successors(string label, bool eip7805, bool eip8141)
     {
-        string amsterdam = eip7805 || eip8141 ? ", \"cancunTime\": 15, \"amsterdamTime\": 15" : string.Empty;
-        ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}{amsterdam}, \"{label}\": 15");
+        ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"cancunTime\": 15, \"amsterdamTime\": 15, \"{label}\": 15");
 
         using (Assert.EnterMultipleScope())
         {
@@ -1383,10 +1390,10 @@ public class GethGenesisLoaderTests
             string.Join("\n", mismatches));
     }
 
-    // Each label turns on a request EIP: Prague through EIP-6110/7002/7251, EIP-8483 itself, and EIP-8282 with Amsterdam.
+    // Each label turns on a request EIP: Prague through EIP-6110/7002/7251, Bogota/EIP-8483 itself, and EIP-8282 with Amsterdam.
     [Test]
     public void Genesis_requests_hash_follows_request_activation(
-        [Values("pragueTime", "eip8483PrototypeTime", "amsterdamTime")] string label,
+        [Values("pragueTime", "bogotaTime", "amsterdamTime")] string label,
         [Values(0UL, 1UL)] ulong transitionTimestamp)
     {
         ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"cancunTime\": 0, \"{label}\": {transitionTimestamp}", timestamp: 0);
@@ -1425,19 +1432,29 @@ public class GethGenesisLoaderTests
     }
 
     [Test]
-    public void BogotaTime_schedules_a_timestamp_without_enabling_Eip7805()
+    public void BogotaTime_schedules_pq_registration_requests_without_enabling_Eip7805()
     {
-        ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"bogotaTime\": 26, \"terminalTotalDifficulty\": \"0x0\"");
+        ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"cancunTime\": 0, \"amsterdamTime\": 10, \"bogotaTime\": 26, \"terminalTotalDifficulty\": \"0x0\"");
         ChainSpecBasedSpecProvider provider = new(chainSpec);
+        IReleaseSpec before = provider.GetSpec(new ForkActivation(0, 25));
+        IReleaseSpec bogota = provider.GetSpec(new ForkActivation(0, 26));
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(chainSpec.Parameters.BogotaTransitionTimestamp, Is.EqualTo(26));
+            Assert.That(chainSpec.Parameters.Eip8483TransitionTimestamp, Is.EqualTo(26));
             Assert.That(chainSpec.BogotaTimestamp, Is.EqualTo(26));
+            Assert.That(chainSpec.Parameters.Eip7805TransitionTimestamp, Is.Null);
+            Assert.That(chainSpec.Parameters.Eip8141TransitionTimestamp, Is.Null);
             Assert.That(provider.TransitionActivations, Does.Contain(new ForkActivation(0, 26)));
             Assert.That(provider.TransitionActivations.Count(static activation => activation.Timestamp == 26), Is.EqualTo(1));
-            Assert.That(provider.GetSpec(new ForkActivation(0, 26)).IsEip7805Enabled, Is.False);
-            Assert.That(provider.GetSpec(new ForkActivation(0, 26)).Name, Is.EqualTo("Bogota"));
+            Assert.That(before.IsEip8483Enabled, Is.False);
+            Assert.That(before.Name, Is.EqualTo("Amsterdam"));
+            Assert.That(bogota.IsEip8483Enabled, Is.True);
+            Assert.That(bogota.Eip8483ValidatorContractAddress, Is.EqualTo(Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress));
+            Assert.That(bogota.Eip8483BuilderContractAddress, Is.EqualTo(Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress));
+            Assert.That(bogota.IsEip7805Enabled, Is.False);
+            Assert.That(bogota.Name, Is.EqualTo("Bogota"));
         }
     }
 

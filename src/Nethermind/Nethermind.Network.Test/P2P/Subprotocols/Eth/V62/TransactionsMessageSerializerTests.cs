@@ -270,6 +270,30 @@ public class TransactionsMessageSerializerTests
         }
     }
 
+    [Test]
+    public void Only_the_frame_gate_defers_hashes_of_supported_frames()
+    {
+        Transaction frame = FrameTxTestFrames.FrameTx(FrameTxTestFrames.SelfVerify(), FrameTxTestFrames.Execution());
+        FrameTxHash.SetHashes(frame);
+        byte[] encoded = EncodeAsSequence(MempoolTxDecoder.Instance.Encode(frame));
+        TransactionsMessageSerializer serializer = new();
+
+        using (TransactionsMessageSerializer.SkipUnsupportedFrameTransactions(new FrameGate(isSupported: true)))
+        using (TransactionsMessage gated = serializer.Deserialize(encoded))
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(gated.Transactions.Single().Hash, Is.Null);
+            Assert.That(gated.Transactions.Single().Transaction.FullHash, Is.Null);
+        }
+
+        using TransactionsMessage direct = serializer.Deserialize(encoded);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(direct.Transactions.Single().Hash, Is.EqualTo(frame.Hash));
+            Assert.That(direct.Transactions.Single().Transaction.FullHash, Is.EqualTo(frame.FullHash));
+        }
+    }
+
     [TestCaseSource(nameof(UndecodableFrameItemCases))]
     public void Skips_an_unsupported_frame_item_instead_of_decoding_it(byte[] frameItem)
     {
