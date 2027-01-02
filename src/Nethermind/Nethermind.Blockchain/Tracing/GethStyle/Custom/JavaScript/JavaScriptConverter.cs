@@ -38,13 +38,13 @@ public static class JavaScriptConverter
         return bytes;
     }
 
-    public static byte[] ToWord(this object input) => input switch
+    public static byte[] ToWord(this object input)
     {
-        string hexString => Bytes.FromHexString(hexString, EvmPooledMemory.WordSize),
-        _ => ListToWord(input)
-    };
-
-    private static byte[] ListToWord(object input) => input.ToBytes().PadLeft(EvmPooledMemory.WordSize);
+        byte[] bytes = input.ToBytes();
+        return bytes.Length > EvmPooledMemory.WordSize
+            ? bytes[^EvmPooledMemory.WordSize..]
+            : bytes.PadLeft(EvmPooledMemory.WordSize);
+    }
 
     public static Address ToAddress(this object address) => address switch
     {
