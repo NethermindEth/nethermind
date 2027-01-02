@@ -154,8 +154,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             Bind(Operation.SwapSwapPop, &RawCalliHelper.ShuffleSwaps<EvmInstructions.Op2, EvmInstructions.Op1>);
             Bind(Operation.SwapSwapPop2, &RawCalliHelper.ShuffleSwaps<EvmInstructions.Op2, EvmInstructions.Op2>);
             Bind(Operation.SwapSwapPop3, &RawCalliHelper.ShuffleSwaps<EvmInstructions.Op2, EvmInstructions.Op3>);
-            Bind(Operation.PushShl, &RawCalliHelper.FastShift<OnFlag>);
-            Bind(Operation.PushShr, &RawCalliHelper.FastShift<OffFlag>);
+            Bind(Operation.PushShift, &RawCalliHelper.FastShift);
             Bind(Operation.Push2Jump, &RawCalliHelper.ImmediateJump<EvmInstructions.Op2, OffFlag>);
             Bind(Operation.Push2JumpIf, &RawCalliHelper.ImmediateJump<EvmInstructions.Op2, OnFlag>);
             Bind(Operation.Push2, &RawCalliHelper.Push2);

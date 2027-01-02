@@ -50,6 +50,7 @@ namespace Nethermind.Core
         public const ulong LogData = 8;
         public const ulong Sha3 = 30;
         public const ulong Sha3Word = 6;
+        public const ulong KeccakF1600 = 60;
         public const ulong BlockHash = 20;
         public const ulong SelfDestruct = 0;
         public const ulong SelfDestructEip150 = 5000;

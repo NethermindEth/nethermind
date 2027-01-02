@@ -86,8 +86,7 @@ internal class BasicBlockProgramTests
         [Op.LiteralDup160] = "73" + new string('f', 40) + "8116",
         [Op.Literal64] = "67ffffffffffffffff16",
         [Op.PushAdd] = "60ff01",
-        [Op.PushShl] = "60051b",
-        [Op.PushShr] = "60ff1c",
+        [Op.PushShift] = "60051b",
         [Op.PushDupAdd] = "60ff8f01",
         [Op.DupAdd] = "8001",
         [Op.DupDupAdd] = "808101",
@@ -307,6 +306,8 @@ internal class BasicBlockProgramTests
     [TestCase("600060409020", Op.Ordinary)]
     [TestCase("60309020", Op.Ordinary)]
     [TestCase("60305f20", Op.Ordinary)]
+    [TestCase("60051b", Op.PushShift)]
+    [TestCase("60ff1c", Op.PushShift)]
     [TestCase("73ffffffffffffffffffffffffffffffffffffffff8f16", Op.LiteralDup160)]
     [TestCase("73ffffffffffffffffffffffffffffffffffffffff8016", Op.Ordinary)]
     public void Dedicated_jumps_capped_pops_and_new_fusions_decode_expected_shapes(string hex, Op expected) =>

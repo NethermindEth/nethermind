@@ -271,9 +271,11 @@ public class JavaScriptTracerWorkerChannelTests
         Assert.That(Encoding.UTF8.GetString(response.Read(Message.Result, 64)), Is.EqualTo("[1,32,0,0]"));
     }
 
-    [TestCase(false, "opcode 0xa5 not defined")]
-    [TestCase(true, "VOUCH")]
-    public void Worker_names_an_opcode_as_the_traced_fork_does(bool eip8565, string expected)
+    [TestCase(Instruction.VOUCH, false, "opcode 0xa5 not defined")]
+    [TestCase(Instruction.VOUCH, true, "VOUCH")]
+    [TestCase(Instruction.KECCAKF1600, false, "opcode 0x21 not defined")]
+    [TestCase(Instruction.KECCAKF1600, true, "KECCAKF1600")]
+    public void Worker_names_an_opcode_as_the_traced_fork_does(Instruction instruction, bool enabled, string expected)
     {
         using MemoryStream input = new();
         using MemoryStream output = new();
@@ -282,7 +284,7 @@ public class JavaScriptTracerWorkerChannelTests
             { step: function (log) { this.name = log.op.toString(); }, fault: function () {}, result: function () { return this.name; } }
             """u8);
         request.Write(Message.BeginTransaction, [1]);
-        Log log = new() { op = Log.Opcode.Of(Instruction.VOUCH, eip8565) };
+        Log log = new() { op = Log.Opcode.Of(instruction, enabled, enabled) };
         using (MemoryStream payload = new())
         using (BinaryWriter writer = new(payload))
         {

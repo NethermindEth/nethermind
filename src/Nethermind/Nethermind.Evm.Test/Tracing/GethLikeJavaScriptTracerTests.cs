@@ -1176,9 +1176,11 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
     [TestCase((Instruction)0x0f, "opcode 0xf not defined")]
     [TestCase(Instruction.VOUCH, "opcode 0xa5 not defined")]
     [TestCase(Instruction.VOUCH, "VOUCH", true)]
-    public void Log_opcode_to_string_uses_geth_names(Instruction instruction, string expected, bool eip8565 = false)
+    [TestCase(Instruction.KECCAKF1600, "opcode 0x21 not defined")]
+    [TestCase(Instruction.KECCAKF1600, "KECCAKF1600", false, true)]
+    public void Log_opcode_to_string_uses_geth_names(Instruction instruction, string expected, bool eip8565 = false, bool eip8563 = false)
     {
-        Log.Opcode opcode = Log.Opcode.Of(instruction, eip8565);
+        Log.Opcode opcode = Log.Opcode.Of(instruction, eip8565, eip8563);
 
         Assert.That(opcode.toString(), Is.EqualTo(expected));
     }

@@ -240,6 +240,7 @@ public class ReleaseSpec : IReleaseSpec
     public IReadOnlyList<Address> Eip8253Accounts { get => IsEip8253Enabled ? field : []; set; } = [];
     public bool IsEip2780Enabled { get; set; }
     public bool IsEip5920Enabled { get; set; }
+    public bool IsEip8563Enabled { get; set; }
     public bool IsEip8360Enabled { get; set; }
     public bool IsEip3298Enabled { get; set; }
 

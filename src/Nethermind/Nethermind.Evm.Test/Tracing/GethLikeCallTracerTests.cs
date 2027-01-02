@@ -939,7 +939,7 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
 
     [Test]
     public void Invalid_opcode_action_detail_does_not_change_struct_step(
-        [Values(Instruction.INVALID, (Instruction)0x0c, (Instruction)0xe0, Instruction.VOUCH)] Instruction opcode,
+        [Values(Instruction.INVALID, (Instruction)0x0c, (Instruction)0xe0, Instruction.VOUCH, Instruction.KECCAKF1600)] Instruction opcode,
         [Values] bool child, [Values] TraceDispatch dispatch) =>
         AssertOpcodeActionDetail(opcode, MainnetSpecProvider.ShanghaiActivation, opcode switch
         {
@@ -947,6 +947,7 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
             (Instruction)0x0c => "invalid opcode: opcode 0xc not defined",
             // Geth has no name for the draft EIP-8565 VOUCH, which Shanghai does not define.
             Instruction.VOUCH => "invalid opcode: opcode 0xa5 not defined",
+            Instruction.KECCAKF1600 => "invalid opcode: opcode 0x21 not defined",
             _ => "invalid opcode: RJUMP"
         }, child, dispatch);
 

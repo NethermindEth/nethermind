@@ -57,6 +57,7 @@ namespace Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript
             // Shared per instruction so each step hands the script an existing host object rather than a new box.
             private static readonly Opcode[] All = CreateAll();
             private static readonly Opcode InactiveVouch = new(Instruction.VOUCH, InstructionNames.GetNameWhenUndefined(Instruction.VOUCH));
+            private static readonly Opcode InactiveKeccakF1600 = new(Instruction.KECCAKF1600, InstructionNames.GetNameWhenUndefined(Instruction.KECCAKF1600));
 
             private readonly string _name;
 
@@ -71,15 +72,17 @@ namespace Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript
 
             /// <summary>Whether the opcode is named as undefined because the traced fork has not enabled it.</summary>
             /// <remarks>The JavaScript tracer worker gets this with the byte, so it names the opcode as the host does.</remarks>
-            internal bool IsUndefinedOnFork => ReferenceEquals(this, InactiveVouch);
+            internal bool IsUndefinedOnFork => ReferenceEquals(this, InactiveVouch) || ReferenceEquals(this, InactiveKeccakF1600);
 
-            /// <summary>Gets the opcode as Geth names it on a fork that enables EIP-8565 or not.</summary>
+            /// <summary>Gets the opcode as Geth names it on a fork that enables EIP-8565 and EIP-8563 or not.</summary>
             /// <remarks>
             /// Geth names the opcodes it knows on every fork, such as PUSH0 before Shanghai, but has no name for the draft
-            /// EIP-8565 VOUCH, so its byte reads as undefined until a fork enables it.
+            /// EIP-8565 VOUCH and EIP-8563 KECCAKF1600, so their bytes read as undefined until a fork enables them.
             /// </remarks>
-            internal static Opcode Of(Instruction value, bool eip8565Enabled = false) =>
-                value == Instruction.VOUCH && !eip8565Enabled ? InactiveVouch : All[(byte)value];
+            internal static Opcode Of(Instruction value, bool eip8565Enabled = false, bool eip8563Enabled = false) =>
+                value == Instruction.VOUCH && !eip8565Enabled ? InactiveVouch
+                : value == Instruction.KECCAKF1600 && !eip8563Enabled ? InactiveKeccakF1600
+                : All[(byte)value];
 
             private static Opcode[] CreateAll()
             {

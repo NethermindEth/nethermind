@@ -765,6 +765,21 @@ public partial class EthRpcModuleTests
         Assert.That(JToken.Parse(serialized)["error"]?["message"]?.Value<string>(), Is.EqualTo(expected), serialized);
     }
 
+    [TestCase(true, "stack underflow (0 <=> 1)", TestName = "KECCAKF1600 stack underflow")]
+    [TestCase(false, "invalid opcode: opcode 0x21 not defined", TestName = "KECCAKF1600 before EIP-8563")]
+    public async Task Eth_call_keccakf1600_failure_is_reported_with_the_standard_text(bool eip8563Enabled, string expected)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(new OverridableReleaseSpec(Osaka.Instance) { IsEip8563Enabled = eip8563Enabled }));
+        object? transaction = JsonSerializer.Deserialize<object>(
+            $$"""{"from":"{{TestItem.AddressA}}","to":"0xc200000000000000000000000000000000000000","data":"0x01"}""");
+        object? stateOverride = JsonSerializer.Deserialize<object>(
+            """{"0xc200000000000000000000000000000000000000":{"code":"0x21"}}""");
+
+        string serialized = await ctx.Test.TestEthRpc("eth_call", transaction, "latest", stateOverride);
+
+        Assert.That(JToken.Parse(serialized)["error"]?["message"]?.Value<string>(), Is.EqualTo(expected), serialized);
+    }
+
     [Test]
     public async Task Eth_call_invalid_use_of_an_opcode_the_spec_defines_keeps_its_text()
     {
