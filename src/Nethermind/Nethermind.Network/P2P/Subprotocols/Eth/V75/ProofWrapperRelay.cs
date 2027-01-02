@@ -1194,6 +1194,22 @@ public sealed class ProofWrapperRelay : IDisposable
         return true;
     }
 
+    private bool IsAwaitingCells(ProofWrapper wrapper)
+    {
+        if (_sparseBlobPoolPeerRegistry is null) return false;
+        lock (_lock)
+        {
+            if (!_awaitingCells.ContainsKey(wrapper.Hash.ValueHash256)) return false;
+        }
+
+        foreach (Hash256 txHash in wrapper.Manifest)
+        {
+            if (_sparseBlobPoolPeerRegistry.HasRecordedTransaction(txHash.ValueHash256)) return true;
+        }
+
+        return false;
+    }
+
     private bool CoversPending(ProofWrapper wrapper)
     {
         foreach (Hash256 txHash in wrapper.Manifest)
@@ -1344,7 +1360,7 @@ public sealed class ProofWrapperRelay : IDisposable
 
         foreach (ProofWrapper wrapper in held)
         {
-            if (CoversPending(wrapper))
+            if (IsAwaitingCells(wrapper) || CoversPending(wrapper))
             {
                 _proofCache.Remember(wrapper.Deps, wrapper.StatementHash, wrapper.Proof);
                 continue;

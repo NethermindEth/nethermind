@@ -97,6 +97,44 @@ public class AggregatedTxProductionTests
     }
 
     [Test]
+    public void Production_InlineCopyOfStrippedClaim_StillRequiresAnOversizedProof()
+    {
+        FakeLeanProofVerifier verifier = new() { ProofLength = 2 * Eip8141Constants.LeanSphincsSignatureSize };
+        DependencyProofCache cache = new(verifier, LimboLogs.Instance);
+        Transaction aggregated = Covered(cache, verifier, FrameTxTestFrames.LeanSphincsTx(0, true, ((byte)0x0a, TestItem.KeccakB)));
+        Transaction raw = FrameTxTestFrames.LeanSphincsTx(1, false, ((byte)0x0a, TestItem.KeccakB));
+
+        Block produced = Produce(cache, new AggregatedTxProduction(), deadline: false, aggregated, raw);
+
+        Assert.That(produced.DependencyProof, Is.Not.Empty);
+        BlockDependencyProof.Attach(Received(produced), new AggregatedDependencyProofHandler(verifier), Spec, trusted: false);
+    }
+
+    [Test]
+    public void Production_InlineCopyOfStrippedClaims_PartialProofRequiresRebuild()
+    {
+        FakeLeanProofVerifier verifier = new();
+        DependencyProofCache cache = new(verifier, LimboLogs.Instance);
+        AggregatedTxProduction production = new();
+        (byte, Hash256)[] claims = [(0x0a, TestItem.KeccakB), (0x0e, TestItem.KeccakF)];
+        Transaction aggregated = CoveredPiecewise(cache, verifier, FrameTxTestFrames.LeanSphincsTx(0, true, claims));
+        Transaction raw = FrameTxTestFrames.LeanSphincsTx(1, false, claims);
+        using ManualResetEventSlim gate = new();
+        verifier.ProvingGates[Eip8288Dependencies.ComputeDepsHash(Eip8288Dependencies.Canonicalize(ProofWrapperCodec.AggregatedDependencies(raw)))] = gate;
+
+        try
+        {
+            Block first = Produce(cache, production, deadline: true, aggregated, raw);
+            Assert.That(production.NeedsRebuild(first.Header), Is.True);
+        }
+        finally
+        {
+            gate.Set();
+            Assert.That(() => cache.IsScheduled, Is.False.After(5000, 10));
+        }
+    }
+
+    [Test]
     public void Production_AggregatedTxNoProofCovers_MarksTheBuildForRebuild()
     {
         FakeLeanProofVerifier verifier = new();
