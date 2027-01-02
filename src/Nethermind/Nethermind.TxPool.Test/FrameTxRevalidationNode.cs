@@ -89,6 +89,7 @@ internal sealed class FrameTxRevalidationNode : IAsyncDisposable
             new TxPoolConfig { FrameTxSimulationTimeoutMs = 0, FrameTxSimulationBudgetPerHeadMs = 0 }, LimboLogs.Instance);
         _counting = new HeadChangeSimulator(_simulator);
         config ??= new TxPoolConfig();
+        config.FrameTxPaymastersEnabled = true;
         config.FrameTxMaxVerifyGas = 0;
         WidthLedger = TestFrameTxWidthLedger.For(config);
         Pool = new TxPool(

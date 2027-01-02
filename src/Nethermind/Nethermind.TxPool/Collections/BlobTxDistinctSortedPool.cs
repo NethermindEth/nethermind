@@ -280,6 +280,8 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
     private protected static BlobCellMask GetAvailableCellMask(MempoolTransaction blobTx) =>
         (blobTx.Transaction as LightTransaction)?.BlobCellMask ?? default;
 
+    /// <remarks>Cells are served only to peers (eth/72 GetCells), so a transaction <see cref="FrameTxSponsoredGossipPolicy"/>
+    /// keeps local has none.</remarks>
     public virtual bool TryGetCells(ValueHash256 hash, BlobCellMask requestedMask, out BlobCellMask availableMask, out byte[][]? cells)
     {
         ShardBlobNetworkWrapper? wrapper = null;
@@ -287,7 +289,8 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
         using (McsLock.Disposable lockRelease = Lock.Acquire())
         {
             if (TryGetMempoolTransactionNonLocked(hash, out MempoolTransaction? blobTx)
-                && blobTx.NetworkWrapper is ShardBlobNetworkWrapper currentWrapper)
+                && blobTx.NetworkWrapper is ShardBlobNetworkWrapper currentWrapper
+                && FrameTxSponsoredGossipPolicy.Instance.ShouldGossipTransaction(blobTx.Transaction))
             {
                 wrapper = currentWrapper;
                 blobVersionedHashes = blobTx.BlobVersionedHashes;

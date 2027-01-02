@@ -58,6 +58,7 @@ public class BlockProcessingModule(IInitConfig initConfig, IBlocksConfig blocksC
             .AddSingleton<IUnclesValidator, UnclesValidator>()
 
             .AddLast<ITxGossipPolicy, SpecDrivenTxGossipPolicy>()
+            .AddLast<ITxGossipPolicy, FrameTxSponsoredGossipPolicy>()
 
             // Block preprocessor steps, injected as an ordered IReadOnlyList<IBlockPreprocessorStep>.
             // Consensus plugins prepend/append their own steps via the same DSL.

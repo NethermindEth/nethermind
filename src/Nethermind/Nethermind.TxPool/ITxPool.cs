@@ -257,7 +257,8 @@ namespace Nethermind.TxPool
         /// <summary>
         /// Gets locally available cells for a pending blob transaction.
         /// </summary>
-        /// <returns><c>true</c> when the transaction exists and at least one requested cell is available.</returns>
+        /// <returns><c>true</c> when the transaction exists, <see cref="FrameTxSponsoredGossipPolicy"/> does not keep it
+        /// local, and at least one requested cell is available.</returns>
         bool TryGetBlobCells(
             Hash256 hash,
             BlobCellMask requestedMask,

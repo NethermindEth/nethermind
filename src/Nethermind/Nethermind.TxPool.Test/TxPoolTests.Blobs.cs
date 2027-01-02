@@ -7226,6 +7226,76 @@ namespace Nethermind.TxPool.Test
             }
         }
 
+        // A sponsored record persisted by a run with FrameTxPaymastersEnabled must not come back pending, or be
+        // announced, once a restart turns the flag off; a self-paying one is restored as before.
+        [Test]
+        public async Task Restart_with_paymasters_off_drops_a_restored_sponsored_blob_frame_tx()
+        {
+            static TxPoolConfig Config(bool paymasters) => new()
+            {
+                BlobsSupport = BlobsSupportMode.StorageWithReorgs,
+                PersistentBlobStorageSize = 10,
+                BlobCacheSize = 10,
+                FrameTxPaymastersEnabled = paymasters,
+            };
+            BlobTxStorage blobTxStorage = new();
+            _txPool = CreatePool(Config(true), GetBogotaSpecProvider(), txStorage: blobTxStorage);
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            EnsureSenderBalance(TestItem.AddressB, UInt256.MaxValue);
+            _stateProvider.InsertCode([0x60, 0x00], TestItem.AddressF);
+
+            MempoolTransaction sponsored = BuildBlobFrameTx(nonce: 0, blobCount: 1, withSidecar: true, paymaster: TestItem.AddressF, sender: TestItem.PrivateKeyA);
+            MempoolTransaction selfPaying = BuildBlobFrameTx(nonce: 0, blobCount: 1, withSidecar: true, sender: TestItem.PrivateKeyB);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_txPool.SubmitTx(sponsored, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+                Assert.That(_txPool.SubmitTx(selfPaying, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            }
+
+            await _txPool.DisposeAsync();
+            _paymastersAdmitted = false;
+            _txPool = CreatePool(Config(false), GetBogotaSpecProvider(), txStorage: blobTxStorage);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_txPool.TryGetPendingTransaction(sponsored.Hash!, out _), Is.False, "the sponsored record is not pending");
+                Assert.That(_txPool.GetPendingBlobTransactionsCount(), Is.EqualTo(1), "the self-paying record is");
+                Assert.That(blobTxStorage.GetAll().Select(static tx => tx.Hash), Is.EquivalentTo(new[] { selfPaying.Hash }), "the sponsored record is gone from storage too");
+            }
+        }
+
+        // eth/72 GetCells serves cells by hash, so a peer that learns a sponsored tx's hash elsewhere must still not get
+        // its blob data; a self-paying one is served as before.
+        [Test]
+        public void TryGetBlobCells_withholds_a_sponsored_blob_frame_tx([Values] bool persistent)
+        {
+            _txPool = CreatePool(new TxPoolConfig
+            {
+                BlobsSupport = persistent ? BlobsSupportMode.StorageWithReorgs : BlobsSupportMode.InMemory,
+                PersistentBlobStorageSize = 10,
+                BlobCacheSize = 10,
+            }, GetBogotaSpecProvider());
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            EnsureSenderBalance(TestItem.AddressB, UInt256.MaxValue);
+            _stateProvider.InsertCode([0x60, 0x00], TestItem.AddressF);
+
+            MempoolTransaction sponsored = BuildBlobFrameTx(nonce: 0, blobCount: 1, withSidecar: true, paymaster: TestItem.AddressF, sender: TestItem.PrivateKeyA);
+            MempoolTransaction selfPaying = BuildBlobFrameTx(nonce: 0, blobCount: 1, withSidecar: true, sender: TestItem.PrivateKeyB);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_txPool.SubmitTx(sponsored, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+                Assert.That(_txPool.SubmitTx(selfPaying, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            }
+
+            BlobCellMask requestedMask = BlobCellMask.FromIndices([3]);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_txPool.TryGetBlobCells(sponsored.Hash!, requestedMask, out _, out _), Is.False);
+                Assert.That(_txPool.TryGetBlobCells(selfPaying.Hash!, requestedMask, out _, out byte[][]? cells), Is.True);
+                Assert.That(cells, Has.Length.EqualTo(requestedMask.Count));
+            }
+        }
+
         // EIP-8141: MalformedTxFilter skips blob proofs, so BlobProofsTxFilter is the only thing verifying
         // them. Gated on the type alone it would let a type-6 carrier into the pool with unverified proofs.
         [Test]

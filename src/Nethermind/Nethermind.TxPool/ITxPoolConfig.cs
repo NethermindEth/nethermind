@@ -37,6 +37,9 @@ public interface ITxPoolConfig : IConfig
     [ConfigItem(DefaultValue = "0", Description = "The max number of pending transactions per single sender. `0` to lift the limit.")]
     int MaxPendingTxsPerSender { get; set; }
 
+    [ConfigItem(DefaultValue = "false", Description = "EIP-8141: whether the mempool accepts frame transactions whose validation prefix approves a payer other than the sender. Off, as minimal mempool v1 keeps paymasters out. On, they are accepted but never gossiped to peers, the local or private acceptance the EIP allows.")]
+    bool FrameTxPaymastersEnabled { get; set; }
+
     [ConfigItem(DefaultValue = "100000", Description = "The node's execution-gas budget for a frame transaction's validation prefix, its proof frames included. Positive values below the shared EIP-8141 `MAX_VERIFY_GAS` floor are raised to that floor. Higher values allow local headroom on any network. `0` lifts the static prefix admission limit while proof frames and prefix simulation retain the default 100,000-gas node budget. This setting does not affect block validity.")]
     ulong FrameTxMaxVerifyGas { get; set; }
 

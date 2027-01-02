@@ -5393,7 +5393,7 @@ public class TransportTests
         finally { Directory.Delete(directory, recursive: true); }
     }
 
-    private static IContainer Services(ExecutionPeerTransport transport) => (IContainer)typeof(ExecutionPeerTransport)
+    internal static IContainer Services(ExecutionPeerTransport transport) => (IContainer)typeof(ExecutionPeerTransport)
         .GetField("_services", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(transport)!;
 
     private static string PeerTestDirectory() => Path.Combine(TestContext.CurrentContext.WorkDirectory, "artifacts",
@@ -6536,7 +6536,7 @@ public class TransportTests
         private PathWithStorageSlot Slot(int index) => new(Paths[index], Rlp.Encode((UInt256)(uint)(index + 1)));
     }
 
-    private sealed class ExecutionPeers : IAsyncDisposable
+    internal sealed class ExecutionPeers : IAsyncDisposable
     {
         internal ExecutionClock Clock { get; } = new();
         internal ExecutionPeerTransport Transport { get; }
@@ -6716,7 +6716,7 @@ public class TransportTests
         public override int GetHashCode() => 0;
     }
 
-    private sealed class ExecutionPeer
+    internal sealed class ExecutionPeer
     {
         internal ISyncPeer SyncPeer { get; } = Substitute.For<ISyncPeer>();
         internal Func<AllocationContexts, CancellationToken, Task>? BeforeResponse;
@@ -6885,7 +6885,7 @@ public class TransportTests
         public void Dispose() => disposed();
     }
 
-    private sealed class ExecutionClock : TimeProvider
+    internal sealed class ExecutionClock : TimeProvider
     {
         private readonly Lock _lock = new();
         private readonly List<ClockTimer> _timers = [];

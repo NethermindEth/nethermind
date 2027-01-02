@@ -85,10 +85,12 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             {
                 disconnectRequest = ResetIfElapsed();
 
-                // A peer may relay valid work within its own, higher validation headroom.
-                // A budget mismatch alone cannot establish abuse, so it neither throttles nor
+                // A peer may relay valid work within its own, higher validation headroom, or a sponsored
+                // frame tx its own policy admits (EIP-8141 Peer Handling: never disconnect solely for a
+                // mempool policy rejection). Neither alone establishes abuse, so neither throttles nor
                 // disconnects the peer. Rejections for hard limits still count below.
-                if (!accepted && accepted != AcceptTxResult.FrameTxVerifyGasTooHigh && accepted != AcceptTxResult.BlobVerificationUnavailable)
+                if (!accepted && accepted != AcceptTxResult.FrameTxVerifyGasTooHigh && accepted != AcceptTxResult.FrameTxSponsored
+                    && accepted != AcceptTxResult.BlobVerificationUnavailable)
                 {
                     bool invalidProofs = accepted == AcceptTxResult.InvalidBlobProofs;
                     if (accepted == AcceptTxResult.Invalid || invalidProofs)
