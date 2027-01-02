@@ -43,14 +43,12 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
     /// <summary>Error reported for a frame an unrolled atomic batch or a failed assertion never ran.</summary>
     private const string SkippedFrameError = "frame skipped";
 
-    private readonly ulong _gasLimit;
+    private readonly Transaction _transaction;
     private readonly Hash256? _txHash;
     private readonly bool _isEip8037Enabled;
     private readonly bool _isFrameTx;
     private readonly Address? _sender;
     private readonly TxFrame[]? _frames;
-    private readonly Transaction? _frameTx;
-    private readonly Transaction? _creationTx;
     private readonly IReleaseSpec? _frameTxSpec;
     private readonly NativeCallTracerConfig _config;
     private readonly TraceDataBudget? _dataBudget;
@@ -79,14 +77,13 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
         IsTracingStack = false;
         IsTracingOpLevelStorage = false;
         IsTracingReturnData = false;
-        _gasLimit = tx!.GasLimit;
-        _txHash = tx.Hash;
+        // Simulation can still lower the gas limit before the first action.
+        _transaction = tx!;
+        _txHash = _transaction.Hash;
         _isEip8037Enabled = spec.IsEip8037Enabled;
-        _isFrameTx = tx.SupportsFrames;
-        _sender = tx.SenderAddress;
-        _frames = _isFrameTx ? tx.Frames : null;
-        _frameTx = _isFrameTx ? tx : null;
-        _creationTx = tx.IsContractCreation ? tx : null;
+        _isFrameTx = _transaction.SupportsFrames;
+        _sender = _transaction.SenderAddress;
+        _frames = _isFrameTx ? _transaction.Frames : null;
         _frameTxSpec = _isFrameTx ? spec : null;
 
         _config = NativeCallTracerConfig.FromJson(options.TracerConfig, EthereumJsonSerializer.JsonOptions);
@@ -161,7 +158,7 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
             To = to,
             // A frame transaction's top-level invocations each carry their own limit; the whole
             // transaction's belongs to the synthetic root CollapseFrameRoots builds.
-            Gas = Depth == 0 && !_isFrameTx ? _gasLimit : gas,
+            Gas = Depth == 0 && !_isFrameTx ? _transaction.GasLimit : gas,
             Value = callOpcode == Instruction.STATICCALL ? null : value
         };
         // A top-level input is the transaction's own data; a nested one is a view into the caller's pooled memory.
@@ -292,18 +289,18 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
         _blockLogIndex?.Next = (int)_logIndexStart + KeptFrameLogCount();
 
         CollapseFrameRoots();
-        if (_callStack.Count == 0 && _creationTx is not null && error == nameof(EvmExceptionType.TransactionCollision))
+        if (_callStack.Count == 0 && _transaction.IsContractCreation && error == nameof(EvmExceptionType.TransactionCollision))
         {
-            _dataBudget?.Add(CallFrameRetainedBytes + (long)_creationTx.Data.Length);
+            _dataBudget?.Add(CallFrameRetainedBytes + (long)_transaction.Data.Length);
             // A creation colliding with an existing account fails before its frame starts; Geth still reports the frame.
             _error = EvmExceptionType.TransactionCollision;
             _callStack.Add(new NativeCallTracerCallFrame
             {
                 Type = Instruction.CREATE,
                 From = _sender,
-                Gas = _gasLimit,
-                Value = _creationTx.Value,
-                Input = _creationTx.Data
+                Gas = _transaction.GasLimit,
+                Value = _transaction.Value,
+                Input = _transaction.Data
             });
         }
 
@@ -443,9 +440,7 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
             Type = Instruction.CALL,
             From = _sender,
             To = Eip8141Constants.EntryPointAddress,
-            // Priced here rather than at construction: the processor measures the calldata the budget counts
-            // only once it runs. GasLimit alone carries just the frame limits, short of the intrinsic gas.
-            Gas = FrameTxValidation.TryCalculateGasBudget(_frameTx!, _frameTxSpec!, out _, out _, out ulong maxGas) ? maxGas : _gasLimit,
+            Gas = GetFrameGasBudget(_transaction, _frameTxSpec!),
             Value = UInt256.Zero
         };
 

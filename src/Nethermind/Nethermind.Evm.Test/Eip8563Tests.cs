@@ -254,7 +254,7 @@ public class Eip8563Tests : VirtualMachineTestsBase
             }
             """;
         (Block block, Transaction transaction) = PrepareTx(Activation, 100000UL, Prepare.EvmCode.PushData(0).Op(Instruction.KECCAKF1600).STOP().Done);
-        using GethLikeBlockJavaScriptTracer tracer = new(TestState, Osaka.Instance, GethTraceOptions.Default with { Tracer = userTracer }, SpecProvider);
+        using GethLikeBlockJavaScriptTracer tracer = new(TestState, SpecProvider, GethTraceOptions.Default with { Tracer = userTracer });
         tracer.StartNewBlockTrace(block);
         ITxTracer txTracer = ((IBlockTracer)tracer).StartNewTxTrace(transaction);
         _processor.Execute(transaction, new BlockExecutionContext(block.Header, Spec), txTracer);

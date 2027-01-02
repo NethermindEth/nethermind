@@ -412,17 +412,20 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
                 return NewPayloadV1Result.Syncing;
             }
 
-            if (_beaconPivot.ProcessDestination is not null && _beaconPivot.ProcessDestination.Hash == block.ParentHash)
+            bool extendsBeaconMainChain = _beaconPivot.ProcessDestination is not null && _beaconPivot.ProcessDestination.Hash == block.ParentHash;
+            if (extendsBeaconMainChain)
             {
                 insertHeaderOptions |= BlockTreeInsertHeaderOptions.MoveToBeaconMainChain; // we're extending our beacon canonical chain
-                _beaconPivot.ProcessDestination = block.Header;
             }
 
-            _beaconPivot.EnsurePivot(block.Header, true);
-            if (_blockTree.Insert(block, BlockTreeInsertBlockOptions.SkipCanAcceptNewBlocks) == AddBlockResult.Added)
+            if (!TryInsertBeaconBlock(block, insertHeaderOptions))
             {
-                _blockTree.Insert(block.Header, _poSSwitcher.FinalTotalDifficulty, insertHeaderOptions);
+                if (_logger.IsInfo) _logger.Info($"Syncing... Block tree is not accepting blocks, {block} not inserted.");
+                return NewPayloadV1Result.Syncing;
             }
+
+            if (extendsBeaconMainChain) _beaconPivot.ProcessDestination = block.Header;
+            _beaconPivot.EnsurePivot(block.Header, true);
 
             if (_logger.IsInfo) _logger.Info($"Syncing... Inserting block {block}.");
             return NewPayloadV1Result.Syncing;
@@ -634,10 +637,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
     private bool TryGetCachedResult(Block block, [NotNullWhen(true)] out ResultWrapper<PayloadStatusV1>? result)
     {
         result = null;
-        if (_latestBlocks is null
-            || !_latestBlocks.TryGet(block.GetOrCalculateHash(), out CachedPayloadResult cached)
-            || cached.InclusionListDigest != ComputeInclusionListDigest(block))
-            return false;
+        if (!TryGetCachedPayload(block, ComputeInclusionListDigest(block), out CachedPayloadResult cached)) return false;
 
         result = cached.Result switch
         {
@@ -646,6 +646,15 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             _ => null
         };
         return result is not null;
+    }
+
+    /// <summary>Finds the cached verdict on <paramref name="block"/> given for the inclusion list <paramref name="ilDigest"/> names.</summary>
+    private bool TryGetCachedPayload(Block block, in ValueHash256 ilDigest, out CachedPayloadResult cached)
+    {
+        cached = default;
+        return _latestBlocks is not null
+            && _latestBlocks.TryGet(block.GetOrCalculateHash(), out cached)
+            && cached.InclusionListDigest == ilDigest;
     }
 
     /// <summary>Records a block rejected before <c>BranchProcessor</c> ever runs.</summary>
@@ -702,7 +711,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         // But we don't want this to trigger when we are in beacon sync.
         // The last condition: !parentBlockInfo.IsBeaconInfo will be true for terminal blocks.
         // Checking _posSwitcher.IsTerminal might not be the best, because we're loading parentHeader with DoNotCalculateTotalDifficulty option
-        bool weHaveOnlyFewBlocksToProcess = (_blockTree.Head?.Number ?? 0) + 8 >= block.Number;
+        bool weHaveOnlyFewBlocksToProcess = (_blockTree.Head?.Number ?? 0) + NearHeadDistance >= block.Number;
         bool parentIsPoWBlock = parent.Difficulty != UInt256.Zero;
         bool processTerminalBlock = !_poSSwitcher.TransitionFinished // we haven't finished transition
                                     && weHaveOnlyFewBlocksToProcess // we won't try to process too much blocks (if we are behind the transition block and still processing blocks)
@@ -722,15 +731,15 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         return parentProcessed || processTerminalBlock;
     }
 
-    /// <summary>Slack above head within which early recovery is worthwhile, mirroring the
-    /// few-blocks-to-process window in <see cref="ShouldProcessBlock"/>.</summary>
-    private const ulong NearHeadRecoveryDistance = 8;
+    /// <summary>Slack above head within which early recovery is worthwhile and <see cref="ShouldProcessBlock"/>
+    /// has only a few blocks to process.</summary>
+    private const ulong NearHeadDistance = 8;
 
     internal void StartSenderRecovery(ExecutionPayload request, CancellationToken cancellationToken)
     {
         // Far-from-tip payloads (beacon/forward sync) take Syncing/insert paths that never use
         // the senders; they recover in the processing queue as before.
-        if (request.BlockNumber > (_blockTree.Head?.Number ?? 0) + NearHeadRecoveryDistance)
+        if (request.BlockNumber > (_blockTree.Head?.Number ?? 0) + NearHeadDistance)
             return;
 
         Result<Transaction[]> transactions = request.TryGetTransactions();
@@ -792,9 +801,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         BlockVerdict? answer = null;
 
         // If duplicate, reuse results. Invalidity is permanent; any other verdict only while it stays serviceable.
-        if (_latestBlocks is not null
-            && _latestBlocks.TryGet(block.Hash!, out CachedPayloadResult cachedResult)
-            && cachedResult.InclusionListDigest == ilDigest
+        if (TryGetCachedPayload(block, ilDigest, out CachedPayloadResult cachedResult)
             && (cachedResult.Result == ValidationResult.Invalid || IsVerdictServiceable(block)))
         {
             if (cachedResult.Result == ValidationResult.Invalid)
@@ -837,12 +844,9 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             Task<BlockVerdict>? verdict = null;
             if (addResult == AddBlockResult.AlreadyKnown)
             {
-                if (!_processingQueue.TryGetPendingVerdict(block, out verdict))
-                {
-                    Task removed = WaitForEarlierCopiesAsync(block.Hash!);
-                    // Compared against `removed`: a spent budget and a queue with nothing in flight can both be Task.CompletedTask.
-                    if (!removed.IsCompleted && await WriteReceivedIfWaiting(receivedLine, Task.WhenAny(removed, timeoutTask)) != removed) throw new TimeoutException();
-                }
+                Task<Task<BlockVerdict>?> earlierCopies = WaitForEarlierCopiesAsync(block);
+                if (!earlierCopies.IsCompleted && await WriteReceivedIfWaiting(receivedLine, Task.WhenAny(earlierCopies, timeoutTask)) != earlierCopies) throw new TimeoutException();
+                verdict = await earlierCopies;
             }
 
             result = addResult switch
@@ -927,11 +931,16 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         && _blockTree.WasProcessed(number, blockHash);
 
     /// <summary>
-    /// Waits out every copy of the block: the one a timed-out request is still to queue once its suggest finishes, and
-    /// then those in the queue, which that copy is among by then.
+    /// Finds the verdict of an earlier copy of the block that the request can take as its own, or waits out every copy:
+    /// the one a timed-out request is still to queue once its suggest finishes, and then those in the queue, which that
+    /// copy is among by then.
     /// </summary>
-    private async Task WaitForEarlierCopiesAsync(Hash256 blockHash)
+    /// <returns>The pending verdict, or <c>null</c> once no copy is left.</returns>
+    private async Task<Task<BlockVerdict>?> WaitForEarlierCopiesAsync(Block block)
     {
+        if (_processingQueue.TryGetPendingVerdict(block, out Task<BlockVerdict>? verdict)) return verdict;
+
+        Hash256 blockHash = block.Hash!;
         List<Task> lateCopies = [];
         lock (_lateCopiesLock)
         {
@@ -941,8 +950,14 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             }
         }
 
-        await Task.WhenAll(lateCopies);
+        if (lateCopies.Count > 0)
+        {
+            await Task.WhenAll(lateCopies);
+            if (_processingQueue.TryGetPendingVerdict(block, out verdict)) return verdict;
+        }
+
         await _processingQueue.WaitUntilRemovedAsync(blockHash);
+        return null;
     }
 
     private void TrackLateCopy(Hash256 blockHash, Task queued)
@@ -1024,7 +1039,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
 
     /// Pop blocks from cache up to ancestor on the beacon chain. Which is then inserted into the block tree
     /// which I assume will switch the canonical chain.
-    /// Return false if no ancestor that is part of beacon chain found.
+    /// Return false if no ancestor that is part of beacon chain found, or the block tree is not accepting blocks.
     private bool TryInsertDanglingBlock(Block block)
     {
         BlockTreeInsertHeaderOptions insertHeaderOptions = BlockTreeInsertHeaderOptions.BeaconBlockInsert | BlockTreeInsertHeaderOptions.MoveToBeaconMainChain;
@@ -1056,10 +1071,12 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
 
             while (stack.TryPop(out Block? child))
             {
-                if (_blockTree.Insert(child) == AddBlockResult.Added)
+                if (!TryInsertBeaconBlock(child, insertHeaderOptions))
                 {
-                    _blockTree.Insert(child.Header, _poSSwitcher.FinalTotalDifficulty, insertHeaderOptions);
+                    _blockCacheService.TryAddBlock(block);
+                    return false;
                 }
+
                 _blockCacheService.TryRemoveBlock(child.Hash!);
             }
 
@@ -1068,6 +1085,13 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
 
         return true;
     }
+
+    /// <remarks>
+    /// The body is refused together with the header: a body stored alone makes the block look known, so a resent payload would never store its header.
+    /// </remarks>
+    private bool TryInsertBeaconBlock(Block block, BlockTreeInsertHeaderOptions insertHeaderOptions) =>
+        _blockTree.Insert(block) == AddBlockResult.Added
+        && _blockTree.Insert(block.Header, _poSSwitcher.FinalTotalDifficulty, insertHeaderOptions) == AddBlockResult.Added;
 
     internal enum ValidationResult
     {

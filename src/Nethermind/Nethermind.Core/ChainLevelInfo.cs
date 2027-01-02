@@ -42,20 +42,6 @@ namespace Nethermind.Core
             }
         }
 
-        public int? FindBlockInfoIndex(Hash256 blockHash)
-        {
-            for (int i = 0; i < BlockInfos.Length; i++)
-            {
-                Hash256 hashAtIndex = BlockInfos[i].BlockHash;
-                if (hashAtIndex.Equals(blockHash))
-                {
-                    return i;
-                }
-            }
-
-            return null;
-        }
-
         public int? FindIndex(Hash256 blockHash)
         {
             for (int i = 0; i < BlockInfos.Length; i++)

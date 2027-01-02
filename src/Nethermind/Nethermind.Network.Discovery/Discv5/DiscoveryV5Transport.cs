@@ -59,6 +59,8 @@ public sealed class DiscoveryV5Transport(ILogManager logManager)
 
     internal bool TryAcceptHandshake() => TryAccept(HandshakeLimiter);
 
+    internal bool IsHandshakeBudgetHalfSpent => HandshakeLimiter.IsHalfSpent;
+
     private static bool TryAccept(FixedWindowLimiter limiter)
     {
         if (limiter.TryAcquire()) return true;

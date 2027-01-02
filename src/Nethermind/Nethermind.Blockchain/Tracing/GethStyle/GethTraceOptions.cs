@@ -29,6 +29,8 @@ public record GethTraceOptions
 
     internal bool IsTraceCall { get; init; }
 
+    internal bool IsSimulation { get; init; }
+
     internal bool CaptureJavaScriptErrors { get; init; }
 
     internal bool EnforceExecutionDeadline { get; init; }

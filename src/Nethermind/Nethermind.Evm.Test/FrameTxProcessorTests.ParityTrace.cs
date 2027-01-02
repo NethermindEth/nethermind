@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Linq;
@@ -11,6 +12,7 @@ using System.Threading;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Blockchain.Tracing.ParityStyle;
+using Nethermind.Consensus.Tracing;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -373,6 +375,44 @@ public partial class FrameTxProcessorTests
                 Assert.That(HexValue(trace.RootElement, "gasUsed"), Is.LessThanOrEqualTo(HexValue(trace.RootElement, "gas")), "root gasUsed");
             }
         }
+    }
+
+    [Test]
+    public void JavaScriptTrace_FrameTx_GasIsTheTransactionBudget([Values] bool inWorker)
+    {
+        Transaction tx = ParityScenarioTx("keyedNonces");
+        GethTraceOptions options = GethTraceOptions.Default with
+        {
+            Tracer = "{fault:function(){},result:function(ctx){return ctx.gas;}}"
+        };
+
+        using JsonDocument trace = inWorker
+            ? TraceThroughJavaScriptWorker(tx, options, out _)
+            : TraceThroughReceiptsTracer(tx, options, baseFeePerGas: 0, out _);
+
+        Assert.That(trace.RootElement.GetUInt64(), Is.EqualTo(FrameGasBudget(tx)));
+    }
+
+    [Test]
+    public void JavaScriptTrace_FrameTx_UsesTheTracedBlocksGasSchedule()
+    {
+        Transaction tx = ParityScenarioTx("keyedNonces");
+        IReleaseSpec parentSpec = new OverridableReleaseSpec(Spec) { IsEip8250Enabled = false };
+        CustomSpecProvider specs = new(((ForkActivation)0, parentSpec), ((ForkActivation)1, Spec));
+        GethTraceOptions options = GethTraceOptions.Default with
+        {
+            Tracer = "{fault:function(){},result:function(ctx){return ctx.gas;}}"
+        };
+
+        // Simulation creates the tracer at the parent and runs it on the next block.
+        BlockHeader parent = Build.A.Block.WithNumber(0).TestObject.Header;
+        IBlockTracer<GethLikeTxTrace> tracer = GethStyleTracer.CreateOptionsTracer(parent, options, _stateProvider, specs);
+        using IDisposable? cleanup = tracer as IDisposable;
+        RunThroughReceiptsTracer(tx, tracer, blockNumber: 1);
+        using GethLikeTxTrace trace = tracer.BuildResult().Single();
+        JsonElement gas = JsonSerializer.SerializeToElement(trace.CustomTracerResult!.Value, EthereumJsonSerializer.JsonOptions);
+
+        Assert.That(gas.GetUInt64(), Is.EqualTo(FrameGasBudget(tx)));
     }
 
     /// <summary>The gas the processor reserves for <paramref name="tx"/>: its frame limits plus the intrinsic gas.</summary>

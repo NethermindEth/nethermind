@@ -5,6 +5,7 @@ using System;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
+using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Call;
 using Nethermind.Serialization.Json;
 
 namespace Nethermind.Blockchain.Tracing.GethStyle.Custom;
@@ -16,6 +17,12 @@ public class GethLikeCustomTraceConverter : JsonConverter<GethLikeCustomTrace>
         if (value is null)
         {
             writer.WriteNullValue();
+            return;
+        }
+
+        if (value is NativeFlatCallTracer.SimulatedFrames frames)
+        {
+            frames.WriteTo(writer);
             return;
         }
 

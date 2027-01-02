@@ -95,16 +95,12 @@ public readonly ref partial struct TransactionSubstate
             return;
         }
 
-        Error = Revert;
+        // Keep the decoded reason separate from the tracer's fallback so output-free calls
+        // can distinguish Error("revert") from a revert without a reason.
+        if (DecodesRevertReason && isTracerConnected && !Output.IsEmpty)
+            SubstateError = TryGetErrorMessage(Output.Span);
 
-        if (!DecodesRevertReason || !isTracerConnected)
-            return;
-
-        if (Output.IsEmpty)
-            return;
-
-        ReadOnlySpan<byte> span = Output.Span;
-        if (TryGetErrorMessage(span) is { } decoded) Error = decoded;
+        Error = SubstateError ?? Revert;
     }
 
     public bool DestroyListContains(Address? address) => address is not null && _destroyList is { Count: > 0 } destroyList && destroyList.Contains(address);
@@ -195,10 +191,13 @@ public readonly ref partial struct TransactionSubstate
             (revertPayload[..RevertPrefix].SequenceEqual(ErrorFunctionSelector) ||
              revertPayload[..RevertPrefix].SequenceEqual(PanicFunctionSelector));
 
-        return isKnownRevertType && !string.IsNullOrEmpty(reason)
-            ? "execution reverted: " + reason
-            : "execution reverted";
+        return BuildRevertMessage(isKnownRevertType ? reason : null);
     }
+
+    /// <summary>Formats a decoded revert reason when the caller does not retain the raw payload.</summary>
+    /// <param name="decodedReason">The decoded reason, or <see langword="null"/> if decoding failed. Do not pass the tracer's fallback label.</param>
+    public static string BuildRevertMessage(string? decodedReason) =>
+        string.IsNullOrEmpty(decodedReason) ? "execution reverted" : "execution reverted: " + decodedReason;
 
     private string? TryGetErrorMessage(ReadOnlySpan<byte> span)
     {

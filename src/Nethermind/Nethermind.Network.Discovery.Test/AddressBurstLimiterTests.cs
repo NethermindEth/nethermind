@@ -58,6 +58,19 @@ public class AddressBurstLimiterTests
         }
     }
 
+    [TestCase("2001:4860:1:2::1", "2001:4860:1:ffff::1", false)]
+    [TestCase("2001:4860:1:2::1", "2001:4860:2:2::1", true)]
+    [TestCase("8.8.8.8", "8.8.8.9", true)]
+    public void Shares_budget_by_configured_ipv6_prefix(string first, string second, bool accepted)
+    {
+        AddressBurstLimiter limiter = new(1, 8, TimeSpan.FromDays(1), ipv6PrefixLength: 48);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(limiter.TryAccept(IPAddress.Parse(first)), Is.True);
+            Assert.That(limiter.TryAccept(IPAddress.Parse(second)), Is.EqualTo(accepted));
+        }
+    }
+
     [Test]
     public void Full_filter_does_not_reset_exhausted_source_budget()
     {

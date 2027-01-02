@@ -26,4 +26,15 @@ internal sealed class FixedWindowLimiter(int maxCount, TimeSpan window, TimeProv
             return true;
         }
     }
+
+    internal bool IsHalfSpent
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _timeProvider.GetElapsedTime(_windowStart) < window && _count >= maxCount / 2;
+            }
+        }
+    }
 }

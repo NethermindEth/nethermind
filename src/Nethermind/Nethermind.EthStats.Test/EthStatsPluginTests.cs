@@ -54,13 +54,9 @@ public class EthStatsPluginTests
         try
         {
             TestLogger logger = new();
-            IEnode enode = Substitute.For<IEnode>();
-            enode.Info.Returns("test-node");
-            EthStatsStep step = new(
-                Substitute.For<ISpecProvider>(), Substitute.For<ITxPool>(), Substitute.For<IBlockTree>(),
-                Substitute.For<IPeerManager>(), Substitute.For<IGasPriceOracle>(), Substitute.For<IEthSyncingInfo>(),
-                enode, new EthStatsConfig { Server = "ftp://user:password@example.org/secret?token=private" },
-                Substitute.For<INetworkConfig>(), Substitute.For<IMiningConfig>(), new OneLoggerLogManager(new(logger)));
+            EthStatsStep step = CreateStep(
+                new EthStatsConfig { Server = "ftp://user:password@example.org/secret?token=private" },
+                new OneLoggerLogManager(new(logger)));
 
             try
             {
@@ -82,5 +78,24 @@ public class EthStatsPluginTests
         {
             SensitiveLogMasking.Enabled = previous;
         }
+    }
+
+    [Test]
+    public async Task Step_can_be_disposed_when_configuration_is_invalid()
+    {
+        EthStatsStep step = CreateStep(new EthStatsConfig { SendInterval = 0 }, LimboLogs.Instance);
+        await Assert.ThrowsAsync<System.ArgumentOutOfRangeException>(() => step.Execute(CancellationToken.None));
+
+        Assert.That(async () => await step.DisposeAsync(), Throws.Nothing);
+    }
+
+    private static EthStatsStep CreateStep(IEthStatsConfig config, ILogManager logManager)
+    {
+        IEnode enode = Substitute.For<IEnode>();
+        enode.Info.Returns("test-node");
+        return new EthStatsStep(
+            Substitute.For<ISpecProvider>(), Substitute.For<ITxPool>(), Substitute.For<IBlockTree>(),
+            Substitute.For<IPeerManager>(), Substitute.For<IGasPriceOracle>(), Substitute.For<IEthSyncingInfo>(),
+            enode, config, Substitute.For<INetworkConfig>(), Substitute.For<IMiningConfig>(), logManager);
     }
 }
