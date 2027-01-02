@@ -15,6 +15,8 @@ public class TraceStoreConfig : ITraceStoreConfig
     public ulong BlocksToKeep { get; set; } = 10000;
     public ParityTraceTypes TraceTypes { get; set; } = ParityTraceTypes.Trace | ParityTraceTypes.Rewards;
     /// <inheritdoc />
+    public bool CapturePrecompiles { get; set; }
+    /// <inheritdoc />
     public bool AddressIndexEnabled { get; set; }
     /// <inheritdoc />
     public int AddressIndexFromBlock { get; set; } = 1;

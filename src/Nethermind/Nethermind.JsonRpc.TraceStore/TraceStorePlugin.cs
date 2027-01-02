@@ -89,7 +89,7 @@ public class TraceStorePlugin(ITraceStoreConfig traceStoreConfig, IJsonRpcConfig
         ISpecProvider specProvider,
         ILogManager logManager)
         : DbPersistingBlockTracer<ParityLikeTxTrace, ParityLikeTxTracer>(
-            new ParityLikeBlockTracer(traceStoreConfig.TraceTypes, specProvider) { MaxRetainedBytes = long.MaxValue, CapturePrecompiles = true },
+            new ParityLikeBlockTracer(traceStoreConfig.TraceTypes, specProvider) { MaxRetainedBytes = long.MaxValue, CapturePrecompiles = traceStoreConfig.CapturePrecompiles },
             db,
             traceSerializer,
             logManager);

@@ -893,9 +893,9 @@ public class OtsRpcModuleTests
         Build.A.Transaction.WithTo(to).WithNonce(nonce).WithGasLimit(500_000).WithGasPrice(2_000_000_000)
             .WithValue(value).WithData(data).SignedAndResolved(TestItem.PrivateKeyB).TestObject;
 
-    private static Task<BasicTestBlockchain> CreateExecutionChain(IReleaseSpec spec)
+    private static Task<BasicTestBlockchain> CreateExecutionChain(IReleaseSpec spec, bool capturePrecompiles = false)
     {
-        TraceStoreConfig traceConfig = new() { Enabled = true, BlocksToKeep = 0 };
+        TraceStoreConfig traceConfig = new() { Enabled = true, BlocksToKeep = 0, CapturePrecompiles = capturePrecompiles };
         JsonRpcConfig rpcConfig = new();
         return BasicTestBlockchain.Create(builder => builder
             .AddSingleton<ISpecProvider>(new TestSpecProvider(spec))
@@ -965,7 +965,7 @@ public class OtsRpcModuleTests
     [Test]
     public async Task Stored_trace_source_preserves_creation_revert_data([ValueSource(nameof(ExecutionSpecs))] IReleaseSpec spec)
     {
-        using BasicTestBlockchain chain = await CreateExecutionChain(spec);
+        using BasicTestBlockchain chain = await CreateExecutionChain(spec, capturePrecompiles: true);
         byte[] init = Prepare.EvmCode.PushData(0xab).PushData(0).Op(Instruction.MSTORE8)
             .PushData(1).PushData(0).Op(Instruction.REVERT).Done;
         Block block = await chain.AddBlock(ExecutionTransaction(0, null, init, 0));
@@ -1152,7 +1152,7 @@ public class OtsRpcModuleTests
     [Test]
     public async Task Query_preserves_precompiles_and_sibling_positions([Values] bool legacy)
     {
-        using BasicTestBlockchain chain = await CreateExecutionChain(Osaka.Instance);
+        using BasicTestBlockchain chain = await CreateExecutionChain(Osaka.Instance, capturePrecompiles: true);
         Address identity = PrecompiledAddresses.Identity;
         byte[] code = Prepare.EvmCode.Call(identity, 50_000).Call(TestItem.AddressF, 50_000).Op(Instruction.STOP).Done;
         Block deployment = await chain.AddBlock(ExecutionTransaction(0, null, Prepare.EvmCode.ForInitOf(code).Done, 0));
@@ -1200,6 +1200,89 @@ public class OtsRpcModuleTests
             Assert.That(frames.Select(a => a.TraceAddress), Is.EqualTo(new int[][] { [], [0], [1], [2], [2, 0], [2, 1], [3] }));
             static string Encode(QueryFrame frame) => JsonSerializer.Serialize(frame, EthereumJsonSerializer.JsonOptions);
             Assert.That(frames.Select(Encode), Is.EqualTo(decoded.Select(Encode)));
+        }
+    }
+
+    [Test]
+    public async Task TraceStore_capture_precompiles_is_opt_in_and_preserves_legacy_persistence_by_default([Values] bool capturePrecompiles)
+    {
+        using BasicTestBlockchain chain = await CreateExecutionChain(Osaka.Instance, capturePrecompiles: capturePrecompiles);
+        Address identity = PrecompiledAddresses.Identity;
+        byte[] payload = [0xde, 0xad, 0xbe, 0xef, 0xca, 0xfe, 0xba, 0xbe];
+        byte[] runtime = Prepare.EvmCode
+            .PushData(payload)
+            .PushData(0)
+            .Op(Instruction.MSTORE)
+            .PushData(payload.Length)
+            .PushData(0)
+            .PushData(payload.Length)
+            .PushData(32 - payload.Length)
+            .PushData(0)
+            .PushData(identity)
+            .PushData(50_000)
+            .Op(Instruction.CALL)
+            .Op(Instruction.STOP)
+            .Done;
+        Block deployment = await chain.AddBlock(ExecutionTransaction(0, null, Prepare.EvmCode.ForInitOf(runtime).Done, 0));
+        Address caller = chain.ReceiptStorage.Get(deployment)[0].ContractAddress!;
+        Block block = await chain.AddBlock(ExecutionTransaction(1, caller, [], 0));
+
+        IDb store = chain.Container.ResolveKeyed<IDb>(TraceStorePlugin.DbName);
+        ITraceSerializer<ParityLikeTxTrace> serializer = chain.Container.Resolve<ITraceSerializer<ParityLikeTxTrace>>();
+        ParityLikeTxTrace trace = ReadExecutionTrace(chain, block);
+
+        string persistedJson;
+        Span<byte> compressed = store.GetSpan(block.Hash!);
+        try
+        {
+            using MemoryStream ms = new(compressed.ToArray());
+            using System.IO.Compression.GZipStream gzip = new(ms, System.IO.Compression.CompressionMode.Decompress);
+            using StreamReader sr = new(gzip);
+            persistedJson = sr.ReadToEnd();
+        }
+        finally
+        {
+            store.DangerousReleaseMemory(compressed);
+        }
+
+        QueryTraceFilter filter = new(null, null, null, true, false, null);
+        StoredTraceSource noReplay = new(store, chain.BlockFinder, serializer, chain.SpecProvider);
+        IStoredTraceSource liveSource = chain.Container.Resolve<IStoredTraceSource>();
+
+        if (!capturePrecompiles)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(trace.Precompiles, Is.Null);
+                Assert.That(trace.Action!.Subtraces, Is.Empty);
+                Assert.That(persistedJson, Does.Not.Contain("\"precompiles\""));
+                Assert.That(persistedJson, Does.Not.Contain("deadbeefcafebabe"));
+                Assert.That(() => noReplay.ReadFrames(block.Number, block.Number, false, filter, CancellationToken.None).ToList(),
+                    Throws.InstanceOf<ResourceNotFoundException>());
+            }
+
+            List<QueryFrame> replayed = liveSource.ReadFrames(block.Number, block.Number, false, filter, CancellationToken.None).Single().Frames;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(replayed, Has.Count.EqualTo(2));
+                Assert.That(replayed[1].To, Is.EqualTo(identity.ToString()));
+                Assert.That(replayed[1].Input, Is.EqualTo("0xdeadbeefcafebabe"));
+                Assert.That(replayed[1].Output, Is.EqualTo("0xdeadbeefcafebabe"));
+            }
+        }
+        else
+        {
+            List<QueryFrame> direct = noReplay.ReadFrames(block.Number, block.Number, false, filter, CancellationToken.None).Single().Frames;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(trace.Precompiles, Has.Count.EqualTo(1));
+                Assert.That(trace.Precompiles![0].To, Is.EqualTo(identity));
+                Assert.That(persistedJson, Does.Contain("\"precompiles\""));
+                Assert.That(direct, Has.Count.EqualTo(2));
+                Assert.That(direct[1].To, Is.EqualTo(identity.ToString()));
+                Assert.That(direct[1].Input, Is.EqualTo("0xdeadbeefcafebabe"));
+                Assert.That(direct[1].Output, Is.EqualTo("0xdeadbeefcafebabe"));
+            }
         }
     }
 
@@ -1419,6 +1502,7 @@ public class OtsRpcModuleTests
         {
             Enabled = true,
             BlocksToKeep = 0,
+            CapturePrecompiles = true,
             DeserializationParallelization = parallel ? 2 : 1,
         };
         // MaxBufferedTraceLogSize below RetainedActionBytes (192) triggers TraceDataLimitExceededException on legacy replay.
@@ -1810,7 +1894,7 @@ public class OtsRpcModuleTests
         // Deposit cost for 100 bytes is 20_000 gas, exceeding the ~3_700 remaining gas.
         // TryChargeCodeDeposit returns true without inserting code; MIP-16 output must be "0x" in both decoded and streaming paths.
         byte[] initCode = [0x60, 0x64, 0x60, 0x00, 0xf3];
-        using BasicTestBlockchain chain = await CreateExecutionChain(Frontier.Instance);
+        using BasicTestBlockchain chain = await CreateExecutionChain(Frontier.Instance, capturePrecompiles: true);
 
         Transaction createTx = Build.A.Transaction
             .WithTo(null)
@@ -1896,7 +1980,7 @@ public class OtsRpcModuleTests
     [Test]
     public async Task Stored_trace_source_keeps_modern_suffix_cached_after_legacy_prefix_state_prunes()
     {
-        using BasicTestBlockchain chain = await CreateExecutionChain(Osaka.Instance);
+        using BasicTestBlockchain chain = await CreateExecutionChain(Osaka.Instance, capturePrecompiles: true);
         Block b1 = await chain.AddBlock(ExecutionTransaction(0, TestItem.AddressC, [], 1));
         await chain.AddBlock(ExecutionTransaction(1, TestItem.AddressC, [], 1));
         await chain.AddBlock(ExecutionTransaction(2, TestItem.AddressC, [], 1));
@@ -2151,7 +2235,7 @@ public class OtsRpcModuleTests
     [Test]
     public async Task Stored_trace_source_rejects_legacy_block_when_parent_has_only_slice_restricted_state()
     {
-        using BasicTestBlockchain chain = await CreateExecutionChain(Osaka.Instance);
+        using BasicTestBlockchain chain = await CreateExecutionChain(Osaka.Instance, capturePrecompiles: true);
         Block legacyBlock = await chain.AddBlock(ExecutionTransaction(0, TestItem.AddressC, [], 1));
         Block completeBlock = await chain.AddBlock(ExecutionTransaction(1, TestItem.AddressC, [], 1));
 
