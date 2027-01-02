@@ -87,13 +87,21 @@ public class JsonRpcSocketsClient<TStream> : SocketClient<TStream>, IJsonRpcDupl
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
 
-        base.Dispose();
-        _sendLock.Dispose();
         lock (_sendFailure)
         {
+            _sendFailure.Cancel();
             _sendFailure.Dispose();
         }
-        Closed?.Invoke(this, EventArgs.Empty);
+        try
+        {
+            base.Dispose();
+        }
+        finally
+        {
+            // In-flight and queued sends retain the lock resources until they exit.
+            _sendLock.Dispose();
+            Closed?.Invoke(this, EventArgs.Empty);
+        }
     }
 
     public override async Task ProcessAsync(ArraySegment<byte> data, CancellationToken cancellationToken)
@@ -151,7 +159,11 @@ public class JsonRpcSocketsClient<TStream> : SocketClient<TStream>, IJsonRpcDupl
         {
             // Surface the failed send itself: the cancellation it caused, or a later sender's rejection wrapping it,
             // would hide a client reset from disconnect filters.
-            ExceptionDispatchInfo.Throw(failure);
+            if (!IsClosed || failure is not OperationCanceledException) ExceptionDispatchInfo.Throw(failure);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && IsClosed && _sendLock.Failure is null)
+        {
+            // Disposing this client ends its receive loop without a transport error.
         }
         finally
         {
@@ -162,7 +174,7 @@ public class JsonRpcSocketsClient<TStream> : SocketClient<TStream>, IJsonRpcDupl
         // The failed send's cancellation can close the transport before a worker observes it, ending every task cleanly.
         if (sendFailedBeforeClose && !cancellationToken.IsCancellationRequested && _sendLock.Failure is { } sendFailure)
         {
-            ExceptionDispatchInfo.Throw(sendFailure);
+            if (!IsClosed || sendFailure is not OperationCanceledException) ExceptionDispatchInfo.Throw(sendFailure);
         }
     }
 
@@ -213,7 +225,16 @@ public class JsonRpcSocketsClient<TStream> : SocketClient<TStream>, IJsonRpcDupl
         bool faulted = false;
         try
         {
-            long responseSize = await SocketJsonRpcResponseWriter.WriteMessageAsync(_stream, _sendLock, response, cancellationToken);
+            CancellationToken connectionToken;
+            lock (_sendFailure)
+            {
+                ObjectDisposedException.ThrowIf(_disposed != 0, this);
+                connectionToken = _sendFailure.Token;
+            }
+            // Subscription cancellation may stop a queued message, but must not truncate one already started.
+            cancellationToken.ThrowIfCancellationRequested();
+            long responseSize = await SocketJsonRpcResponseWriter.WriteMessageAsync(_stream, _sendLock, response, connectionToken);
+            IncrementBytesSentMetric(responseSize);
             return (int)responseSize;
         }
         catch

@@ -201,6 +201,13 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
                 return value;
             }
 
+            Type? extension = method.ExclusiveRentalExtension;
+            if (extension is not null && !extension.IsInstanceOfType(rpcModule))
+            {
+                ReturnParameters(parameters, returnParametersToPool);
+                return GetErrorResponse(methodName, ErrorCodes.MethodNotFound, ErrorMessages.MethodNotFound(methodName), in request.IdRef);
+            }
+
             object? invocationResult = Invoke(method, rpcModule, parameters, parameterCount, context, requestId);
             ReturnParameters(parameters, returnParametersToPool);
 
@@ -216,6 +223,9 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
                 default:
                     break;
             }
+
+            if (extension is not null && resultWrapper is IPostAcknowledgementResponse pending)
+                pending.ConfigureRental((IExclusiveRpcModulePool)method.ModulePool!, method.ReturnModule);
 
             // Streamed traces and lazy buffered call bundles use the module's world state during serialization.
             if (returnImmediately && resultWrapper is JsonRpcResponse invocationResponse &&

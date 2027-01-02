@@ -16,6 +16,8 @@ using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Core;
+using Nethermind.Core.Memory;
+using Nethermind.JsonRpc.Modules.DebugModule;
 using Nethermind.Core.Test.Modules;
 using Nethermind.JsonRpc.Exceptions;
 using Nethermind.JsonRpc.Modules;
@@ -59,6 +61,188 @@ public class RpcModuleProviderTests
         _moduleProvider = CreateProvider(jsonRpcConfig);
         _moduleProvider.Register(new SingletonModulePool<IProofRpcModule>(Substitute.For<IProofRpcModule>(), false));
         Assert.That(_moduleProvider.Check("proof_call", _context), Is.EqualTo(ModuleResolution.Disabled));
+    }
+
+    [Test]
+    public void TraceChain_registration_requires_debug_and_duplex_transport(
+        [Values] bool debugEnabled, [Values(RpcEndpoint.Http, RpcEndpoint.Ws, RpcEndpoint.IPC)] RpcEndpoint endpoint)
+    {
+        RpcModuleProvider provider = CreateProvider(new JsonRpcConfig { EnabledModules = debugEnabled ? [ModuleType.Debug] : [ModuleType.Subscribe] });
+        provider.Register(new BoundedModulePool<IDebugRpcModule>(Substitute.For<IRpcModuleFactory<IDebugRpcModule>>(), 1, 0));
+        JsonRpcContext context = new(endpoint);
+        ModuleResolution expected = endpoint == RpcEndpoint.Http ? ModuleResolution.EndpointDisabled
+            : debugEnabled ? ModuleResolution.Enabled : ModuleResolution.Disabled;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(provider.Check("debug_subscribe", context, out _, out RpcModuleProvider.ResolvedMethodInfo? subscription), Is.EqualTo(expected));
+            Assert.That(subscription?.ExclusiveRentalExtension, Is.EqualTo(typeof(IDebugSubscriptionRpcModule)));
+            Assert.That(provider.Resolve("debug_traceTransaction")!.ExclusiveRentalExtension, Is.Null);
+            Assert.That(provider.Check("debug_unsubscribe", context, out _, out _), Is.EqualTo(expected));
+            Assert.That(provider.Check("debug_traceChain", context, out _, out _), Is.EqualTo(ModuleResolution.Unknown));
+        }
+    }
+
+    [Test]
+    public async Task TraceChain_does_not_require_plugins_to_implement_internal_interface([Values] bool exclusivePool)
+    {
+        JsonRpcConfig config = new() { EnabledModules = [ModuleType.Debug] };
+        RpcModuleProvider provider = CreateProvider(config);
+        IDebugRpcModule module = Substitute.For<IDebugRpcModule>();
+        if (exclusivePool)
+        {
+            IRpcModuleFactory<IDebugRpcModule> factory = Substitute.For<IRpcModuleFactory<IDebugRpcModule>>();
+            factory.Create().Returns(module);
+            provider.Register(new BoundedModulePool<IDebugRpcModule>(factory, 1, 0));
+        }
+        else
+        {
+            provider.Register(new SingletonModulePool<IDebugRpcModule>(module, true));
+        }
+        using GCKeeper keeper = new(NoGCStrategy.Instance, LimboLogs.Instance);
+        JsonRpcService service = new(provider, LimboLogs.Instance, config, keeper);
+        JsonRpcContext context = new(RpcEndpoint.Ws, Substitute.For<IJsonRpcDuplexClient>());
+        using JsonRpcResponse response = await service.SendRequestAsync(RpcTest.BuildJsonRequest("debug_subscribe", "traceChain", "0x0", "0x1"), context);
+        Assert.That(RpcTest.AssertError(response).Code, Is.EqualTo(ErrorCodes.MethodNotFound));
+    }
+
+    [Test]
+    public async Task TraceChain_factory_uses_shared_registration_even_when_manager_is_decorated([Values] bool decorate)
+    {
+        ContainerBuilder builder = new ContainerBuilder()
+            .AddModule(new TestNethermindModule(new JsonRpcConfig { PreloadRpcModules = false }));
+        ISubscriptionManager? undecorated = null;
+        if (decorate)
+        {
+            builder.AddDecorator<ISubscriptionManager>((_, manager) =>
+            {
+                undecorated = manager;
+                return Substitute.For<ISubscriptionManager>();
+            });
+        }
+        await using IContainer container = builder.Build();
+
+        ISubscriptionManager subscriptionManager = container.Resolve<ISubscriptionManager>();
+        SubscriptionManager concrete = container.Resolve<SubscriptionManager>();
+        ISubscriptionRegistration registration = container.Resolve<ISubscriptionRegistration>();
+        IDebugSubscriptionRpcModule module = (IDebugSubscriptionRpcModule)container.Resolve<IRpcModuleFactory<IDebugRpcModule>>().Create();
+        IJsonRpcDuplexClient client = Substitute.For<IJsonRpcDuplexClient>();
+        client.Id.Returns("trace-chain-registration");
+        using TraceChainSubscription subscription = new(client, registration, LimboLogs.Instance.GetClassLogger<RpcModuleProviderTests>(), (_, _) => Task.CompletedTask);
+        registration.AddSubscription(subscription);
+        using ResultWrapper<bool> result = RpcTest.WithContext(new JsonRpcContext(RpcEndpoint.Ws, client),
+            () => module.debug_unsubscribe(subscription.Id));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(registration, Is.SameAs(concrete));
+            Assert.That(decorate ? undecorated : subscriptionManager, Is.SameAs(concrete));
+            Assert.That(result.Result.ResultType, Is.EqualTo(ResultType.Success));
+            Assert.That(result.Data, Is.True);
+        }
+    }
+
+    [Test]
+    public async Task TraceChain_factory_preserves_plugin_module_registration()
+    {
+        IDebugRpcModule plugin = Substitute.For<IDebugRpcModule>();
+        await using IContainer container = new ContainerBuilder()
+            .AddModule(new TestNethermindModule(new JsonRpcConfig { PreloadRpcModules = false }))
+            .AddScoped<IDebugRpcModule>(plugin)
+            .Build();
+
+        IDebugRpcModule module = container.Resolve<IRpcModuleFactory<IDebugRpcModule>>().Create();
+
+        Assert.That(module, Is.SameAs(plugin));
+    }
+
+    [Test]
+    public void TraceChain_lazy_pool_requires_explicit_safe_rental_capability([Values] bool supportsRental)
+    {
+        bool created = false;
+        LazyModulePool<IDebugRpcModule> pool = new(new Lazy<IRpcModulePool<IDebugRpcModule>>(() =>
+        {
+            created = true;
+            return new BoundedModulePool<IDebugRpcModule>(Substitute.For<IRpcModuleFactory<IDebugRpcModule>>(), 1, 0);
+        }))
+        { SupportsExclusiveRental = supportsRental };
+        RpcModuleProvider provider = CreateProvider(new JsonRpcConfig { EnabledModules = [ModuleType.Debug] });
+        provider.Register<IDebugRpcModule>(pool);
+        JsonRpcContext context = new(RpcEndpoint.Ws);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(provider.Check("debug_subscribe", context, out _, out _), Is.EqualTo(supportsRental ? ModuleResolution.Enabled : ModuleResolution.Unknown));
+            Assert.That(created, Is.False, "capability discovery must not preload environments");
+        }
+    }
+
+    [Test]
+    public void TraceChain_bounded_pool_requires_positive_capacity([Values(0, 1)] int capacity)
+    {
+        BoundedModulePool<IDebugRpcModule> pool = new(Substitute.For<IRpcModuleFactory<IDebugRpcModule>>(), capacity, 0);
+        IRpcModuleProvider provider = CreateProvider(new JsonRpcConfig { EnabledModules = [ModuleType.Debug] });
+        provider.Register(pool);
+        JsonRpcContext context = new(RpcEndpoint.Ws);
+        ModuleResolution expected = capacity > 0 ? ModuleResolution.Enabled : ModuleResolution.Unknown;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(((IExclusiveRpcModulePool)pool).SupportsExclusiveRental, Is.EqualTo(capacity > 0));
+            Assert.That(provider.Check("debug_subscribe", context), Is.EqualTo(expected));
+            Assert.That(provider.Check("debug_unsubscribe", context), Is.EqualTo(expected));
+        }
+    }
+
+    [Test]
+    public async Task TraceChain_production_lazy_pool_requires_positive_capacity([Values(0, 1)] int capacity)
+    {
+        bool created = false;
+        IRpcModuleFactory<IDebugRpcModule> factory = Substitute.For<IRpcModuleFactory<IDebugRpcModule>>();
+        factory.Create().Returns(_ =>
+        {
+            created = true;
+            return Substitute.For<IDebugRpcModule>();
+        });
+        await using IContainer container = new ContainerBuilder()
+            .AddModule(new TestNethermindModule(new JsonRpcConfig
+            {
+                PreloadRpcModules = false,
+                EnabledModules = [ModuleType.Debug],
+                DebugModuleConcurrentInstances = capacity
+            }))
+            .AddSingleton(factory)
+            .Build();
+        IRpcModuleProvider provider = container.Resolve<IRpcModuleProvider>();
+        JsonRpcContext context = new(RpcEndpoint.Ws);
+        ModuleResolution expected = capacity > 0 ? ModuleResolution.Enabled : ModuleResolution.Unknown;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(provider.Check("debug_subscribe", context), Is.EqualTo(expected));
+            Assert.That(provider.Check("debug_unsubscribe", context), Is.EqualTo(expected));
+            Assert.That(created, Is.False);
+        }
+    }
+
+    [Test]
+    public void TraceChain_replacement_without_exclusive_capacity_removes_subscription_methods([Values] bool singleton)
+    {
+        IRpcModuleProvider provider = CreateProvider(new JsonRpcConfig { EnabledModules = [ModuleType.Debug] });
+        IRpcModuleFactory<IDebugRpcModule> factory = Substitute.For<IRpcModuleFactory<IDebugRpcModule>>();
+        provider.Register(new BoundedModulePool<IDebugRpcModule>(factory, 1, 0));
+        JsonRpcContext context = new(RpcEndpoint.Ws);
+        Assert.That(provider.Check("debug_subscribe", context), Is.EqualTo(ModuleResolution.Enabled));
+
+        if (singleton)
+            provider.Register(new SingletonModulePool<IDebugRpcModule>(Substitute.For<IDebugRpcModule>(), true));
+        else
+            provider.Register(new BoundedModulePool<IDebugRpcModule>(factory, 0, 0));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(provider.Check("debug_subscribe", context), Is.EqualTo(ModuleResolution.Unknown));
+            Assert.That(provider.Check("debug_unsubscribe", context), Is.EqualTo(ModuleResolution.Unknown));
+            Assert.That(provider.Check("debug_traceBlockByNumber", context), Is.EqualTo(ModuleResolution.Enabled));
+        }
     }
 
     [Test]

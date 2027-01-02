@@ -3,10 +3,12 @@
 
 using System;
 using System.Diagnostics;
+using System.Collections.Generic;
 using System.IO;
 using System.IO.Pipelines;
 using System.Threading;
 using System.Threading.Tasks;
+using Nethermind.JsonRpc.Modules.Subscribe;
 using Nethermind.Serialization.Json;
 using Nethermind.Sockets;
 
@@ -26,6 +28,7 @@ internal sealed class SocketJsonRpcResponseSink<TStream>(
     private bool _isFirstBatchItem = true;
     private bool _holdsSendLock;
     private CountingStreamPipeWriter? _batchWriter;
+    private List<IPostAcknowledgementActivation>? _pendingSubscriptions;
     private CountingStreamPipeWriter BatchWriter => _batchWriter ?? throw new InvalidOperationException("The batch has not been started.");
 
     public long BytesWritten { get; private set; }
@@ -40,6 +43,7 @@ internal sealed class SocketJsonRpcResponseSink<TStream>(
         {
             long startTimestamp = _reportCalls ? Stopwatch.GetTimestamp() : 0;
             long responseBytes = await SocketJsonRpcResponseWriter.WriteMessageAsync(stream, sendLock, response, cancellationToken);
+            if (response is IPostAcknowledgementResponse pending) pending.TakeActivation().Activate();
             report = JsonRpcResponseWriteOutcome.Of(response).ApplyTo(report);
 
             BytesWritten += responseBytes;
@@ -85,6 +89,13 @@ internal sealed class SocketJsonRpcResponseSink<TStream>(
         try
         {
             _topLevelResponseBytes += await SocketJsonRpcResponseWriter.WriteBatchItemAsync(sendLock, BatchWriter, response, cancellationToken);
+            // An item is disposed before the enclosing batch has reached the client.
+            if (response is IPostAcknowledgementResponse pending)
+            {
+                IPostAcknowledgementActivation activation = pending.TakeActivation();
+                try { (_pendingSubscriptions ??= []).Add(activation); }
+                catch { activation.Abort(); throw; }
+            }
             report = JsonRpcResponseWriteOutcome.Of(response).ApplyTo(report);
         }
         catch (Exception ex)
@@ -113,6 +124,11 @@ internal sealed class SocketJsonRpcResponseSink<TStream>(
             _topLevelResponseBytes++;
 
             _topLevelResponseBytes += await SocketJsonRpcResponseWriter.EndMessageAsync(stream, sendLock, BatchWriter, cancellationToken);
+            if (_pendingSubscriptions is not null)
+            {
+                foreach (IPostAcknowledgementActivation subscription in _pendingSubscriptions) subscription.Activate();
+                _pendingSubscriptions.Clear();
+            }
             BytesWritten += _topLevelResponseBytes;
 
             if (_reportCalls)
@@ -134,6 +150,11 @@ internal sealed class SocketJsonRpcResponseSink<TStream>(
 
     public void Dispose()
     {
+        if (_pendingSubscriptions is not null)
+        {
+            foreach (IPostAcknowledgementActivation subscription in _pendingSubscriptions) subscription.Abort();
+            _pendingSubscriptions.Clear();
+        }
         if (_holdsSendLock) sendLock.Fault();
         ReleaseSendLock();
     }
@@ -185,7 +206,11 @@ internal static class SocketJsonRpcResponseWriter
         CountingStreamPipeWriter writer = sendLock.GetWriter(stream, ResponsePipeWriterOptions, 0);
         try
         {
-            await JsonRpcResponseWriter.WriteAsync(sendLock.GetBodyWriter(writer), response, EthereumJsonSerializer.JsonOptions, cancellationToken);
+            PipeWriter body = sendLock.GetBodyWriter(writer);
+            if (response is JsonRpcSubscriptionResponse and IStreamableResult notification)
+                await notification.WriteToAsync(body, cancellationToken);
+            else
+                await JsonRpcResponseWriter.WriteAsync(body, response, EthereumJsonSerializer.JsonOptions, cancellationToken);
             sendLock.EnsureWithinUnsentLimit(writer);
             return writer;
         }

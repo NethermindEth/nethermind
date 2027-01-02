@@ -17,7 +17,6 @@ using System.Text.Json.Serialization.Metadata;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
 using System.Threading;
-using Nethermind.Core.Collections;
 
 namespace Nethermind.JsonRpc.Modules
 {
@@ -101,12 +100,22 @@ namespace Nethermind.JsonRpc.Modules
             lock (_updateRegistrationsLock)
             {
                 Dictionary<string, ResolvedMethodInfo> methodsByName = new(_methods, StringComparer.Ordinal);
-                KeyValuePair<string, ResolvedMethodInfo>[] methods = GetMethods<T>(moduleType).ToArray();
                 Func<bool, CancellationToken, ValueTask<IRpcModule>> rentModule = (canBeShared, cancellationToken) => RentModule(pool, canBeShared, cancellationToken);
                 Action<IRpcModule> returnModule = m => pool.ReturnModule((T)m);
 
-                methods
-                    .ForEach((method) =>
+                RegisterMethods(GetMethods(moduleClass, moduleType));
+                if (moduleClass.GetCustomAttribute<ExclusiveRentalExtensionAttribute>() is { ModuleInterface: { } extension })
+                {
+                    if (pool is IExclusiveRpcModulePool { SupportsExclusiveRental: true })
+                        RegisterMethods(GetMethods(extension, moduleType, exclusiveRentalExtension: true));
+                    else
+                        foreach (string name in GetMethodDict(extension).Keys)
+                            methodsByName.Remove(name);
+                }
+
+                void RegisterMethods(IEnumerable<KeyValuePair<string, ResolvedMethodInfo>> methods)
+                {
+                    foreach (KeyValuePair<string, ResolvedMethodInfo> method in methods)
                     {
                         if (_ethCallLimit is not null && EthCallMethodNames.Contains(method.Key))
                         {
@@ -117,7 +126,8 @@ namespace Nethermind.JsonRpc.Modules
                             method.Value.SetPool(rentModule, returnModule, pool);
                         }
                         methodsByName[method.Key] = method.Value;
-                    });
+                    }
+                }
 
                 _modules.Add(moduleType);
 
@@ -142,11 +152,14 @@ namespace Nethermind.JsonRpc.Modules
                 await moduleTask;
         }
 
-        private IEnumerable<KeyValuePair<string, ResolvedMethodInfo>> GetMethods<T>(string moduleType) where T : IRpcModule
+        private IEnumerable<KeyValuePair<string, ResolvedMethodInfo>> GetMethods(Type moduleInterface, string moduleType, bool exclusiveRentalExtension = false)
         {
-            foreach ((string name, (MethodInfo info, bool readOnly, RpcEndpoint availability, bool requiresAuthentication)) in GetMethodDict(typeof(T)))
+            foreach ((string name, (MethodInfo info, bool readOnly, RpcEndpoint availability, bool requiresAuthentication)) in GetMethodDict(moduleInterface))
             {
-                ResolvedMethodInfo resolvedMethodInfo = new(moduleType, info, readOnly, availability, requiresAuthentication);
+                ResolvedMethodInfo resolvedMethodInfo = new(moduleType, info, readOnly, availability, requiresAuthentication)
+                {
+                    ExclusiveRentalExtension = exclusiveRentalExtension ? moduleInterface : null
+                };
                 if (_filter.AcceptMethod(resolvedMethodInfo.ToString()))
                 {
                     yield return new(name, resolvedMethodInfo);
@@ -534,6 +547,7 @@ namespace Nethermind.JsonRpc.Modules
             internal bool IsTaskWrapped { get; }
             internal TaskResultReader? TaskResultAccessor { get; }
             internal IRpcModulePool? ModulePool { get; private set; }
+            internal Type? ExclusiveRentalExtension { get; init; }
 
             public bool HasConcurrencyLimit { get; private set; }
 

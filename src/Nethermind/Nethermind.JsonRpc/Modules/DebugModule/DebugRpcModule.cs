@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Diagnostics.CodeAnalysis;
 using System;
 using System.Buffers;
 using System.IO;
@@ -41,6 +42,7 @@ using Nethermind.Serialization.Rlp;
 using Nethermind.Synchronization.Reporting;
 using System.Collections.Generic;
 using Nethermind.JsonRpc.Modules.Eth;
+using Nethermind.JsonRpc.Modules.Subscribe;
 using Nethermind.State;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Messages;
@@ -55,7 +57,7 @@ using Nethermind.Consensus.Stateless;
 
 namespace Nethermind.JsonRpc.Modules.DebugModule;
 
-public class DebugRpcModule(
+public partial class DebugRpcModule(
     ILogManager logManager,
     IDebugBridge debugBridge,
     IJsonRpcConfig jsonRpcConfig,
@@ -72,7 +74,7 @@ public class DebugRpcModule(
     ISyncConfig syncConfig,
     IHistoryPruner historyPruner,
     IBlockValidationModule[]? validationModules = null)
-    : IDebugRpcModule
+    : IDebugRpcModule, IDebugSubscriptionRpcModule
 {
     /// <summary>Creates the module without block validation modules.</summary>
     public DebugRpcModule(
@@ -95,6 +97,35 @@ public class DebugRpcModule(
             blockForRpcFactory, codeInfoRepository, receiptConfig, syncPointers, syncProgressResolver, syncConfig, historyPruner,
             validationModules: null)
     {
+    }
+
+    internal DebugRpcModule(
+        ILogManager logManager,
+        IDebugBridge debugBridge,
+        IJsonRpcConfig jsonRpcConfig,
+        ISpecProvider specProvider,
+        IForkInfo forkInfo,
+        IBlockchainBridge blockchainBridge,
+        IBlocksConfig blocksConfig,
+        IBlockFinder blockFinder,
+        IBlockForRpcFactory blockForRpcFactory,
+        ICodeInfoRepository codeInfoRepository,
+        IReceiptConfig receiptConfig,
+        ISyncPointers syncPointers,
+        ISyncProgressResolver syncProgressResolver,
+        ISyncConfig syncConfig,
+        IHistoryPruner historyPruner,
+        IBlockValidationModule[] validationModules,
+        ISubscriptionRegistration traceChainSubscriptions,
+        Func<Block, TraceChainOptions, GethTraceOptions, CancellationToken, TraceChainTransaction?[]> traceChainReplay)
+        : this(logManager, debugBridge, jsonRpcConfig, specProvider, forkInfo, blockchainBridge, blocksConfig, blockFinder,
+            blockForRpcFactory, codeInfoRepository, receiptConfig, syncPointers, syncProgressResolver, syncConfig, historyPruner,
+            validationModules)
+    {
+        ArgumentNullException.ThrowIfNull(traceChainSubscriptions);
+        ArgumentNullException.ThrowIfNull(traceChainReplay);
+        TraceChainSubscriptions = traceChainSubscriptions;
+        TraceChainReplay = traceChainReplay;
     }
 
     private readonly ILogger _logger = logManager.GetClassLogger<DebugRpcModule>();
@@ -478,6 +509,7 @@ public class DebugRpcModule(
         }
     }
 
+    [return: NotNullIfNotNull(nameof(options))]
     private static GethTraceOptions? WithOpcodeStepLimit(GethTraceOptions? options) =>
         options is { Limit: > 0 } ? options with { OpcodeStepLimit = options.Limit, Limit = 0 } : options;
 

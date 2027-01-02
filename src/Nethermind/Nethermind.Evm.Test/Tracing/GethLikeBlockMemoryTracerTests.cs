@@ -45,6 +45,24 @@ public class GethLikeBlockMemoryTracerTests
     }
 
     [Test]
+    public void Step_limit_does_not_charge_a_discarded_entry()
+    {
+        IBlockTracer<GethLikeTxTrace> tracer = new GethLikeBlockMemoryTracer(new GethTraceOptions { OpcodeStepLimit = 1, DisableStack = true })
+        {
+            MaxRetainedBytes = 528
+        };
+        tracer.StartNewBlockTrace(Build.A.Block.TestObject);
+        using ExecutionEnvironment environment = ExecutionEnvironment.Rent(
+            null!, Address.Zero, Address.Zero, null, callDepth: 0, value: UInt256.Zero, inputData: ReadOnlyMemory<byte>.Empty);
+        using ITxTracer txTracer = tracer.StartNewTxTrace(Build.A.Transaction.TestObject);
+        txTracer.StartOperation(0, Instruction.PUSH1, 100, in environment);
+        txTracer.StartOperation(2, Instruction.STOP, 97, in environment);
+        tracer.EndTxTrace();
+        using GethLikeTxTrace result = tracer.BuildResult().Single();
+        Assert.That(result.Entries, Has.Count.EqualTo(1));
+    }
+
+    [Test]
     public void Shares_memory_budget_across_transactions()
     {
         GethLikeBlockMemoryTracer tracer = new(new GethTraceOptions { EnableMemory = true }) { MaxRetainedBytes = 2048 };

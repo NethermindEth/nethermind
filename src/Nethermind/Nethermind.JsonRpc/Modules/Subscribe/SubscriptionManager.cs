@@ -10,7 +10,7 @@ using Nethermind.Logging;
 
 namespace Nethermind.JsonRpc.Modules.Subscribe
 {
-    public class SubscriptionManager(ISubscriptionFactory? subscriptionFactory, IJsonRpcConfig jsonRpcConfig, ILogManager? logManager) : ISubscriptionManager
+    public class SubscriptionManager(ISubscriptionFactory? subscriptionFactory, IJsonRpcConfig jsonRpcConfig, ILogManager? logManager) : ISubscriptionManager, ISubscriptionRegistration
     {
         private readonly ISubscriptionFactory _subscriptionFactory = subscriptionFactory ?? throw new ArgumentNullException(nameof(subscriptionFactory));
         private readonly ILogger _logger = logManager?.GetClassLogger<SubscriptionManager>() ?? throw new ArgumentNullException(nameof(logManager));
@@ -22,12 +22,20 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
 
         private int _subscriptionCount;
 
-        public string AddSubscription(IJsonRpcDuplexClient jsonRpcDuplexClient, string subscriptionType, string? args = null)
+        public string AddSubscription(IJsonRpcDuplexClient jsonRpcDuplexClient, string subscriptionType, string? args = null) =>
+            AddSubscription(jsonRpcDuplexClient, subscriptionType, args, null);
+
+        string ISubscriptionRegistration.AddSubscription(Subscription subscription) => AddSubscription(subscription);
+
+        internal string AddSubscription(Subscription subscription) =>
+            AddSubscription(subscription.JsonRpcDuplexClient, subscription.Type, null, subscription);
+
+        private string AddSubscription(IJsonRpcDuplexClient jsonRpcDuplexClient, string subscriptionType, string? args, Subscription? provided)
         {
             Subscription? subscription = null;
             try
             {
-                subscription = Admit(jsonRpcDuplexClient, subscriptionType, args, out ClientSubscriptions clientSubscriptions);
+                subscription = Admit(jsonRpcDuplexClient, subscriptionType, args, out ClientSubscriptions clientSubscriptions, provided);
                 Register(jsonRpcDuplexClient, clientSubscriptions, subscription);
                 return subscription.Id;
             }
@@ -39,7 +47,7 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
             }
         }
 
-        private Subscription Admit(IJsonRpcDuplexClient client, string subscriptionType, string? args, out ClientSubscriptions clientSubscriptions)
+        private Subscription Admit(IJsonRpcDuplexClient client, string subscriptionType, string? args, out ClientSubscriptions clientSubscriptions, Subscription? provided)
         {
             clientSubscriptions = GetOrCreateClientSubscriptions(client);
             clientSubscriptions.ReserveSlot(jsonRpcConfig.MaxSubscriptionsPerConnection);
@@ -55,7 +63,7 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
 
             try
             {
-                return _subscriptionFactory.CreateSubscription(client, subscriptionType, args);
+                return provided ?? _subscriptionFactory.CreateSubscription(client, subscriptionType, args);
             }
             catch
             {
@@ -158,10 +166,12 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
         {
             if (_subscriptions.TryGetValue(subscriptionId, out Subscription? subscription)
                 && subscription is not null
-                && subscription.JsonRpcDuplexClient.Id == jsonRpcDuplexClient.Id)
+                && subscription.JsonRpcDuplexClient.Id == jsonRpcDuplexClient.Id
+                && _subscriptions.TryRemove(new KeyValuePair<string, Subscription>(subscriptionId, subscription)))
             {
+                Interlocked.Decrement(ref _subscriptionCount);
                 RemoveFromClient(subscription);
-                RemoveFromDictionary(subscription);
+                subscription.Dispose();
                 return true;
             }
             if (_logger.IsDebug) _logger.Debug($"Failed trying to unsubscribe {subscriptionId}.");
@@ -181,16 +191,6 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
                 if (_logger.IsDebug) _logger.Debug($"Failed trying to remove subscription {subscription.Id} from client's subscriptions.");
             }
             else if (_logger.IsTrace) _logger.Trace($"Subscription {subscription.Id} removed from client's subscriptions.");
-        }
-
-        private void RemoveFromDictionary(Subscription subscription)
-        {
-            if (TryRemoveFromDictionary(subscription.Id, out _))
-            {
-                subscription.Dispose();
-                if (_logger.IsTrace) _logger.Trace($"Subscription {subscription.Id} removed from dictionary _subscriptions.");
-            }
-            else if (_logger.IsDebug) _logger.Debug($"Failed trying to remove subscription {subscription.Id} from dictionary _subscriptions.");
         }
 
         public void RemoveClientSubscriptions(IJsonRpcDuplexClient jsonRpcDuplexClient)

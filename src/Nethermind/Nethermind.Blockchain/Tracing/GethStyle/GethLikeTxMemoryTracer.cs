@@ -50,12 +50,13 @@ public class GethLikeTxMemoryTracer : GethLikeTxTracer<GethTxMemoryTraceEntry>, 
     public override void StartOperation(int pc, Instruction opcode, ulong gas, in ExecutionEnvironment env)
     {
         if (LimitReached) return;
-        _dataBudget?.Add(EntryOverhead);
         _opcode = opcode;
         _actionOnlyDetailReported = false;
         base.StartOperation(pc, opcode, gas, in env);
         if (LimitReached)
             CurrentTraceEntry = null;
+        else
+            _dataBudget?.Add(EntryOverhead);
     }
 
     protected override void AddTraceEntry(GethTxMemoryTraceEntry entry)

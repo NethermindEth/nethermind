@@ -211,6 +211,7 @@ internal sealed class GethTraceDeadlineScope
 {
     internal GethTraceDeadline? Current { get; set; }
     internal bool HasRecoverableSetupFailure { get; set; }
+    internal bool DeferStartUntilSetupCompletes { get; init; }
     internal Action? BeforeEmission { get; set; }
     internal CancellationToken External { get; set; }
 }

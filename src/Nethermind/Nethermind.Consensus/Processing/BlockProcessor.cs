@@ -14,6 +14,7 @@ using Nethermind.Blockchain.Tracing;
 using Nethermind.Consensus.ExecutionRequests;
 using Nethermind.Consensus.Producers;
 using Nethermind.Consensus.Rewards;
+using Nethermind.Consensus.Tracing;
 using Nethermind.Consensus.Validators;
 using Nethermind.Consensus.Withdrawals;
 using Nethermind.Core;
@@ -113,6 +114,8 @@ public partial class BlockProcessor(
         finally
         {
             _blockTransactionsExecutor.ClearTransactionProcessedEvents();
+            // Reusable RPC processing environments must not retain an already-returned trace graph.
+            if (TransactionTraceBoundary.IsUnpersistedReplay(options)) ReceiptsTracer.ReleaseForPooling();
             if (!processed) block.DisposeAccountChanges();
         }
 

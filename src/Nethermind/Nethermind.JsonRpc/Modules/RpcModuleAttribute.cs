@@ -9,4 +9,10 @@ namespace Nethermind.JsonRpc.Modules
     {
         public string ModuleType { get; } = moduleType;
     }
+
+    [AttributeUsage(AttributeTargets.Interface)]
+    internal sealed class ExclusiveRentalExtensionAttribute(Type moduleInterface) : Attribute
+    {
+        internal Type ModuleInterface { get; } = moduleInterface;
+    }
 }

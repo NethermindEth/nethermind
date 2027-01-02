@@ -74,9 +74,10 @@ namespace Nethermind.JsonRpc.Modules
         }
     }
 
-    public class BoundedModulePool<T> : IRpcModulePool<T> where T : IRpcModule
+    public class BoundedModulePool<T> : IRpcModulePool<T>, IExclusiveRpcModulePool where T : IRpcModule
     {
         private readonly int _timeout;
+        private readonly bool _supportsExclusiveRental;
         private readonly T _shared;
         private readonly Task<T> _sharedAsTask;
         private readonly ConcurrentQueue<Task<T>> _pool = new();
@@ -92,6 +93,7 @@ namespace Nethermind.JsonRpc.Modules
         internal BoundedModulePool(IRpcModuleFactory<T> factory, int exclusiveCapacity, int timeout, RpcLimits limits)
         {
             _timeout = timeout;
+            _supportsExclusiveRental = exclusiveCapacity > 0;
             _limits = limits;
             Factory = factory;
 
@@ -112,14 +114,22 @@ namespace Nethermind.JsonRpc.Modules
             return _sharedAsTask;
         }
 
-        private Task<T> ExclusivePath(CancellationToken cancellationToken) => _semaphore.Wait(0, CancellationToken.None) ? TakeExclusive() : SlowPath(cancellationToken);
+        private Task<T> ExclusivePath(CancellationToken cancellationToken) => _semaphore.Wait(0, CancellationToken.None) ? TakeExclusive() : SlowPath(cancellationToken, _timeout);
 
-        private async Task<T> SlowPath(CancellationToken cancellationToken)
+        bool IExclusiveRpcModulePool.SupportsExclusiveRental => _supportsExclusiveRental;
+
+        async ValueTask<IRpcModule> IExclusiveRpcModulePool.RentExclusive(CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return _semaphore.Wait(0, cancellationToken) ? await TakeExclusive() : await SlowPath(cancellationToken, Timeout.Infinite);
+        }
+
+        private async Task<T> SlowPath(CancellationToken cancellationToken, int timeout)
         {
             _limits.AcquireQueuedSlot();
             try
             {
-                if (!await _semaphore.WaitAsync(_timeout, cancellationToken))
+                if (!await _semaphore.WaitAsync(timeout, cancellationToken))
                 {
                     throw new ModuleRentalTimeoutException($"Unable to rent an instance of {typeof(T).Name}. Too many concurrent requests.");
                 }

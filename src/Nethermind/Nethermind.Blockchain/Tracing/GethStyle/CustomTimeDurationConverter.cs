@@ -92,10 +92,18 @@ public sealed class CustomTimeDurationConverter : JsonConverter<TimeSpan?>
         ? new(null, $"Duration string exceeds {MaxInputBytes} bytes.")
         : Parse(value.AsSpan());
 
-    private static ParsedTraceDuration Parse(ReadOnlySpan<char> value)
+    internal static TimeSpan ParseGo(string value)
+    {
+        if (Encoding.UTF8.GetByteCount(value) > MaxInputBytes)
+            throw new FormatException($"Duration string exceeds {MaxInputBytes} bytes.");
+        ParsedTraceDuration parsed = Parse(value.AsSpan(), allowLegacy: false);
+        return parsed.Error is null ? parsed.Value!.Value : throw new FormatException(parsed.Error);
+    }
+
+    private static ParsedTraceDuration Parse(ReadOnlySpan<char> value, bool allowLegacy = true)
     {
         if (TryParseGoDuration(value, out TimeSpan result, out DurationError error, out ReadOnlySpan<char> unit)
-            || TimeSpan.TryParse(value, CultureInfo.InvariantCulture, out result)) return new(result);
+            || (allowLegacy && TimeSpan.TryParse(value, CultureInfo.InvariantCulture, out result))) return new(result);
         string quoted = Quote(value);
         string message = error switch
         {
