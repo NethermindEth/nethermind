@@ -24,9 +24,11 @@ GUEST_EXTLIB := /airbender/libairbender.bflat.manifest
 # Airbender's ROM is 4 MiB: favour size. The reflection data stays (about 240 KB):
 # without it the type loader cannot resolve a generic virtual call the compiler
 # left to run time, and the guest fails. The symbols stay too: bflat's post-link
-# patch reads them.
+# patch reads them. Exception messages go (about 14 KB): exceptions still reach
+# their handlers, and only the guest's console line on an uncaught one loses its
+# text.
 OPT_FLAGS := -Os
-TRIM_FLAGS := --no-stacktrace-data
+TRIM_FLAGS := --no-stacktrace-data --no-exception-messages
 # The compact Int256: its large arithmetic primitives stay out of line, which
 # on RV32 saves hundreds of kilobytes of ROM. Its DLL has the same size and
 # timestamp as the default variant's, so MSBuild would keep a default DLL left
@@ -35,6 +37,12 @@ GUEST_DOTNET_FLAGS := -p:Int256ZkEvmCompact=true -p:SkipCopyUnchangedFiles=false
 
 # BIN_DIR must be set before the include - BFLAT_REFS expands it.
 include $(MAKEFILE_DIR)/../Nethermind.Stateless.Guest/build.mk
+
+# v1.0.11 has no airbender_sha256_tree. Set AIRBENDER_SHA256_TREE=1 with an
+# AIRBENDER_LIB_DIR that exports it to reduce whole trees in the native library.
+ifeq ($(AIRBENDER_SHA256_TREE),1)
+GUEST_SUBSTITUTIONS += --substitution $(SRC_DIR)/sha256-tree.xml
+endif
 
 dotnet-build: $(AIRBENDER_LIB_DIR)/libairbender.bflat.manifest
 

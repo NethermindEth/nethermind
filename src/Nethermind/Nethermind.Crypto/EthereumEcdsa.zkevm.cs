@@ -141,8 +141,10 @@ public sealed class EthereumEcdsa(ulong chainId) : IEthereumEcdsa
             return false;
 
         SetSenders(transactions, keys);
-        _verified = new VerifiedRecoveries(messages[(senders * ValueHash256.MemorySize)..], signatures[(senders * 64)..],
-            recoveryIds[senders..], keys[(senders * 64)..]);
+        if (others.Count == 0) return true;
+        // AsSpan().ToArray() rather than a range of the array, whose GetSubArray brings the runtime's type loader into a guest.
+        _verified = new VerifiedRecoveries(messages.AsSpan(senders * ValueHash256.MemorySize).ToArray(),
+            signatures.AsSpan(senders * 64).ToArray(), recoveryIds.AsSpan(senders).ToArray(), keys.AsSpan(senders * 64).ToArray());
         return true;
     }
 

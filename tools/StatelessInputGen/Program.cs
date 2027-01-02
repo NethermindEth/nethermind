@@ -138,7 +138,7 @@ Command CreateConvertCommand()
 {
     Option<string> sourceOption = new("--source", "-s")
     {
-        Description = "The stateless input (.ssz) or the directory of them to convert to trusted inputs (.nti).",
+        Description = "A stateless input (.ssz) or a directory of stateless inputs to convert.",
         HelpName = "path",
         DefaultValueFactory = r => Environment.CurrentDirectory
     };
@@ -147,22 +147,38 @@ Command CreateConvertCommand()
     {
         Description = "Omit sender and recovery hints for guests that recover signatures directly."
     };
+    Option<bool> hintedOption = new("--hinted")
+    {
+        Description = "Write hinted stateless inputs (.hssz), the stateless inputs with sender and recovery hints, instead of trusted inputs."
+    };
     Command command = new("convert")
     {
-        Description = "Converts stateless inputs to trusted inputs, printing for each the result a trusted guest reports and its keccak."
+        Description = "Converts stateless inputs to trusted inputs (.nti) or, with --hinted, to hinted stateless inputs (.hssz)."
     };
     command.Options.Add(sourceOption);
     command.Options.Add(noZiskOption);
     command.Options.Add(noHintsOption);
+    command.Options.Add(hintedOption);
+    command.Validators.Add(result =>
+    {
+        if (result.GetValue(hintedOption) && result.GetValue(noHintsOption))
+            result.AddError("--hinted and --no-hints cannot be combined.");
+    });
     command.Options.Add(outputOption);
 
-    command.SetAction((parseResult, cancellationToken) => RunCommand(() => InputConverter.Convert(
-        parseResult.GetValue(sourceOption)!,
-        parseResult.GetValue(outputOption)!,
-        !parseResult.GetValue(noZiskOption),
-        !parseResult.GetValue(noHintsOption),
-        cancellationToken
-    )));
+    command.SetAction((parseResult, cancellationToken) => RunCommand(() => parseResult.GetValue(hintedOption)
+        ? InputConverter.ConvertToHinted(
+            parseResult.GetValue(sourceOption)!,
+            parseResult.GetValue(outputOption)!,
+            !parseResult.GetValue(noZiskOption),
+            cancellationToken)
+        : InputConverter.Convert(
+            parseResult.GetValue(sourceOption)!,
+            parseResult.GetValue(outputOption)!,
+            !parseResult.GetValue(noZiskOption),
+            !parseResult.GetValue(noHintsOption),
+            cancellationToken
+        )));
 
     return command;
 }

@@ -26,17 +26,8 @@ internal static class InputConverter
         Directory.CreateDirectory(output);
         foreach (string file in files)
         {
-            byte[] data = await File.ReadAllBytesAsync(file, cancellationToken);
-            if (zisk)
-            {
-                ulong length = BinaryPrimitives.ReadUInt64LittleEndian(data);
-                if (length > (ulong)(data.Length - ZiskFrame.HeaderLength))
-                    throw new InvalidDataException($"{file}: the framed length {length} exceeds the {data.Length}-byte file");
-
-                data = data.AsSpan(ZiskFrame.HeaderLength, (int)length).ToArray();
-            }
-
-            byte[] trusted = TrustedInput.FromStatelessInput(data, includeHints);
+            ReadOnlyMemory<byte> data = await ReadStatelessInput(file, zisk, cancellationToken);
+            byte[] trusted = TrustedInput.FromStatelessInput(data.Span, includeHints);
             byte[] result = StatelessValidationResult.Encode(new StatelessValidationResult
             {
                 NewPayloadRequestRoot = Keccak.Compute(TrustedInput.BlockHeaderOf(trusted)),
@@ -53,5 +44,42 @@ internal static class InputConverter
         }
 
         return 0;
+    }
+
+    /// <summary>Converts each stateless input (.ssz) at <paramref name="source"/> to a hinted stateless input (.hssz) in
+    /// <paramref name="output"/>, which a stateless guest validates to the same result.</summary>
+    /// <param name="zisk">Whether the inputs are, and the outputs are to be, in the Zisk input frame.</param>
+    internal static async Task<int> ConvertToHinted(string source, string output, bool zisk, CancellationToken cancellationToken = default)
+    {
+        string[] files = File.Exists(source) ? [source] : Directory.GetFiles(source, "*.ssz");
+        if (files.Length == 0)
+        {
+            AnsiConsole.MarkupLine($"[red]No .ssz input found at {source.EscapeMarkup()}[/]");
+            return 1;
+        }
+
+        Directory.CreateDirectory(output);
+        foreach (string file in files)
+        {
+            byte[] hinted = HintedStatelessInput.FromStatelessInput((await ReadStatelessInput(file, zisk, cancellationToken)).Span);
+            string name = Path.ChangeExtension(Path.GetFileName(file), ".hssz");
+            await File.WriteAllBytesAsync(Path.Join(output, name), zisk ? ZiskFrame.Wrap(hinted) : hinted, cancellationToken);
+            Console.WriteLine(name);
+        }
+
+        return 0;
+    }
+
+    private static async Task<ReadOnlyMemory<byte>> ReadStatelessInput(string file, bool zisk, CancellationToken cancellationToken)
+    {
+        byte[] data = await File.ReadAllBytesAsync(file, cancellationToken);
+        if (!zisk)
+            return data;
+
+        ulong length = BinaryPrimitives.ReadUInt64LittleEndian(data);
+        if (length > (ulong)(data.Length - ZiskFrame.HeaderLength))
+            throw new InvalidDataException($"{file}: the framed length {length} exceeds the {data.Length}-byte file");
+
+        return data.AsMemory(ZiskFrame.HeaderLength, (int)length);
     }
 }

@@ -25,7 +25,7 @@ partial class Program
 {
     static int Main()
     {
-        ReadOnlySpan<byte> input = Nethermind.Core.AirbenderFlag.IsActive ? AirbenderRuntime.ReadPrehashedInput() : IO.ReadInput();
+        ReadOnlySpan<byte> input = ReadInput();
         ReadOnlySpan<byte> output;
 
         try
@@ -52,6 +52,10 @@ partial class Program
     /// runtime abort, which prints nothing.
     /// </remarks>
     private static bool IsOutOfMemory(Exception exception) => exception.IsOrWraps<OutOfMemoryException>();
+
+    /// <summary>Reads the input this guest takes.</summary>
+    /// <remarks>Implemented per input format, in <c>Input.Ssz.cs</c> or <c>Input.Trusted.cs</c>, whichever the build includes.</remarks>
+    private static partial ReadOnlySpan<byte> ReadInput();
 
     /// <summary>Validates the input this guest takes, returning the encoded result.</summary>
     /// <remarks>Implemented per input format, in <c>Input.Ssz.cs</c> or <c>Input.Trusted.cs</c>, whichever the build includes.</remarks>

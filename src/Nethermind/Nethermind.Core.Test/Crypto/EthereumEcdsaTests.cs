@@ -15,17 +15,27 @@ namespace Nethermind.Core.Test.Crypto
     [TestFixture]
     public class EthereumEcdsaTests
     {
-        [Test]
-        public void Verified_recovery_lookup_checks_every_input([Values(1, 64, 65, 100)] int count)
+        [TestCase(1)]
+        [TestCase(64)]
+        [TestCase(65)]
+        [TestCase(100)]
+        [TestCase(100, true)]
+        public void Verified_recovery_lookup_checks_every_input(int count, bool sharedMessage = false)
         {
             byte[] messages = new byte[count * 32];
             byte[] signatures = new byte[count * 64];
             byte[] ids = new byte[count];
             byte[] keys = new byte[count * 64];
             Random random = new(42);
-            random.NextBytes(messages);
+            if (!sharedMessage) random.NextBytes(messages);
             random.NextBytes(signatures);
             random.NextBytes(keys);
+            if (sharedMessage)
+            {
+                signatures.AsSpan(0, 64).CopyTo(signatures.AsSpan(64));
+                keys.AsSpan(0, 64).CopyTo(keys.AsSpan(64));
+                signatures.AsSpan(0, 4).CopyTo(signatures.AsSpan(128));
+            }
             VerifiedRecoveries recoveries = new(messages, signatures, ids, keys);
             Span<byte> actual = stackalloc byte[64];
             for (int i = 0; i < count; i++)

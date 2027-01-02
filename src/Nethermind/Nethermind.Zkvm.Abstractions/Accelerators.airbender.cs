@@ -41,6 +41,25 @@ public static partial class Accelerators
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static unsafe void AirbenderKeccakFInPlace(ulong* state) => airbender_keccak_f1600_in_place(state);
 
+    /// <summary>Merkleizes with SHA-256 a tree of <paramref name="depth"/> levels whose level above the leaves has
+    /// <paramref name="count"/> nodes: the parents of the <paramref name="pairs"/> sibling pairs of
+    /// <paramref name="leaves"/>, then <paramref name="odd"/> when <paramref name="count"/> is one more.</summary>
+    /// <param name="leaves">The 32-byte leaf chunks, two per pair.</param>
+    /// <param name="pairs">The leaf pairs to hash.</param>
+    /// <param name="odd">The 32-byte last node of the level, hashed by the caller; read only when <paramref name="count"/>
+    /// is <paramref name="pairs"/> + 1.</param>
+    /// <param name="nodes">Scratch of eight words per node of the level.</param>
+    /// <param name="count">The nodes of the level, <paramref name="pairs"/> or one more, at least 1.</param>
+    /// <param name="depth">The levels of the tree, from 1 to 64.</param>
+    /// <param name="zeroHashes">The 32-byte root of an all-zero subtree of each level below <paramref name="depth"/>,
+    /// which a lone last node of a level pairs with.</param>
+    /// <param name="root">Receives the 32-byte root.</param>
+    /// <remarks>Unchecked: the buffers must not overlap, and <paramref name="count"/> must be at most 2^24.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static unsafe void AirbenderSha256Tree(byte* leaves, uint pairs, byte* odd, uint* nodes, uint count, uint depth,
+        byte* zeroHashes, byte* root) =>
+        airbender_sha256_tree(leaves, pairs, odd, nodes, count, depth, zeroHashes, root);
+
     /// <summary>The division hints libairbender read after the trusted input: <paramref name="count"/> pairs of a
     /// 32-byte quotient and a 32-byte remainder, little-endian, in 32-byte aligned memory.</summary>
     public static unsafe void AirbenderDivisionHints(out byte* start, out uint count)
