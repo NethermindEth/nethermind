@@ -8,6 +8,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Nethermind.JsonRpc.TraceStore" />
     <InternalsVisibleTo Include="Nethermind.LightClient.Test" />
     <InternalsVisibleTo Include="Nethermind.BeaconChain.Gnosis.Test" />
     <ProjectReference Include="..\Nethermind.Blockchain\Nethermind.Blockchain.csproj" />
