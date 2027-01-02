@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Linq;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using NUnit.Framework;
@@ -167,6 +168,22 @@ public class ChainLevelInfoTests
         {
             Assert.That(level.BlockInfos, Has.Length.EqualTo(2));
             Assert.That(level.FindBlockInfo(TestItem.KeccakB)!.Metadata, Is.EqualTo(BlockMetadata.BeaconHeader));
+        }
+    }
+
+    [Test]
+    public void Inserting_a_beacon_main_chain_block_unmarks_the_others([Values] bool reinserted)
+    {
+        const BlockMetadata mainChain = BlockMetadata.BeaconHeader | BlockMetadata.BeaconMainChain;
+        ChainLevelInfo level = new(false, new BlockInfo(_hash, 0, mainChain), new BlockInfo(TestItem.KeccakB, 0, mainChain));
+        Hash256 inserted = reinserted ? TestItem.KeccakB : TestItem.KeccakC;
+
+        level.InsertBlockInfo(inserted, new BlockInfo(inserted, 0, mainChain), setAsMain: false);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(level.BlockInfos.Where(static b => b.IsBeaconMainChain).Select(static b => b.BlockHash), Is.EqualTo([inserted]));
+            Assert.That(level.BeaconMainChainBlock!.BlockHash, Is.EqualTo(inserted));
         }
     }
 }

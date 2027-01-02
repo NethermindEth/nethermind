@@ -238,7 +238,9 @@ public class ForkchoiceUpdatedHandler(
                 return ForkchoiceUpdatedV1Result.Syncing;
             }
 
-            if (blockInfo is { IsBeaconMainChain: false, IsBeaconInfo: true })
+            // Late headers can mark a head before it is selected, so the mark alone does not tell that forward sync follows it.
+            if (blockInfo.IsBeaconInfo
+                && (!blockInfo.IsBeaconMainChain || (beaconPivot.ProcessDestination is { } destination && IsInconsistent(newHeadHeader, destination))))
             {
                 ReorgBeaconChainDuringSync(newHeadHeader, blockInfo);
             }
@@ -389,7 +391,7 @@ public class ForkchoiceUpdatedHandler(
     private void StartNewBeaconHeaderSync(ForkchoiceStateV1 forkchoiceState, BlockHeader blockHeader, string requestStr)
     {
         mergeSyncController.InitBeaconHeaderSync(blockHeader);
-        beaconPivot.ProcessDestination = blockHeader;
+        beaconPivot.MoveProcessDestination(_blockTree, blockHeader);
         peerRefresher.RefreshPeers(blockHeader.Hash!, blockHeader.ParentHash!, forkchoiceState.FinalizedBlockHash);
         CacheForkchoiceHashes(forkchoiceState.FinalizedBlockHash, forkchoiceState.HeadBlockHash);
 
@@ -479,9 +481,11 @@ public class ForkchoiceUpdatedHandler(
     private void ReorgBeaconChainDuringSync(BlockHeader newHeadHeader, BlockInfo newHeadBlockInfo)
     {
         if (_logger.IsInfo) _logger.Info("BeaconChain reorged during the sync or cache rebuilt");
-        using ArrayPoolList<BlockInfo> beaconMainChainBranch = GetBeaconChainBranch(newHeadHeader, newHeadBlockInfo);
-        _blockTree.UpdateBeaconMainChain(beaconMainChainBranch, Math.Max(beaconPivot.ProcessDestination?.Number ?? 0, newHeadHeader.Number));
+        // Set before the branch is read and marked, see ChainLevelHelper.TryRestoreBeaconMainChain.
+        ulong previousDestination = beaconPivot.ProcessDestination?.Number ?? 0;
         beaconPivot.ProcessDestination = newHeadHeader;
+        using ArrayPoolList<BlockInfo> beaconMainChainBranch = GetBeaconChainBranch(newHeadHeader, newHeadBlockInfo);
+        _blockTree.UpdateBeaconMainChain(beaconMainChainBranch, Math.Max(previousDestination, newHeadHeader.Number));
     }
 
     private ArrayPoolList<BlockInfo> GetBeaconChainBranch(BlockHeader newHeadHeader, BlockInfo newHeadBlockInfo)

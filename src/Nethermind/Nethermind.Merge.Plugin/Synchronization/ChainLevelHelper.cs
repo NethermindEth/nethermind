@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core.Collections;
@@ -103,9 +104,21 @@ public class ChainLevelHelper(
                 }
             }
 
-            if (headers.Count > 0 && headers[^1].Hash != newHeader.ParentHash)
+            // A late sibling of the destination can link to late headers below it, which leaves no parent mismatch to notice.
+            BlockHeader? destination = _beaconPivot.ProcessDestination;
+            bool replacesDestination = newHeader.Number == destination?.Number && newHeader.Hash != destination.Hash;
+            if (replacesDestination || (headers.Count > 0 && headers[^1].Hash != newHeader.ParentHash))
             {
-                if (_logger.IsDebug) _logger.Debug($"ChainLevelHelper - header {startingPoint} is not canonical descendent of header before it. Hash: {newHeader.Hash}, Expected parent: {newHeader.ParentHash}, Actual parent: {headers[^1].Hash}. Could be a concurrent reorg.");
+                if (TryRestoreBeaconMainChain(newHeader, headers.AsSpan(), out int validHeaders, out BlockHeader? downloaded))
+                {
+                    headers.Truncate(validHeaders);
+                    if (downloaded is not null) headers.Add(downloaded);
+                    i = headers.Count;
+                    startingPoint = headers[^1].Number + 1;
+                    continue;
+                }
+
+                if (_logger.IsDebug && headers.Count > 0) _logger.Debug($"ChainLevelHelper - header {startingPoint} is not canonical descendent of header before it. Hash: {newHeader.Hash}, Expected parent: {newHeader.ParentHash}, Actual parent: {headers[^1].Hash}. Could be a concurrent reorg.");
 
                 break;
             }
@@ -132,6 +145,84 @@ public class ChainLevelHelper(
         }
 
         return headers.ToArray();
+    }
+
+    /// <summary>
+    /// Marks the ancestors of the process destination as the beacon main chain, down to the one in <paramref name="headers"/>
+    /// or to the last downloaded one.
+    /// </summary>
+    /// <param name="header">The header that does not descend from the last of <paramref name="headers"/>, or is a sibling of the destination.</param>
+    /// <param name="validHeaders">How many of the first <paramref name="headers"/> are on that chain.</param>
+    /// <param name="downloaded">The last downloaded ancestor, to continue from when none of <paramref name="headers"/> is on that chain.</param>
+    /// <remarks>
+    /// Headers of a branch that is no longer followed can still arrive and mark their levels after a reorg. No later forkchoice
+    /// update corrects them, as its head is already marked, so forward sync would stop or follow that branch. The marks do not
+    /// tell which side of the mismatch is stale, so the walk starts from the destination.
+    /// </remarks>
+    private bool TryRestoreBeaconMainChain(BlockHeader header, ReadOnlySpan<BlockHeader> headers, out int validHeaders, out BlockHeader? downloaded)
+    {
+        validHeaders = 0;
+        downloaded = null;
+
+        BlockHeader? destination = _beaconPivot.ProcessDestination;
+        if (destination?.Hash is null || header.Number > destination.Number) return false;
+
+        List<BlockInfo> branch = [];
+        ulong number = destination.Number;
+        Hash256 hash = destination.Hash;
+        while (true)
+        {
+            if (number < header.Number && header.Number - number <= (ulong)headers.Length && headers[^(int)(header.Number - number)].Hash == hash)
+            {
+                validHeaders = headers.Length - (int)(header.Number - number) + 1;
+                return RestoreBranch() || TryRestoreBeaconMainChain(header, headers, out validHeaders, out downloaded);
+            }
+
+            (BlockInfo? info, ChainLevelInfo? level) = _blockTree.GetInfo(number, hash);
+            if (info is null) return MissingHeader();
+            if (!info.IsBeaconInfo)
+            {
+                // A downloaded block is no longer a beacon block, and forward sync continues from it.
+                downloaded = _blockTree.FindHeader(hash, BlockTreeLookupOptions.None, number);
+                if (downloaded is null) return MissingHeader();
+                return RestoreBranch() || TryRestoreBeaconMainChain(header, headers, out validHeaders, out downloaded);
+            }
+
+            // The split can be below the first of the headers when a block of the other branch is downloaded, so the walk goes on
+            // as far as the one in GetStartingPoint.
+            if (_syncConfig.FastSync && number < _beaconPivot.PivotDestinationNumber) return false;
+
+            if (level?.BeaconMainChainBlock?.BlockHash != hash)
+            {
+                info.BlockNumber = number;
+                branch.Add(info);
+            }
+
+            BlockHeader? current = _blockTree.FindHeader(hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.DoNotCreateLevelIfMissing, number);
+            if (current is null) return MissingHeader();
+            hash = current.ParentHash!;
+            number--;
+        }
+
+        bool MissingHeader()
+        {
+            OnMissingBeaconHeader(number);
+            return false;
+        }
+
+        // A concurrent reorg sets the destination before it marks its branch, so when the destination is still the same after the
+        // write, that reorg marks its branch over this one. Otherwise the walk has to be repeated from the new destination.
+        bool RestoreBranch()
+        {
+            if (branch.Count > 0)
+            {
+                branch.Reverse();
+                _blockTree.UpdateBeaconMainChain(branch, branch[^1].BlockNumber);
+                if (_logger.IsDebug) _logger.Debug($"Restored {branch.Count} beacon main chain blocks around {header.ToString(BlockHeader.Format.FullHashAndNumber)}");
+            }
+
+            return _beaconPivot.ProcessDestination?.Hash == destination.Hash;
+        }
     }
 
     /// <summary>
