@@ -1781,6 +1781,24 @@ public class McpTransactionToolsTests
     }
 
     [Test]
+    public async Task Simulate_over_the_return_data_limit_is_resource_exhausted()
+    {
+        await using McpTestNode node = await McpTestNode.Create(configureContainer: b => b.AddDecorator<IJsonRpcConfig>((_, rpc) =>
+        {
+            rpc.MaxSimulateReturnDataSize = 10;
+            return rpc;
+        }));
+        await using McpClient client = await node.CreateClient();
+
+        // The identity precompile returns its 64 bytes of input, more than the 10 bytes allowed.
+        CallToolResult result = await McpToolCalls.Call(client, "simulate_transaction",
+            [("to", "0x0000000000000000000000000000000000000004"), ("data", "0x" + new string('a', 128))]);
+
+        JsonElement error = McpAssert.Error(result, McpAssert.ResourceExhausted);
+        Assert.That(error.GetProperty("message").GetString(), Does.Contain("limit of 10 bytes"));
+    }
+
+    [Test]
     public void Simulation_gas_distribution_stays_within_the_aggregate_limit()
     {
         bool valid = McpTransactionTools.TryAssignSimulationGas([3, null, null, null], 10, out ulong[] assigned, out string? error);

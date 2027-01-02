@@ -669,8 +669,8 @@ public class EthSimulateTestsBlocksAndTransactions
         };
     }
 
-    [TestCase(3071L, "Simulated calls return more than the limit of 3071 bytes of data.", TestName = "Test_eth_simulateV1_return_data_above_limit_returns_error")]
-    [TestCase(3072L, null, TestName = "Test_eth_simulateV1_return_data_at_limit_is_accepted")]
+    [TestCase(3107L, "Simulated calls return more than the limit of 3107 bytes of data.", TestName = "Test_eth_simulateV1_return_data_above_limit_returns_error")]
+    [TestCase(3108L, null, TestName = "Test_eth_simulateV1_return_data_at_limit_is_accepted")]
     public async Task Test_eth_simulateV1_return_data_is_limited(long maxReturnDataSize, string? expectedError)
     {
         using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(new TestRpcBlockchain())
@@ -680,7 +680,7 @@ public class EthSimulateTestsBlocksAndTransactions
         const string overrides = "\"stateOverrides\":{\"0xc100000000000000000000000000000000000000\":{\"code\":\"0x6104006000f3\"},\"0xc200000000000000000000000000000000000000\":{\"code\":\"0x6104006000fd\"}}";
         const string returning = "{\"from\":\"0xc000000000000000000000000000000000000000\",\"to\":\"0xc100000000000000000000000000000000000000\"}";
         const string reverting = "{\"from\":\"0xc000000000000000000000000000000000000000\",\"to\":\"0xc200000000000000000000000000000000000000\"}";
-        // The limit applies to the total over all blocks: 3072 bytes.
+        // The limit applies to the total over all blocks: 3072 bytes of data and 36 bytes for the UTF-16 message "execution reverted".
         JsonElement payload = SimulatePayloadJson(
             "{" + overrides + ",\"calls\":[" + returning + "]}," +
             "{\"calls\":[" + returning + "," + reverting + "]}");
@@ -693,6 +693,35 @@ public class EthSimulateTestsBlocksAndTransactions
             Assert.That(ErrorCode(response), Is.EqualTo(expectedError is null ? null : ErrorCodes.ClientLimitExceededError), response);
             if (expectedError is not null)
                 Assert.That(document.RootElement.GetProperty("error").GetProperty("message").GetString(), Is.EqualTo(expectedError), response);
+        }
+    }
+
+    [TestCase(3179L, "Simulated calls return more than the limit of 3179 bytes of data.", TestName = "Test_eth_simulateV1_revert_reason_above_limit_returns_error")]
+    [TestCase(3180L, null, TestName = "Test_eth_simulateV1_revert_reason_at_limit_is_accepted")]
+    public async Task Test_eth_simulateV1_return_data_limit_counts_the_revert_reason(long maxReturnDataSize, string? expectedError)
+    {
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(new TestRpcBlockchain())
+            .WithConfig(new JsonRpcConfig { MaxSimulateReturnDataSize = maxReturnDataSize, Timeout = -1 })
+            .Build(new TestSpecProvider(London.Instance));
+        // CALLDATACOPY the input to memory and REVERT with it.
+        const string overrides = "\"stateOverrides\":{\"0xc200000000000000000000000000000000000000\":{\"code\":\"0x366000600037366000fd\"}}";
+        // Error(string) with a reason of 1024 'a': 1092 bytes of revert data.
+        string input = "0x08c379a0" + 0x20.ToString("x64") + 0x400.ToString("x64") + string.Concat(Enumerable.Repeat("61", 1024));
+        string reverting = "{\"from\":\"0xc000000000000000000000000000000000000000\",\"to\":\"0xc200000000000000000000000000000000000000\",\"input\":\"" + input + "\"}";
+        // The message "execution reverted: " followed by the reason is 1044 UTF-16 characters: 2088 bytes, 3180 in total.
+        JsonElement payload = SimulatePayloadJson("{" + overrides + ",\"calls\":[" + reverting + "]}");
+
+        string response = await chain.TestEthRpc("eth_simulateV1", payload, "latest");
+
+        using JsonDocument document = JsonDocument.Parse(response);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ErrorCode(response), Is.EqualTo(expectedError is null ? null : ErrorCodes.ClientLimitExceededError), response);
+            if (expectedError is not null)
+                Assert.That(document.RootElement.GetProperty("error").GetProperty("message").GetString(), Is.EqualTo(expectedError), response);
+            else
+                Assert.That(document.RootElement.GetProperty("result")[0].GetProperty("calls")[0].GetProperty("error").GetProperty("message").GetString(),
+                    Is.EqualTo("execution reverted: " + new string('a', 1024)), response);
         }
     }
 
